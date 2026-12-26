@@ -82,7 +82,7 @@ final class NotificationService: UNNotificationServiceExtension {
   static func pushDir() -> String? {
     FileManager.default
       .containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
-      .appendingPathComponent("ottiri-push", isDirectory: true)
+      .appendingPathComponent("push", isDirectory: true)
       .path
   }
 

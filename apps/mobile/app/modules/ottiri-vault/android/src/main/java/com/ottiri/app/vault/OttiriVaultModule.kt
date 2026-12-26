@@ -30,7 +30,7 @@ class OttiriVaultModule : Module() {
     // The store's directory: app-private and never in Auto Backup (no_backup/).
     Function("ensureInstalled") {
       install()
-      val dir = File(context.noBackupFilesDir, "ottiri")
+      val dir = File(context.noBackupFilesDir, "ring")
       dir.mkdirs()
       dir.absolutePath
     }

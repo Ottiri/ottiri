@@ -127,7 +127,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub vault: Arc<dyn SeedVault>,
     /// The push directory the push opener reads: on iOS the App Group container's,
-    /// on Android `no_backup/ottiri-push`. Default: `data_dir/push`.
+    /// on Android `no_backup/push`. Default: `data_dir/push`.
     pub push_dir: PathBuf,
     /// The seal vault ([`vault::Purpose::Seal`]), never the seed vault.
     pub seal_vault: Arc<dyn SeedVault>,

@@ -23,7 +23,7 @@ object PushState {
   var onToken: (() -> Unit)? = null
 
   const val EXTRA_TAP = "com.ottiri.app.push.TAP"
-  private const val PREFS = "ottiri-push"
+  private const val PREFS = "push"
   private const val TOKEN_CHANGED = "tokenChanged"
 
   /** A tap's handle from `intent`, taken off it so a recreated activity does not repeat it. */
@@ -54,7 +54,7 @@ object PushState {
 
   /** The push directory: app-private, never in Auto Backup. */
   fun dir(context: Context): File {
-    val d = File(context.noBackupFilesDir, "ottiri-push")
+    val d = File(context.noBackupFilesDir, "push")
     d.mkdirs()
     return d
   }

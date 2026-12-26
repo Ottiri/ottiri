@@ -6,11 +6,11 @@ public class OttiriVaultModule: Module {
   public func definition() -> ModuleDefinition {
     Name("OttiriVault")
 
-    // Application Support/ottiri, excluded from iCloud and device backups.
+    // Application Support/ring, excluded from iCloud and device backups.
     Function("ensureInstalled") { () -> String in
       let fm = FileManager.default
       let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      var dir = base.appendingPathComponent("ottiri", isDirectory: true)
+      var dir = base.appendingPathComponent("ring", isDirectory: true)
       try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
       var values = URLResourceValues()
       values.isExcludedFromBackup = true

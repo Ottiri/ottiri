@@ -25,7 +25,7 @@ final class PushState {
     let fm = FileManager.default
     let base = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
       ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    var dir = base.appendingPathComponent("ottiri-push", isDirectory: true)
+    var dir = base.appendingPathComponent("push", isDirectory: true)
     try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
