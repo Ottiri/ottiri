@@ -93,8 +93,10 @@ impl Dialer for ProfileDialer {
     }
 }
 
-/// Joins the Host that already runs there; it never installs or starts one.
-const CONNECT: &str = "ottirid connect";
+/// Joins the Host that already runs there; it never installs or starts one. The installer
+/// links `ottirid` in `~/.local/bin`, which few computers have on the PATH of such a command.
+/// `sh`, because the login shell there can be one of another kind.
+const CONNECT: &str = r#"exec sh -c 'PATH="$PATH:$HOME/.local/bin"; exec ottirid connect'"#;
 const BANNER: &[u8] = b"OTTIRI/1\n";
 
 /// The banner comes before the first frame. Checked on first read, so the link's own

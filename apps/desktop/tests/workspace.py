@@ -104,6 +104,8 @@ class Desk:
         self.window = sp.Popen(self.command, env=self.env, cwd=self.tmp)
         win = wait_for(self.windows, 'workspace window', self.window)[0]
         self.host_pid()
+        # Docks and window lists find the entry in the app menu by this name.
+        assert '"ottiri"' in sp.check_output(['xprop', '-id', win, 'WM_CLASS'], env=self.env, text=True)
         self.xd('windowsize', '--sync', win, 1440, 900)
         self.xd('windowfocus', '--sync', win)
         time.sleep(.4)
@@ -604,18 +606,20 @@ def remote(desk):
     tools, = folders(desk.tmp, 'tools')
     (tools/'ssh').write_text(SSH)
     (tools/'ssh').chmod(0o700)
-    for account in (tower, barn):
-        (account/'bin').mkdir()
-        (account/'work').mkdir()
+    # One on the PATH, one where the installer links it.
+    programs = {'tower': tower/'bin/ottirid', 'barn': barn/'.local/bin/ottirid'}
+    for name, program in programs.items():
+        program.parent.mkdir(parents=True)
+        (desk.tmp/name/'work').mkdir()
         # Not a copy of the local Host's file: the bridge accepts only its own executable.
-        shutil.copy2(desk.daemon, account/'bin/ottirid')
+        shutil.copy2(desk.daemon, program)
     base = {'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8',
             'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', '')}
     hosts = {}
 
     def start(name):
         account = desk.tmp/name
-        command = [account/'bin/ottirid', '--profile', account/'.ottiri-local', 'serve']
+        command = [programs[name], '--profile', account/'.ottiri-local', 'serve']
         log = open(desk.tmp/f'{name}.log', 'ab')
         hosts[name] = sp.Popen(command, env=base | {'HOME': str(account)}, cwd=account, stdout=log, stderr=log)
 

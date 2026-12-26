@@ -86,7 +86,7 @@ A computer without a screen joins from the command line. Start its Host once, th
 "$pair/ottirid" --profile "$profile" pair --relay wss://RELAY
 ```
 
-**SSH.** Add an alias from your `~/.ssh/config` in the same dialog. The other computer needs `ottirid` on the PATH of a noninteractive shell and a Host that already serves the profile `~/.ottiri-local`. The connection never asks for a password, and it never installs or starts anything there.
+**SSH.** Add an alias from your `~/.ssh/config` in the same dialog. The other computer needs `ottirid` in `~/.local/bin` or on the PATH of a noninteractive shell, and a Host that already serves the profile `~/.ottiri-local`. The connection never asks for a password, and it never installs or starts anything there.
 
 ## Updates
 
@@ -140,7 +140,7 @@ export WORKERD="$OTTIRI_RELAY_DIR/node_modules/@cloudflare/workerd-linux-64/bin/
 
 ### End-to-end tests
 
-The scripts in `tests/` drive the real programs with temporary profiles and homes, in an Xvfb server of their own. They need Python 3, Xvfb, `xdotool` and `xclip`. The agents are the installed Claude Code, Codex and Pi CLIs, answered by a model server on loopback, so no account is used.
+The scripts in `tests/` drive the real programs with temporary profiles and homes, in an Xvfb server of their own. They need Python 3, Xvfb, `xdotool`, `xprop` and `xclip`. The agents are the installed Claude Code, Codex and Pi CLIs, answered by a model server on loopback, so no account is used.
 
 ```sh
 python3 -B apps/desktop/tests/workspace.py "$pair/ottiri" "$pair/ottirid" daily

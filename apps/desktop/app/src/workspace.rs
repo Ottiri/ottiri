@@ -2293,6 +2293,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             .context("selecting Slint software renderer")?;
     }
     let ui = Workspace::new().context("creating the workspace window")?;
+    // The name of the entry in the app menu: docks and window lists find name and icon by it.
+    slint::set_xdg_app_id("ottiri").context("naming the window")?;
     if let Some(home) = std::env::var_os("HOME") {
         let aliases = ottiri_hostlink::ssh_config::list_hosts(Path::new(&home));
         ui.set_ssh_aliases(model(
