@@ -21,7 +21,7 @@ use ottiri_hostlink::{
     HostError, HostErrorCode, HostSnapshot, HostStatus, LOCAL_HOST_ID, StatusKind,
 };
 use ottiri_pair::startup;
-use ottiri_terminal::{Act, CONNECTED, Mouse, Session, accessibility, cell_run};
+use ottiri_terminal::{Act, CONNECTED, Link, Mouse, Named, Session, accessibility, cell_run};
 use slint::{
     ComponentHandle, Model, ModelRc, VecModel,
     language::KeyEvent,
@@ -1935,6 +1935,22 @@ impl App {
         });
     }
 
+    /// Say something about what was just pressed, over the terminal: its text must not move
+    /// while somebody clicks in it. `passes`: it goes away by itself.
+    fn tell(&self, text: &str, passes: bool) {
+        self.ui.set_remark(label(text).into());
+        let shown = self.ui.get_remark();
+        if passes && !shown.is_empty() {
+            slint::Timer::single_shot(Duration::from_secs(5), move || {
+                post(move |app| {
+                    if app.ui.get_remark() == shown {
+                        app.ui.set_remark(Default::default());
+                    }
+                });
+            });
+        }
+    }
+
     /// The person uses the terminal here, so it gets the size of this window.
     fn claim(&self) {
         if self.ui.get_view() == TERMINALS {
@@ -1953,10 +1969,13 @@ impl App {
         }
         let cols = self.ui.get_columns() as usize;
         let mut act = Act::Nothing;
+        let mut leads = false;
         self.with_active(|session| {
             act = session.mouse(mouse, cols);
+            leads = mouse.control && session.leads(mouse.cell, cols);
             false
         });
+        self.ui.set_terminal_leads(leads);
         match act {
             Act::Nothing => {}
             Act::Select(anchor, extent) => {
@@ -1964,9 +1983,10 @@ impl App {
             }
             Act::Selected(text) if text.is_empty() => {}
             Act::Selected(text) => self.outside.select(text),
-            Act::Link(url) => {
-                if let Err(error) = outside::open_link(&url) {
-                    self.hint(&format!("Link not opened: {error:#}"));
+            Act::Link(link) => {
+                let active = self.state.borrow().active.clone();
+                if let Some(key) = active {
+                    self.follow_link(&key, link);
                 }
             }
             Act::Paste => self.begin_paste(),
@@ -1980,6 +2000,18 @@ impl App {
                         }
                     });
                 });
+            }
+        }
+    }
+
+    /// The person pressed a link in what a session shows.
+    fn follow_link(&self, key: &Key, link: Link) {
+        match link {
+            Link::File(named) => self.open_named(key, named),
+            Link::Web(url) => {
+                if let Err(error) = outside::open_link(&url) {
+                    self.tell(&format!("Link not opened: {error:#}"), true);
+                }
             }
         }
     }
@@ -2314,6 +2346,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             .context("selecting Slint software renderer")?;
     }
     let ui = Workspace::new().context("creating the workspace window")?;
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
     // The name of the entry in the app menu: docks and window lists find name and icon by it.
     slint::set_xdg_app_id("ottiri").context("naming the window")?;
     if let Some(home) = std::env::var_os("HOME") {
@@ -2511,10 +2544,10 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_talk_press, |app, id, what| app.press_reply(&id, what));
     on!(on_talk_link, |app, url| {
         app.activity();
-        if let Err(error) = outside::open_link(&url) {
-            app.hint(&format!("Link not opened: {error:#}"));
-        }
+        app.talk_link(&url);
     });
+    on!(on_talk_copy, |app, what| app.copy_said(&what));
+    on!(on_talk_measured, |app, columns| app.measure_talk(columns));
     on!(on_talk_edited, |app, text| app.draft(&text));
     on!(on_talk_send, |app| app.send_draft());
     on!(on_talk_typed, |app, text, repeated| app

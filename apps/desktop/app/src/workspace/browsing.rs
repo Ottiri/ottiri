@@ -6,6 +6,7 @@ use crate::{
     hosts::{FileStat, Reader},
     project::{self, Change, Folders, Kind as LineKind, Page, Status},
 };
+use ottiri_hostlink::HostErrorCode;
 use std::{
     collections::BTreeSet,
     fs,
@@ -19,6 +20,8 @@ use std::{
 const AGAIN: Duration = Duration::from_secs(3);
 /// And while only the number of changes is on the screen.
 const COUNT: Duration = Duration::from_secs(20);
+/// Opening a file that takes longer says so.
+const SLOW: Duration = Duration::from_millis(400);
 /// More of a file is not shown.
 const TEXT: u64 = 1024 * 1024;
 /// A larger file on another computer is not copied here.
@@ -150,6 +153,68 @@ fn copy(host: &Reader, path: &str, root: &Path) -> Result<PathBuf, String> {
     file.set_permissions(fs::Permissions::from_mode(0o400))
         .map_err(made)?;
     Ok(target)
+}
+
+/// Open a file in the program this desktop has for it, and say what is special about that. One
+/// from another computer, or one that is a program itself, is opened as a copy.
+fn open(host: &Reader, path: &str, local: bool, root: &Path) -> Result<&'static str, String> {
+    let here = Path::new(path);
+    let program = |meta: fs::Metadata| meta.is_file() && meta.permissions().mode() & 0o111 != 0;
+    let copied = match local {
+        true => {
+            let meta = fs::metadata(here).map_err(|error| error.to_string())?;
+            // Reading a device or a pipe may never end.
+            if !meta.is_file() && !meta.is_dir() {
+                return Err("it is no regular file".into());
+            }
+            program(meta)
+        }
+        false => true,
+    };
+    let target = match copied {
+        true => copy(host, path, root)?,
+        false => here.to_owned(),
+    };
+    outside::open_file(&target).map_err(|error| format!("{error:#}"))?;
+    Ok(match (local, copied) {
+        (_, false) => "",
+        (false, _) => "Opened a copy. Changes to it do not reach the Host.",
+        (true, _) => "This file is a program. A copy was opened to read.",
+    })
+}
+
+/// The first of `paths` that is a file on the Host.
+fn find(host: &Reader, cwd: Option<&str>, paths: &[String]) -> Result<String, String> {
+    let mut home = None;
+    let mut why = "there is no such file".to_owned();
+    for path in paths {
+        let path = if let Some(rest) = path.strip_prefix("~/") {
+            if home.is_none() {
+                home = Some(host.ask::<String>("get_home_dir", serde_json::json!({}))?);
+            }
+            join(home.as_deref().unwrap_or_default(), rest)
+        } else if path.starts_with('/') {
+            path.clone()
+        } else if let Some(cwd) = cwd {
+            join(cwd, path)
+        } else {
+            continue;
+        };
+        match host.command("file_stat", serde_json::json!({ "path": path })) {
+            Ok(stat) if stat["is_dir"] == true => {
+                why = "it is a folder".into();
+            }
+            Ok(_) => return Ok(path),
+            Err(error) if matches!(error.code, HostErrorCode::Offline | HostErrorCode::Timeout) => {
+                return Err("its Host is offline".into());
+            }
+            Err(error) if error.message.contains("ermission denied") => {
+                why = "its Host may not read it".into();
+            }
+            Err(_) => {}
+        }
+    }
+    Err(why)
 }
 
 /// Forget the copies of the last run. A program that still has one open keeps it.
@@ -672,21 +737,49 @@ impl App {
         };
         let (local, root) = (key.0 == LOCAL_HOST_ID, self.root.clone());
         self.ui.set_files_note("Opening…".into());
-        self.with_path(move |host, path| {
-            let here = Path::new(&path);
-            let program =
-                |meta: fs::Metadata| meta.is_file() && meta.permissions().mode() & 0o111 != 0;
-            let copied = !local || fs::metadata(here).map(program).map_err(|e| e.to_string())?;
-            let target = match copied {
-                true => copy(host, &path, &root)?,
-                false => here.to_owned(),
-            };
-            outside::open_file(&target).map_err(|error| format!("{error:#}"))?;
-            Ok(match (local, copied) {
-                (_, false) => String::new(),
-                (false, _) => "Opened a copy. Changes to it do not reach the Host.".into(),
-                (true, _) => "This file is a program. A copy was opened to read.".into(),
-            })
+        self.with_path(move |host, path| open(host, &path, local, &root).map(str::to_owned));
+    }
+
+    /// Open a file that the text of a session names, after a click on it. The text is
+    /// untrusted and can be read in several ways: the first that is a file counts.
+    pub(super) fn open_named(&self, key: &Key, named: Named) {
+        let list = self.hosts.host(&key.0).ok();
+        let list = list.and_then(|host| host.snapshot().terminals);
+        let info = list.and_then(|list| list.into_iter().find(|info| info.terminal == key.1));
+        let cwd = info.map(|info| info.spec.cwd);
+        let (local, root) = (key.0 == LOCAL_HOST_ID, self.root.clone());
+        let host = self.hosts.reader(&key.0);
+        let said = label(&named.said);
+        let done = Arc::new(AtomicBool::new(false));
+        let opening = format!("Opening {said}…");
+        let (late, text) = (done.clone(), opening.clone());
+        slint::Timer::single_shot(SLOW, move || {
+            post(move |app| {
+                if !late.load(Ordering::Acquire) {
+                    app.tell(&text, false);
+                }
+            });
+        });
+        thread::spawn(move || {
+            let note = host
+                .and_then(|host| {
+                    let path = find(&host, cwd.as_deref(), &named.paths)?;
+                    let note = open(&host, &path, local, &root)?;
+                    Ok(match local && !note.is_empty() {
+                        true => note.to_owned(),
+                        // The text can say less than what it leads to.
+                        false if !named.printed || path != named.said => format!("Opened {path}"),
+                        false => String::new(),
+                    })
+                })
+                .unwrap_or_else(|error| format!("{said} not opened: {error}"));
+            done.store(true, Ordering::Release);
+            post(move |app| {
+                // Another file can be on its way.
+                if !note.is_empty() || app.ui.get_remark() == label(&opening).as_str() {
+                    app.tell(&note, true);
+                }
+            });
         });
     }
 

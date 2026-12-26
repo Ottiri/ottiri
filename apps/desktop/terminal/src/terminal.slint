@@ -31,6 +31,8 @@ export component TerminalView inherits Rectangle {
     in property <string> status;
     in property <string> closed-reason;
     in property <int> cursor-column: -1;
+    // Ctrl is held over something that a click opens.
+    in property <bool> leads;
     in property <int> cursor-row;
     // Another viewer can give the session more rows than fit. This many are hidden above.
     in property <int> lift;
@@ -121,7 +123,7 @@ export component TerminalView inherits Rectangle {
             }
         }
         touch := TouchArea {
-            mouse-cursor: text;
+            mouse-cursor: root.leads ? pointer : text;
             scroll-event(event) => {
                 let delta = event.modifiers.shift && event.delta-y == 0px ? event.delta-x : event.delta-y;
                 // On X11 one wheel detent is 120 logical px.

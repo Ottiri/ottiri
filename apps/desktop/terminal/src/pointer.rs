@@ -1,5 +1,5 @@
 //! What a mouse button does: report to the program, select, open a link or paste.
-use crate::Run;
+use crate::{Link, Run};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -43,7 +43,7 @@ pub enum Act {
     /// The selection is complete.
     Selected(String),
     /// Untrusted: whatever the program printed.
-    Link(String),
+    Link(Link),
     PasteSelection,
     Paste,
 }
@@ -57,7 +57,7 @@ pub(crate) struct Presses {
     /// Where the program saw the mouse last.
     pub at: (u16, u16),
     /// A press on this link. It opens on release over the same link.
-    pub link: Option<String>,
+    pub link: Option<Link>,
     /// What a drag selects: the range of the press, and how many presses there were.
     pub drag: Option<(i64, i64, u8)>,
 }
@@ -75,7 +75,7 @@ impl Presses {
 }
 
 /// One entry for each cell. The second cell of a wide character is empty.
-fn cells(line: &[Run], cols: usize) -> Vec<&str> {
+pub(crate) fn cells(line: &[Run], cols: usize) -> Vec<&str> {
     let mut cells = Vec::with_capacity(cols);
     for glyph in line.iter().flat_map(|run| run.text.graphemes(true)) {
         cells.push(glyph);
@@ -109,6 +109,35 @@ pub(crate) fn word(lines: &[Vec<Run>], cols: usize, (col, row): (u16, u16)) -> (
     (base + start.unwrap_or(col), base + end.unwrap_or(col) + 1)
 }
 
+/// What cannot be part of an address or a path in running text.
+pub(crate) fn ends_link(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || "\"'<>`\\^{}│┃".contains(c)
+}
+
+/// `text` without the punctuation after it, which belongs to the sentence around it.
+pub(crate) fn without_sentence(text: &str) -> &str {
+    let mut text = text;
+    // Counted once: a long row of brackets must stay cheap.
+    let count = |which| text.matches(which).count();
+    let (mut round, mut square) = ((count('('), count(')')), (count('['), count(']')));
+    while let Some(c) = text.chars().next_back() {
+        let brackets = match c {
+            ')' => Some(&mut round),
+            ']' => Some(&mut square),
+            '.' | ',' | ';' | ':' | '!' | '?' => None,
+            _ => break,
+        };
+        if let Some((open, close)) = brackets {
+            if *open >= *close {
+                break;
+            }
+            *close -= 1;
+        }
+        text = &text[..text.len() - c.len_utf8()];
+    }
+    text
+}
+
 /// The web address printed at `cell`, also when it continues on the next row. `wrapped`
 /// tells whether a row continues the one above it.
 pub(crate) fn address(
@@ -129,11 +158,7 @@ pub(crate) fn address(
         .flat_map(|line| cells(line, cols))
         .collect();
     let at = usize::from(row - first) * cols + usize::from(col);
-    let ends = |cell: &str| {
-        cell.chars()
-            .next()
-            .is_some_and(|c| c.is_whitespace() || c.is_control() || "\"'<>`\\^{}│┃".contains(c))
-    };
+    let ends = |cell: &str| cell.starts_with(ends_link);
     if at >= cells.len() || ends(cells[at]) {
         return None;
     }
@@ -155,21 +180,7 @@ pub(crate) fn address(
         .map(|(from, _)| from)
         .filter(|from| *from <= at)
         .max()?;
-    let mut end = text.len();
-    // Punctuation after an address belongs to the sentence around it.
-    while let Some(c) = text[from..end].chars().next_back() {
-        let open = match c {
-            ')' => '(',
-            ']' => '[',
-            '.' | ',' | ';' | ':' | '!' | '?' => ' ',
-            _ => break,
-        };
-        let count = |which| text[from..end].matches(which).count();
-        if open != ' ' && count(open) >= count(c) {
-            break;
-        }
-        end -= c.len_utf8();
-    }
+    let end = from + without_sentence(&text[from..]).len();
     (at < end).then(|| text[from..end].to_owned())
 }
 

@@ -160,6 +160,8 @@ impl App {
         if key != talk.of {
             talk.of = key.clone();
             talk.thread = Thread::default();
+            let columns = usize::try_from(ui.get_talk_columns()).unwrap_or(0);
+            talk.thread.set_columns(columns);
             talk.failed = None;
             talk.prompt.clear();
         }
@@ -609,6 +611,37 @@ impl App {
             _ => self.change_talk(&key, |talk| talk.dismiss(id)),
         }
         self.ui.invoke_focus_terminal();
+    }
+
+    pub(super) fn talk_link(&self, url: &str) {
+        let Some(key) = self.talk.borrow().of.clone() else {
+            return;
+        };
+        let link = match ottiri_terminal::link::from_url(url) {
+            Some(path) => Link::File(Named {
+                said: path.clone(),
+                paths: ottiri_terminal::link::readings(path),
+                printed: false,
+            }),
+            None => Link::Web(url.into()),
+        };
+        self.follow_link(&key, link);
+    }
+
+    /// Copy a message or a block of code, as the agent wrote it.
+    pub(super) fn copy_said(&self, what: &str) {
+        self.activity();
+        if let Some(text) = self.talk.borrow().thread.copied(what) {
+            self.outside.copy(text);
+        }
+    }
+
+    /// The Conversation has room for this many characters of code in a line.
+    pub(super) fn measure_talk(&self, columns: i32) {
+        let columns = usize::try_from(columns).unwrap_or(0);
+        if self.talk.borrow_mut().thread.set_columns(columns) {
+            self.show_thread(false);
+        }
     }
 
     pub(super) fn flip_tool(&self, id: &str) {

@@ -416,11 +416,11 @@ def mouse(desk):
     for at in ((8, 0), (1, 1), (6, 1)):
         desk.xd('keydown', 'ctrl', 'mousemove', *cell(*at), 'click', 1, 'keyup', 'ctrl', 'sleep', '.5')
     desk.shot('links')
-    assert opened() == ['1', 'https://e.test/a?b=1&c=$(touch', '1', 'https://e.test/hidden'], opened()
+    assert opened() == ['1', 'https://e.test/a?b=1&c=$(touch', '1', 'https://e.test/hidden', '1', '/etc/passwd'], opened()
     assert not (project/'bad').exists()
     desk.submit('"$BROWSER" https://e.test/from-a-program; "$BROWSER" file:///etc/passwd; echo $? > refused')
     wait_for((project/'refused').exists, 'the second link refused', desk.window)
-    wait_for(lambda: opened()[4:] == ['1', 'https://e.test/from-a-program'], 'the link of a program', desk.window)
+    wait_for(lambda: opened()[6:] == ['1', 'https://e.test/from-a-program'], 'the link of a program', desk.window)
     assert (project/'refused').read_text() != '0\n'
     print('PASS: Ctrl+click and programs open web links, as one argument; nothing else opens')
 

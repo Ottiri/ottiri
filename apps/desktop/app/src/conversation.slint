@@ -26,6 +26,9 @@ export struct TalkRow {
     busy: bool,
     takes-back: bool,
     reuses: bool,
+    // What the buttons copy: the message that starts here, and the code.
+    copies: string,
+    copies-code: string,
 }
 
 component Small inherits Rectangle {
@@ -53,6 +56,35 @@ component Small inherits Rectangle {
     }
 }
 
+component Copy inherits Rectangle {
+    in property <string> what;
+    in property <string> name;
+    private property <bool> done;
+    callback copy(string);
+    width: 24px; height: 24px; border-radius: 6px;
+    background: over.has-hover ? Theme.raised : transparent;
+    border-width: keys.has-focus ? 1px : 0px; border-color: Theme.mint;
+    accessible-role: button; accessible-label: root.done ? "Copied" : root.name;
+    accessible-action-default => { root.press(); }
+    function press() { root.copy(root.what); root.done = true; }
+    // The list uses a row again for another message.
+    changed what => { root.done = false; }
+    Timer { interval: 1500ms; running: root.done; triggered => { root.done = false; } }
+    Icon { commands: root.done ? Icons.check : Icons.copy; size: 14px; tint: root.done ? Theme.mint : over.has-hover ? Theme.fg : #7f908e; }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { if !event.repeat { root.press(); } return accept; }
+            reject
+        }
+    }
+    over := TouchArea {
+        private property <string> pressed-what;
+        mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-what = root.what; } }
+        clicked => { if self.pressed-what == root.what { root.press(); } }
+    }
+}
+
 component Line inherits Rectangle {
     in property <TalkRow> of;
     in property <Item> item;
@@ -74,6 +106,7 @@ component Line inherits Rectangle {
     callback answer(int);
     callback open-link(string);
     callback open-terminal();
+    callback copy(string);
     private property <length> wide: min(root.width - 48px, 850px);
     private property <length> left: (root.width - root.wide) / 2;
     private property <bool> code: root.of.kind == TalkKind.code;
@@ -106,7 +139,7 @@ component Line inherits Rectangle {
             }
             words := HorizontalLayout {
                 width: parent.width;
-                padding-left: root.inset + (root.code ? 12px : 0px) - (root.of.name != "" ? 20px : 0px); padding-right: root.code ? 12px : 0px;
+                padding-left: root.inset + (root.code ? 12px : 0px) - (root.of.name != "" ? 20px : 0px); padding-right: root.code ? 32px : 0px;
                 padding-top: root.of.follows ? 0px : root.code ? 13px : root.of.kind == TalkKind.heading ? 10px : 4px;
                 padding-bottom: root.of.goes-on ? 0px : root.code ? 13px : 4px;
                 if root.of.name != "": Text { width: 20px; text: root.of.name; color: Theme.muted; font-size: 14px; }
@@ -207,6 +240,15 @@ component Line inherits Rectangle {
         }
         if root.of.kind == TalkKind.end: Rectangle { height: 24px; }
     }
+    // In the space at the right of the text.
+    if root.of.copies != "": Copy {
+        x: root.left + root.wide; y: root.of.who != "" ? 25px : root.of.kind == TalkKind.heading ? 9px : 2px;
+        what: root.of.copies; name: "Copy message"; copy(what) => { root.copy(what); }
+    }
+    if root.of.copies-code != "": Copy {
+        x: root.left + root.wide - self.width - 5px; y: (root.of.who != "" ? 50px : 0px) + 9px;
+        what: root.of.copies-code; name: "Copy code"; copy(what) => { root.copy(what); }
+    }
 }
 
 export component Conversation inherits Rectangle {
@@ -233,6 +275,14 @@ export component Conversation inherits Rectangle {
     callback press(string, int);
     callback answer(int);
     callback open-link(string);
+    callback copy(string);
+    // How wide a character of code is, for the size of its typeface.
+    in property <float> mono-advance: 0.6;
+    // How many of them fit in a line.
+    out property <int> columns: max(0, floor((min(root.width - 48px, 850px) - 42px - 44px) / (12.5px * root.mono-advance)));
+    callback measured(int);
+    changed columns => { root.measured(root.columns); }
+    private property <int> starting;
     callback edited(string);
     callback send();
     callback again();
@@ -272,6 +322,7 @@ export component Conversation inherits Rectangle {
     }
     // The last row: its end, or its start when it is larger than the window.
     public function to-end() {
+        root.starting = 0;
         root.at-end = true;
         if root.rows.length > 0 { list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant); }
     }
@@ -286,8 +337,21 @@ export component Conversation inherits Rectangle {
         list.content-y = min(0px, list.content-y + root.moved + (lost ? 50px : 0px));
         root.at-end = false;
     }
+    // The list only guesses how high the rows are that it has not shown. The first one is at
+    // the top once they are laid out.
+    function to-start() {
+        root.at-end = false;
+        if root.rows.length > 0 { list.ensure-row-visible(0, ScrollBehavior.instant); }
+        list.content-y = 0px;
+        root.look();
+    }
+    Timer {
+        interval: 40ms; running: root.starting > 0;
+        triggered => { root.starting -= 1; root.to-start(); }
+    }
     public function look() { root.at-end = list.content-y <= list.visible-height - list.content-height + 8px; }
     function scroll(by: length) {
+        root.starting = 0;
         // A long question first, which has its own few lines.
         if root.asks && root.at-end && root.asked-beyond > 0px {
             let to = clamp(root.asked-y - clamp(by, -60px, 60px), -root.asked-beyond, 0px);
@@ -307,7 +371,7 @@ export component Conversation inherits Rectangle {
             if event.text == Key.UpArrow { root.scroll(-60px); return accept; }
             if event.text == Key.DownArrow { root.scroll(60px); return accept; }
             if event.text == Key.End { root.to-end(); return accept; }
-            if event.text == Key.Home { root.scroll(-list.content-height); return accept; }
+            if event.text == Key.Home { root.to-start(); root.starting = 4; return accept; }
             // Something was selected or pressed before. Nobody types into nowhere.
             if root.replies && !root.handing {
                 root.handing = true;
@@ -331,6 +395,7 @@ export component Conversation inherits Rectangle {
                 press(id, what) => { root.press(id, what); }
                 answer(option) => { root.answer(option); }
                 open-link(url) => { root.open-link(url); }
+                copy(what) => { root.copy(what); }
                 open-terminal => { root.open-terminal(); }
             }
         }

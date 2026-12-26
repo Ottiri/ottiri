@@ -3,6 +3,7 @@
 use crate::{
     label,
     markdown::{self, Block, Kind},
+    tools,
     workspace::{TalkKind, TalkRow},
 };
 use ottiri_hostlink::{ConversationUpdate, HostError, HostErrorCode};
@@ -23,6 +24,8 @@ use uuid::Uuid;
 /// latest. Older pages can be loaded again.
 const MANY: usize = 600;
 const TOO_MANY: usize = 4000;
+/// Tables are never laid out for less.
+const MIN_COLUMNS: usize = 16;
 
 /// The conversation on the screen.
 #[derive(Default)]
@@ -42,6 +45,8 @@ pub struct Thread {
     open: HashSet<String>,
     /// Each entry's text, taken apart once.
     read: RefCell<HashMap<String, Rc<Vec<Block>>>>,
+    /// How many characters of code fit in a line.
+    columns: usize,
 }
 
 /// Where an entry stands in the agent's file: the byte its line starts at, and which one of
@@ -189,6 +194,35 @@ impl Thread {
         Some(Place { session, at })
     }
 
+    /// Lay tables out for this width. `true`: they changed.
+    pub fn set_columns(&mut self, columns: usize) -> bool {
+        // Not anew for each pixel while a border moves.
+        let columns = (columns / 8 * 8).max(MIN_COLUMNS);
+        let changed = columns != self.columns;
+        if changed {
+            self.columns = columns;
+            self.read.borrow_mut().clear();
+        }
+        changed
+    }
+
+    /// What a Copy button with this name copies: `said ID` a message, and `code N OF` block N
+    /// of the text that is kept as OF.
+    pub fn copied(&self, what: &str) -> Option<String> {
+        if let Some(id) = what.strip_prefix("said ") {
+            let entry = self.items.iter().find(|entry| entry.id == id)?;
+            return match &entry.item {
+                ChatItem::User { text, from, .. } => Some(said(text, from.as_ref()).to_owned()),
+                ChatItem::Agent { text, .. } => Some(text.trim_matches('\n').to_owned()),
+                _ => None,
+            };
+        }
+        let (number, of) = what.strip_prefix("code ")?.split_once(' ')?;
+        let read = self.read.borrow();
+        let block = read.get(of)?.get(number.parse::<usize>().ok()?)?;
+        block.source.as_deref().map(str::to_owned)
+    }
+
     fn blocks(&self, id: &str, read: impl FnOnce() -> Vec<Block>) -> Rc<Vec<Block>> {
         let mut known = self.read.borrow_mut();
         let blocks = known.entry(id.to_owned());
@@ -240,19 +274,15 @@ impl Thread {
                     truncated,
                     from,
                 } => {
-                    let blocks = self.blocks(&entry.id, || {
-                        // The first line names the sender, for the agent.
-                        let rest = || text.split_once('\n').map_or("", |(_, rest)| rest);
-                        let said = if from.is_some() { rest() } else { text };
-                        markdown::plain(said.trim_matches('\n'), Kind::Text)
-                    });
-                    push_blocks(&mut rows, &entry.id, &blocks);
+                    let blocks =
+                        self.blocks(&entry.id, || markdown::prose(said(text, from.as_ref())));
+                    push_said(&mut rows, &entry.id, &blocks);
                     cut(&mut rows, &entry.id, *truncated);
                     (sender(from.as_ref()), from.is_none())
                 }
                 ChatItem::Agent { text, truncated } => {
-                    let blocks = self.blocks(&entry.id, || markdown::read(text));
-                    push_blocks(&mut rows, &entry.id, &blocks);
+                    let blocks = self.blocks(&entry.id, || markdown::read(text, self.columns));
+                    push_said(&mut rows, &entry.id, &blocks);
                     cut(&mut rows, &entry.id, *truncated);
                     (agent.to_owned(), false)
                 }
@@ -338,7 +368,7 @@ impl Thread {
         for reply in replies {
             let id = reply.id.to_string();
             let start = rows.len();
-            push_blocks(&mut rows, &id, &markdown::plain(&reply.text, Kind::Text));
+            push_blocks(&mut rows, &id, "", &markdown::prose(&reply.text));
             let (note, warns) = reply.stand.told();
             rows.push(TalkRow {
                 kind: TalkKind::Reply,
@@ -365,10 +395,9 @@ impl Thread {
 
     fn detail(&self, rows: &mut Vec<TalkRow>, id: &str, name: &str, text: &str, more: bool) {
         rows.push(remark(id, name));
-        let blocks = self.blocks(&format!("{name} {id}"), || {
-            markdown::plain(text.trim_matches('\n'), Kind::Code)
-        });
-        push_blocks(rows, id, &blocks);
+        let of = format!("{name} {id}");
+        let blocks = self.blocks(&of, || tools::readable(text.trim_matches('\n'), more));
+        push_blocks(rows, id, &of, &blocks);
         cut(rows, id, more);
     }
 }
@@ -391,9 +420,27 @@ fn cut(rows: &mut Vec<TalkRow>, id: &str, truncated: bool) {
     }
 }
 
-fn push_blocks(rows: &mut Vec<TalkRow>, id: &str, blocks: &[Block]) {
+/// What was said, without the line that names the sender for the agent.
+fn said<'a>(text: &'a str, from: Option<&ChatSender>) -> &'a str {
+    let rest = || text.split_once('\n').map_or("", |(_, rest)| rest);
+    let said = if from.is_some() { rest() } else { text };
+    said.trim_matches('\n')
+}
+
+/// A message, which can be copied.
+fn push_said(rows: &mut Vec<TalkRow>, id: &str, blocks: &[Block]) {
+    let start = rows.len();
+    push_blocks(rows, id, id, blocks);
+    if let Some(first) = rows.get_mut(start) {
+        first.copies = format!("said {id}").into();
+    }
+}
+
+/// `of`: the name these blocks are kept by, or nothing when they are not kept.
+fn push_blocks(rows: &mut Vec<TalkRow>, id: &str, of: &str, blocks: &[Block]) {
     let mut follows = false;
-    for block in blocks {
+    for (number, block) in blocks.iter().enumerate() {
+        let copies = block.source.is_some() && !of.is_empty();
         rows.push(TalkRow {
             kind: match block.kind {
                 Kind::Text => TalkKind::Text,
@@ -408,6 +455,10 @@ fn push_blocks(rows: &mut Vec<TalkRow>, id: &str, blocks: &[Block]) {
             quote: block.quote.into(),
             follows,
             goes_on: block.goes_on,
+            copies_code: match copies {
+                true => format!("code {number} {of}").into(),
+                false => Default::default(),
+            },
             ..Default::default()
         });
         follows = block.goes_on;

@@ -67,6 +67,7 @@ export component Workspace inherits Window {
     in property <[string]> ssh-aliases;
     in property <[Project]> projects;
     in property <string> project-name: "All projects";
+    in property <string> version;
     in property <string> session-title;
     in property <string> session-path;
     in property <string> session-kind;
@@ -172,6 +173,7 @@ export component Workspace inherits Window {
     callback restart-agent(bool, string);
     private property <bool> changing;
     in property <string> notice;
+    in property <string> remark;
     // The open session can be shown as a Conversation, and is.
     in property <bool> can-converse;
     in property <bool> conversing;
@@ -189,6 +191,10 @@ export component Workspace inherits Window {
     callback talk-flip(string);
     callback talk-press(string, int);
     callback talk-link(string);
+    callback talk-copy(string);
+    callback talk-measured(int);
+    out property <int> talk-columns: talk.columns;
+    in property <bool> terminal-leads <=> terminal.leads;
     callback talk-edited(string);
     callback talk-send();
     callback talk-again();
@@ -518,6 +524,11 @@ export component Workspace inherits Window {
                     if !topbar.close: Text {
                         text: "ottiri"; color: Theme.fg; vertical-alignment: center;
                         font-family: "Nunito ExtraLight"; font-size: 28px; font-weight: 900; letter-spacing: -1.6px;
+                        // In the space between the name and the bottom of the icon. Takes no room itself.
+                        Text {
+                            x: parent.width - self.width; y: (parent.height + 34px) / 2 - self.height + 2px;
+                            text: root.version; color: Theme.muted; font-size: 9px;
+                        }
                     }
                 }
                 VerticalLayout { alignment: center; Rectangle { width: 1px; height: 24px; background: Theme.line; } }
@@ -773,12 +784,24 @@ export component Workspace inherits Window {
                 press(id, what) => { root.talk-press(id, what); }
                 answer(option) => { root.answer(root.talk-item.host, root.talk-item.id, root.talk-item.prompt-id, option); talk.take-keys(); }
                 open-link(url) => { root.talk-link(url); }
+                copy(what) => { root.talk-copy(what); }
+                mono-advance: root.mono-advance;
+                measured(columns) => { root.talk-measured(columns); }
                 edited(text) => { root.talk-edited(text); }
                 send => { root.talk-send(); }
                 again => { root.talk-again(); }
                 typed(text, repeated) => { root.talk-typed(text, repeated) }
                 paste-other => { root.talk-paste-other(); }
                 open-terminal => { root.choose-conversation(false); }
+            }
+            // It lies over the text, which stays where it is for the next click.
+            if root.remark != "": Rectangle {
+                property <length> room: pane.width - (side.beside ? side.width : 0px);
+                width: min(self.room - 36px, said.preferred-width + 32px); height: 36px; border-radius: 9px;
+                x: (self.room - self.width) / 2; y: alert.y + alert.height + 10px;
+                background: Theme.raised; border-width: 1px; border-color: Theme.line;
+                accessible-role: text; accessible-label: root.remark;
+                said := Text { x: 16px; width: parent.width - 32px; height: parent.height; text: root.remark; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }
             }
             // One place for every panel. In a narrow window it covers the terminal, which keeps its size.
             side := Rectangle {

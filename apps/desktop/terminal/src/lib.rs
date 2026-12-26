@@ -6,9 +6,11 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 pub mod accessibility;
+pub mod link;
 mod pointer;
 mod vt;
 
+pub use link::{Link, Named};
 pub use pointer::{Act, Button, Kind, Mouse};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, language::KeyEvent, platform::Key};
 use std::{cell::RefCell, rc::Rc, time::Instant};
@@ -571,12 +573,34 @@ impl Session {
         true
     }
 
-    /// The web address at a cell: an OSC 8 link, or one that is printed. Untrusted.
-    fn link(&mut self, cell: (u16, u16), cols: usize) -> Option<String> {
-        self.grid.link(cell).or_else(|| {
-            let rows = self.grid.rows();
-            pointer::address(&rows, cols, cell, |row| self.grid.wrapped(row))
-        })
+    /// What the text at a cell leads to: an OSC 8 link, or an address or path that is printed.
+    /// Untrusted.
+    fn link(&mut self, cell: (u16, u16), cols: usize) -> Option<Link> {
+        if let Some(url) = self.grid.link(cell) {
+            return Some(match link::from_url(&url) {
+                Some(path) => Link::File(Named {
+                    said: path.clone(),
+                    paths: vec![path],
+                    printed: false,
+                }),
+                None => Link::Web(url),
+            });
+        }
+        let rows = self.grid.rows();
+        let wrapped = |row| self.grid.wrapped(row);
+        let web = pointer::address(&rows, cols, cell, wrapped).map(Link::Web);
+        // A program that uses the mouse keeps its own Ctrl+click on a mere name.
+        let tracking = !self.closed && self.grid.tracking();
+        let file = || {
+            let file = link::file(&rows, cols, cell, wrapped);
+            file.filter(|file| !tracking || file.paths.iter().any(|path| path.contains('/')))
+        };
+        web.or_else(|| file().map(Link::File))
+    }
+
+    /// Whether a Ctrl+click at a cell opens something.
+    pub fn leads(&mut self, cell: (u16, u16), cols: usize) -> bool {
+        self.link(cell, cols).is_some()
     }
 
     fn word(&mut self, cols: usize, cell: (u16, u16)) -> (i64, i64) {

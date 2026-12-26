@@ -14,6 +14,7 @@ mod saved;
 mod search;
 mod sessions;
 mod talks;
+mod tools;
 mod transport;
 mod updates;
 mod workspace;

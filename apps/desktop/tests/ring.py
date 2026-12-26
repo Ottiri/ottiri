@@ -25,7 +25,7 @@ from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
 from settings import build, go_back, offer, runs, update
-from workspace import ACCESS, SSH, Desk, folders, is_picture, links, picture, second_host
+from workspace import cell, ACCESS, SSH, Desk, folders, is_picture, links, picture, second_host
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -278,6 +278,16 @@ def hosts(tmp, viewer, daemon, shots):
         wait_for((work/'pasted.png').exists, 'the image on the other computer', one.window)
         assert is_picture(work/'pasted.png')
         print('PASS: links from the other computer open here; a pasted image is saved there')
+
+        # A file there that the text names, outside the project.
+        (two.tmp/'outside.txt').write_text('from the other computer')
+        one.submit(f'clear; echo see {two.tmp}/outside.txt')
+        time.sleep(1)
+        one.xd('mousemove', *cell(8, 0), 'keydown', 'ctrl', 'sleep', '.1', 'click', 1, 'sleep', '.1', 'keyup', 'ctrl')
+        wait_for(lambda: len(opened()) == 4, 'the file here', one.window)
+        copied = Path(opened()[-1])
+        assert copied.is_relative_to(one.profile) and copied.read_text() == 'from the other computer', copied
+        print('PASS: a file that a session on the other computer names opens here')
 
         # The same session in the window of the computer it runs on.
         two.click(150, 190)

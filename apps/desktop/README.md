@@ -157,6 +157,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `habits.py`, `details.py` | Order, focus, sizes, dead keys, wrapped lines | |
 | `settings.py` | Settings, update and way back with a pair beside this one | |
 | `files.py` | Changes and files of a project | |
+| `links.py VIEWER DAEMON terminal\|agents\|conversation` | What a click on a path or an address opens, and Copy in the Conversation | Claude Code, Codex, Pi, except for `terminal` |
 | `pair.py` | The command line and one terminal | Pi |
 | `agents.py` | Agents, their status and prompts | Claude Code, Codex, Pi |
 | `asks.py` | Permission prompts in the Inbox | Claude Code, Codex |
