@@ -189,6 +189,11 @@ fn fetch(
         let info = source.call("artifact_open", json!({ "artifact": id }))?;
         let info: ArtifactInfo = serde_json::from_value(info).map_err(|_| ODD)?;
         if let Some((_, files)) = known.as_ref().filter(|known| known.0 == info.version) {
+            if info.unseen {
+                // Reading it would say so. The page opens also when this is lost.
+                let args = json!({ "artifact": id, "version": info.version });
+                let _ = source.call("artifact_seen", args);
+            }
             return Ok((info, files.clone()));
         }
         match download(source, id, info.version) {

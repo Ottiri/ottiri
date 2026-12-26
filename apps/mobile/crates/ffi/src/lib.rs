@@ -697,6 +697,17 @@ impl RingHandle {
         artifact::open(self.core.clone(), host_sign_key, id).await
     }
 
+    /// Takes the notice of version `version` of Artifact `id` away, on every device. Only for
+    /// one that is `unseen`.
+    pub async fn dismiss_artifact(
+        &self,
+        host_sign_key: String,
+        id: String,
+        version: u32,
+    ) -> Result<(), FfiError> {
+        artifact::seen(self.core.clone(), host_sign_key, id, version).await
+    }
+
     /// Deletes Artifact `id` on Host `host_sign_key`, for every device.
     pub async fn delete_artifact(&self, host_sign_key: String, id: String) -> Result<(), FfiError> {
         artifact::delete(self.core.clone(), host_sign_key, id).await

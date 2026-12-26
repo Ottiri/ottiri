@@ -1,5 +1,6 @@
 //! What a mouse button does: report to the program, select, open a link or paste.
 use crate::{Link, Run};
+use ottiri_protocol::artifact::links_in;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -184,9 +185,6 @@ pub(crate) fn address(
     (at < end).then(|| text[from..end].to_owned())
 }
 
-/// How the link of an Artifact starts. An id of 36 characters follows.
-const ARTIFACT: &str = "ottiri://artifact/";
-
 /// The link of an Artifact printed at `cell`. An agent breaks its lines itself in a narrow
 /// terminal, so the link can continue on the next rows, after the space they start with.
 pub(crate) fn artifact(lines: &[Vec<Run>], cols: usize, (col, row): (u16, u16)) -> Option<String> {
@@ -210,17 +208,9 @@ pub(crate) fn artifact(lines: &[Vec<Run>], cols: usize, (col, row): (u16, u16)) 
         }
     }
     let at = at?;
-    let mut found = text.match_indices(ARTIFACT).filter_map(|(from, _)| {
-        let end = from + ARTIFACT.len() + 36;
-        let id = text.get(from + ARTIFACT.len()..end)?;
-        let hex = |(n, c): (usize, char)| match n {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        };
-        let fits = (from..end).contains(&at) && id.chars().enumerate().all(hex);
-        fits.then(|| text[from..end].to_owned())
-    });
-    found.next()
+    let mut found = links_in(&text).into_iter();
+    let (found, _) = found.find(|(range, _)| range.contains(&at))?;
+    Some(text[found].to_owned())
 }
 
 #[cfg(test)]

@@ -91,8 +91,9 @@ class Model(BaseHTTPRequestHandler):
         # What to say after a tool answered.
         answer = Model.answers.get('after a tool', answer) if ran and tools else answer
         # An answer can name the Artifact that a tool made.
-        links = re.findall(r'ottiri://artifact/[0-9a-f-]{36}', data.decode())
+        links = re.findall(r'https://ottiri\.com/artifact/[0-9a-f-]{36}', data.decode())
         answer = answer.replace('{link}', links[-1] if links else 'no link')
+        answer = answer.replace('{id}', links[-1][-36:] if links else 'no id')
         if isinstance(command, tuple):
             command = self.tool(tools, *command)
         try:

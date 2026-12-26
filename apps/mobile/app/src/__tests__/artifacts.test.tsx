@@ -6,8 +6,9 @@ import ArtifactsRoute from '../app/terminal/[host]/[id]/artifacts';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
 import { strings } from '../strings';
-import { artifactLink, OpenArtifact, openError, pageLoad } from '../ui/artifacts';
+import { artifactLink, newestUnseen, OpenArtifact, openError, pageLoad } from '../ui/artifacts';
 import { Markdown } from '../ui/Markdown';
+import { NewArtifact } from '../ui/NewArtifact';
 import { artifactRoute, artifactsRoute } from '../ui/routes';
 import { host, snap, terminal } from '../../test/fixtures';
 
@@ -22,7 +23,9 @@ jest.mock('react-native-webview', () => ({
 
 const A = '0b5a1c1e-1234-4abc-8def-00000000000a';
 const B = '0b5a1c1e-1234-4abc-8def-00000000000b';
-const LINK = `ottiri://artifact/${A}`;
+const LINK = `https://ottiri.com/artifact/${A}`;
+/** As 0.3.6 wrote it, and as models misspell both. */
+const ODD = [`ottiri://artifact/${A}`, `https://ottiri.artifact/${A}`, `https://ottiri://artifact/${A}`];
 const list = [
   { id: A, title: 'The plan', version: 2, changedAtMs: Date.now() },
   { id: B, title: 'Older', version: 1, changedAtMs: Date.now() - 3_600_000 },
@@ -52,10 +55,44 @@ function start(url: string, prepare?: (fake: FakeRingClient) => void) {
 const settle = () => act(async () => { await Promise.resolve(); });
 
 test('only the link of an Artifact is one', () => {
-  expect(artifactLink(LINK)).toBe(A);
-  for (const url of [`${LINK}/x`, 'ottiri://pair/x', `https://artifact/${A}`, 'ottiri://artifact/']) {
+  for (const url of [LINK, `${LINK}/`, ...ODD]) expect(artifactLink(url)).toBe(A);
+  for (const url of [`${LINK}/x`, 'ottiri://pair/x', `https://artifact/${A}`, 'ottiri://artifact/', `https://e.test/?to=${LINK}`]) {
     expect(artifactLink(url)).toBeNull();
   }
+  // An address with the id of one of the session is meant for it.
+  expect(artifactLink(`https://artifact/${A}`, list)).toBe(A);
+  expect(artifactLink('https://example.com/', list)).toBeNull();
+});
+
+test('the bar names the newest one nobody has seen, opens it and dismisses that version', async () => {
+  const fake = new FakeRingClient();
+  fake.deviceStatus = { kind: 'paired', ring: fakeSummary, protection: 'tee' };
+  let shown = [{ ...list[0], unseen: true }, { ...list[1], unseen: true }];
+  const Bar = () => <NewArtifact hostKey="key-h" id="t1" list={shown} />;
+  renderRouter({
+    _layout: () => <RingProvider client={fake}><Stack /></RingProvider>,
+    index: Bar,
+    'terminal/[host]/[id]/artifact': ArtifactRoute,
+  });
+  expect(screen.getByText('The plan')).toBeTruthy();
+  expect(screen.getByText('+1')).toBeTruthy();
+  fireEvent.press(screen.getByTestId('new-artifact-dismiss'));
+  await settle();
+  expect(fake.calls).toContain(`dismissArtifact:key-h:${A}:2`);
+  fake.failArtifact.set(A, { kind: 'host-offline' });
+  fireEvent.press(screen.getByTestId('new-artifact-dismiss'));
+  await settle();
+  expect(screen.getByText(/^Not dismissed/)).toBeTruthy();
+  fake.failArtifact.clear();
+  fireEvent.press(screen.getByTestId('new-artifact-open'));
+  await settle();
+  expect(fake.calls).toContain(`openArtifact:key-h:${A}`);
+});
+
+test('there is no bar for what was seen, or from an older computer', () => {
+  expect(newestUnseen(list)).toBeNull();
+  expect(newestUnseen(undefined)).toBeNull();
+  expect(newestUnseen([list[0], { ...list[1], unseen: true }])).toEqual({ one: { ...list[1], unseen: true }, more: 0 });
 });
 
 test('the page stays on this phone; only the bar hands a web page to the browser', () => {
@@ -131,13 +168,13 @@ test('a link in a message opens it, with or without marks around it', () => {
   renderRouter({
     index: () => (
       <RingProvider client={fake}>
-        <OpenArtifact.Provider value={(id) => opened.push(id)}>
-          <Markdown text={`Here: ${LINK}.\n\nOr \`${LINK}\`\n\nOr [the plan](${LINK})`} />
+        <OpenArtifact.Provider value={{ known: [], open: (id) => opened.push(id) }}>
+          <Markdown text={`Here: ${LINK}.\n\nOr \`${LINK}\`\n\nOr [the plan](${LINK})\n\n${ODD.join(' and ')}`} />
           <Text>end</Text>
         </OpenArtifact.Provider>
       </RingProvider>
     ),
   });
   screen.getAllByRole('link').forEach((link) => fireEvent.press(link));
-  expect(opened).toEqual([A, A, A]);
+  expect(opened).toEqual([A, A, A, A, A, A]);
 });

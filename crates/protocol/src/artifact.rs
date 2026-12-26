@@ -6,6 +6,7 @@ use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use uuid::Uuid;
 
 /// The files of one Artifact together, before compression.
@@ -17,8 +18,13 @@ pub const TITLE_MAX_CHARS: usize = 100;
 pub const PER_SESSION_MAX: usize = 30;
 /// The page that opens.
 pub const ENTRY: &str = "index.html";
-/// How the start of an Artifact's link looks; its id follows.
-pub const LINK_PREFIX: &str = "ottiri://artifact/";
+/// How the start of an Artifact's link looks; its id follows. Ottiri opens it from the Host and
+/// never asks that server, which only tells a browser to use Ottiri.
+pub const LINK_PREFIX: &str = "https://ottiri.com/artifact/";
+/// What follows the name in a link: now, in the links of 0.3.6, and as models misspell those.
+const AFTER_NAME: [&str; 3] = [".com/artifact/", "://artifact/", ".artifact/"];
+const NAME: &str = "ottiri";
+const ID_LEN: usize = 36;
 const MAGIC: &[u8; 8] = b"OTTIART1";
 const HEADER_MAX: usize = FILES_MAX * (PATH_MAX * 6 + 64) + 64;
 
@@ -32,6 +38,9 @@ pub struct ArtifactInfo {
     pub changed_at_ms: u64,
     /// The size of its files, before compression.
     pub bytes: u64,
+    /// The user has neither opened nor dismissed this version. An older Host does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unseen: bool,
 }
 
 /// A list this side cannot read is no list: it never hides the Terminal.
@@ -50,12 +59,55 @@ pub fn link(id: Uuid) -> String {
     format!("{LINK_PREFIX}{id}")
 }
 
-/// The Artifact that `text` links to, when it is exactly such a link.
+/// The id written at the start of `text`, in the form that `link` writes.
+fn id_at(text: &str) -> Option<Uuid> {
+    let id = text.get(..ID_LEN)?;
+    // `try_parse` also takes forms of this length without the dashes in place.
+    let dashes = [8, 13, 18, 23].iter().all(|at| id.as_bytes()[*at] == b'-');
+    dashes.then(|| Uuid::try_parse(id).ok()).flatten()
+}
+
+/// Where `text` has links of Artifacts, also in the forms of [`AFTER_NAME`].
+pub fn links_in(text: &str) -> Vec<(Range<usize>, Uuid)> {
+    let mut found: Vec<(Range<usize>, Uuid)> = Vec::new();
+    for (name, _) in text.match_indices(NAME) {
+        let after = name + NAME.len();
+        let rest = &text[after..];
+        let id = AFTER_NAME.iter().find_map(|part| {
+            let id = id_at(rest.strip_prefix(part)?)?;
+            Some((after + part.len() + ID_LEN, id, part.starts_with(':')))
+        });
+        let Some((end, id, own_scheme)) = id else {
+            continue;
+        };
+        let before = &text[..name];
+        let scheme = ["https://", "http://"]
+            .iter()
+            .find(|s| before.ends_with(**s));
+        let start = name - scheme.map_or(0, |scheme| scheme.len());
+        // A bare `ottiri.com/…` in the middle of another address or name is not ours.
+        let inside = |c: char| c.is_alphanumeric() || "./-_@=".contains(c);
+        if own_scheme || scheme.is_some() || !before.ends_with(inside) {
+            found.push((start..end, id));
+        }
+    }
+    found
+}
+
+/// The Artifact that `text` links to, when it is nothing but such a link.
 pub fn parse_link(text: &str) -> Option<Uuid> {
-    let id = text.strip_prefix(LINK_PREFIX)?;
-    let id = id.strip_suffix('/').unwrap_or(id);
-    // Only the form that `link` writes.
-    (id.len() == 36).then(|| Uuid::try_parse(id).ok()).flatten()
+    let text = text.strip_suffix('/').unwrap_or(text);
+    let all = links_in(text);
+    let whole = all.into_iter().find(|(at, _)| *at == (0..text.len()));
+    whole.map(|(_, id)| id)
+}
+
+/// The Artifact that an address a user pressed is meant for. An agent copies the link by hand
+/// and a small model gets it wrong, but the id is right: any address with the id of one in
+/// `list`, those of the session, counts.
+pub fn meant(url: &str, list: &[ArtifactInfo]) -> Option<Uuid> {
+    let known = |one: &ArtifactInfo| url.contains(&one.id.to_string());
+    parse_link(url).or_else(|| list.iter().find(|one| known(one)).map(|one| one.id))
 }
 
 /// A path inside a bundle: relative, `/` between its parts, and nothing that leaves the folder.
@@ -223,18 +275,52 @@ mod tests {
     }
 
     #[test]
-    fn only_an_exact_link_names_an_artifact() {
+    fn a_link_names_an_artifact_also_in_its_old_and_misspelt_forms() {
         let id = Uuid::new_v4();
-        assert_eq!(parse_link(&link(id)), Some(id));
+        assert_eq!(link(id), format!("https://ottiri.com/artifact/{id}"));
+        for text in [
+            link(id),
+            format!("{}/", link(id)),
+            format!("ottiri://artifact/{id}"),
+            format!("https://ottiri.artifact/{id}"),
+            format!("https://ottiri://artifact/{id}"),
+        ] {
+            assert_eq!(parse_link(&text), Some(id), "{text}");
+            let line = format!("Here: ({text}), ok");
+            let (at, found) = links_in(&line).remove(0);
+            assert_eq!((&line[at], found), (text.trim_end_matches('/'), id));
+        }
         for text in [
             format!("{} ", link(id)),
             format!("{}?x", link(id)),
             format!("https://artifact/{id}"),
             format!("{LINK_PREFIX}{}", id.simple()),
+            format!("https://e.test/ottiri.com/artifact/{id}"),
+            format!("https://not-ottiri.com/artifact/{id}"),
+            format!("https://e.test/?to={}", link(id)),
             LINK_PREFIX.to_string(),
         ] {
             assert_eq!(parse_link(&text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn an_address_with_the_id_of_a_known_one_is_meant_for_it() {
+        let id = Uuid::new_v4();
+        let list = [ArtifactInfo {
+            id,
+            title: "T".into(),
+            version: 1,
+            changed_at_ms: 0,
+            bytes: 0,
+            unseen: true,
+        }];
+        let odd = format!("https://localhost/artifacts/{id}.html");
+        assert_eq!(meant(&odd, &list), Some(id));
+        assert_eq!(meant(&odd, &[]), None);
+        assert_eq!(meant("https://e.test/a", &list), None);
+        // A link of ours counts without the list: the Host says why it does not open.
+        assert_eq!(meant(&link(id), &[]), Some(id));
     }
 
     #[test]

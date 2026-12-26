@@ -160,6 +160,12 @@ export component Workspace inherits Window {
     callback search-files(string);
     callback press-file(string);
     callback remove-file(string);
+    // The last Artifact of this session that the user has not seen, and how many more.
+    in property <string> new-artifact;
+    in property <int> new-artifacts-more;
+    private property <bool> shows-new-artifact: root.new-artifact != "" && root.has-session && root.view == 2;
+    callback open-new-artifact();
+    callback dismiss-new-artifact();
     callback files-back();
     callback step-change(int);
     callback open-file();
@@ -796,11 +802,29 @@ export component Workspace inherits Window {
                 paste-other => { root.talk-paste-other(); }
                 open-terminal => { root.choose-conversation(false); }
             }
+            // Over the terminal, which keeps its size: an agent's screen does not jump for it.
+            if root.shows-new-artifact: Rectangle {
+                property <length> room: pane.width - (side.beside ? side.width : 0px);
+                width: min(self.room - 36px, made-row.preferred-width); height: 48px; border-radius: 11px;
+                x: (self.room - self.width) / 2; y: alert.y + alert.height + 10px;
+                background: Theme.raised; border-width: 1px; border-color: Theme.mint;
+                accessible-role: groupbox; accessible-label: "New Artifact: " + root.new-artifact;
+                // The terminal below gets no click through it.
+                TouchArea { }
+                made-row := HorizontalLayout {
+                    padding: 6px; padding-left: 16px; spacing: 8px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.artifact; tint: Theme.mint; } }
+                    Text { text: root.new-artifact; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 40px; }
+                    if root.new-artifacts-more > 0: Text { text: "+" + root.new-artifacts-more; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    Action { text: "Open"; name: "Open " + root.new-artifact; about: root.new-artifact; primary: true; clicked => { root.open-new-artifact(); root.focus-terminal(); } }
+                    Action { icon: "M18 6 6 18M6 6l12 12"; name: "Dismiss " + root.new-artifact; about: root.new-artifact; clicked => { root.dismiss-new-artifact(); root.focus-terminal(); } }
+                }
+            }
             // It lies over the text, which stays where it is for the next click.
             if root.remark != "": Rectangle {
                 property <length> room: pane.width - (side.beside ? side.width : 0px);
                 width: min(self.room - 36px, said.preferred-width + 32px); height: 36px; border-radius: 9px;
-                x: (self.room - self.width) / 2; y: alert.y + alert.height + 10px;
+                x: (self.room - self.width) / 2; y: alert.y + alert.height + (root.shows-new-artifact ? 66px : 10px);
                 background: Theme.raised; border-width: 1px; border-color: Theme.line;
                 accessible-role: text; accessible-label: root.remark;
                 said := Text { x: 16px; width: parent.width - 32px; height: parent.height; text: root.remark; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }

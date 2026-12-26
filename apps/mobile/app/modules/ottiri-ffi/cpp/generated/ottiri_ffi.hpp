@@ -67,6 +67,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_connect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_delete_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_disconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_outcome(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_dispose(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_favourites(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
@@ -193,6 +194,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_connect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_outcome(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_dispose(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_favourites(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);

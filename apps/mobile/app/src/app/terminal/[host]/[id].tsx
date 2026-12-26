@@ -35,6 +35,7 @@ import { agentName, findTerminal } from '../../../ui/inbox';
 import { Markdown } from '../../../ui/Markdown';
 import { artifactRoute, terminalViewAvailable, terminalViewRoute } from '../../../ui/routes';
 import { OpenArtifact } from '../../../ui/artifacts';
+import { NewArtifact } from '../../../ui/NewArtifact';
 import { terminalName } from '../../../ui/terminalName';
 import { TerminalHeader, TerminalTitle } from '../../../ui/TerminalHeader';
 import { AccessMarks } from '../../../ui/AccessMarks';
@@ -60,9 +61,14 @@ export default function TerminalScreen() {
   const hostKey = one(params.host);
   const id = one(params.id);
   const router = useRouter();
+  const known = findTerminal(useRing().snapshot, hostKey, id)?.terminal.artifacts;
+  const artifacts = useMemo(() => ({
+    known: known ?? [],
+    open: (artifact: string) => router.push(artifactRoute(hostKey, id, artifact) as never),
+  }), [known, router, hostKey, id]);
   // Another Terminal is another conversation: nothing carries over.
   return (
-    <OpenArtifact.Provider value={(artifact) => router.push(artifactRoute(hostKey, id, artifact) as never)}>
+    <OpenArtifact.Provider value={artifacts}>
       <ChatView key={`${hostKey}/${id}`} hostKey={hostKey} id={id} />
     </OpenArtifact.Provider>
   );
@@ -297,6 +303,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
           {strings.chat.unavailable}
         </Text>
       ) : null}
+      {refused || gone ? null : <NewArtifact hostKey={hostKey} id={id} list={t?.artifacts} />}
       {/* The conversation takes the space; the prompt card sits at the bottom. */}
       <View style={styles.flex}>{body}</View>
       {/* Not for a Terminal that is gone (closed, or no longer listed by a current session). */}

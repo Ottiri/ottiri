@@ -2531,13 +2531,19 @@ fn an_artifact_goes_from_the_agent_to_every_device() {
         .op(Some(&a), publish(&page, Some("Report"), None))
         .unwrap();
     let id: Uuid = made["artifact"].as_str().unwrap().parse().unwrap();
-    assert_eq!(made["link"], format!("ottiri://artifact/{id}"));
+    assert_eq!(made["link"], ottiri_protocol::artifact::link(id));
     assert_eq!(e.info(&a).artifacts.len(), 1);
     assert_eq!(e.info(&a).artifacts[0].title, "Report");
     assert!(e.info(&b).artifacts.is_empty());
 
+    assert!(e.info(&a).artifacts[0].unseen);
+
+    // Opened on one device, it is new on none. Asking alone is not enough: the page can get lost.
     let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    call(&mut phone, "artifact_open", json!({"artifact": id})).unwrap();
+    assert!(e.info(&a).artifacts[0].unseen);
     assert_eq!(fetched(&mut phone, id).unwrap(), "<h1>one</h1>");
+    assert!(!e.info(&a).artifacts[0].unseen);
     assert_eq!(fetched(&mut e.desk, id).unwrap(), "<h1>one</h1>");
 
     // A change: the same id, and the version a device had is no longer read.
@@ -2551,6 +2557,12 @@ fn an_artifact_goes_from_the_agent_to_every_device() {
     assert!(call(&mut phone, "artifact_read", old)
         .unwrap_err()
         .contains("changed"));
+    // Dismissing the version before does not hide this one.
+    for (version, unseen) in [(1, true), (2, false)] {
+        let args = json!({"artifact": id, "version": version});
+        call(&mut phone, "artifact_seen", args).unwrap();
+        assert_eq!(e.info(&a).artifacts[0].unseen, unseen);
+    }
     assert_eq!(fetched(&mut phone, id).unwrap(), "<h1>two</h1>");
 
     // Another session, a shell and the user.

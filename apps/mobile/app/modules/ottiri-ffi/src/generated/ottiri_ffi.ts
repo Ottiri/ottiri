@@ -736,7 +736,11 @@ export type ArtifactView = {
     id: string,
     title: string,
     version: number,
-    changedAtMs: bigint
+    changedAtMs: bigint,
+    /**
+     * The user has neither opened nor dismissed this version, on any device.
+     */
+    unseen: boolean
 }
 
 /**
@@ -763,7 +767,8 @@ const FfiConverterTypeArtifactView = (() => {
                 id: FfiConverterString.readFromCursor(c), 
                 title: FfiConverterString.readFromCursor(c), 
                 version: FfiConverterUInt32.readFromCursor(c), 
-                changedAtMs: FfiConverterUInt64.readFromCursor(c)
+                changedAtMs: FfiConverterUInt64.readFromCursor(c), 
+                unseen: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -771,12 +776,14 @@ const FfiConverterTypeArtifactView = (() => {
             FfiConverterString.writeIntoCursor(value.title, c);
             FfiConverterUInt32.writeIntoCursor(value.version, c);
             FfiConverterUInt64.writeIntoCursor(value.changedAtMs, c);
+            FfiConverterBool.writeIntoCursor(value.unseen, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.id) +
              FfiConverterString.allocationSize(value.title) +
              FfiConverterUInt32.allocationSize(value.version) +
-             FfiConverterUInt64.allocationSize(value.changedAtMs);
+             FfiConverterUInt64.allocationSize(value.changedAtMs) +
+             FfiConverterBool.allocationSize(value.unseen);
             
         }
     };
@@ -10314,6 +10321,11 @@ export interface RingHandleLike {
  */
     disconnect(asyncOpts_?: { signal: AbortSignal }): Promise<void>;
 /**
+ * Takes the notice of version `version` of Artifact `id` away, on every device. Only for
+ * one that is `unseen`.
+ */
+    dismissArtifact(hostSignKey: string, id: string, version: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
  * The snapshot's `outcome` was shown.
  */
     dismissOutcome(): void;
@@ -11168,6 +11180,37 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
             
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
+ * Takes the notice of version `version` of Artifact `id` away, on every device. Only for
+ * one that is `unseen`.
+ */
+    async dismissArtifact(hostSignKey: string, id: string, version: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_artifact(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(id, nativeModule().rustbuffer_alloc),FfiConverterUInt32.lower(version, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
         );
     } catch (__error: any) {
         if (uniffiIsDebug && __error instanceof Error) {
@@ -12757,6 +12800,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect() !== 55228) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_artifact() !== 3032) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_artifact");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_outcome() !== 9624) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_outcome");

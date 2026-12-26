@@ -1,25 +1,36 @@
-// Artifacts: pages an agent made (CONTEXT.md). Their links look like `ottiri://artifact/<id>`
-// and open only inside Ottiri.
+// Artifacts: pages an agent made (CONTEXT.md). Their links look like
+// `https://ottiri.com/artifact/<id>`; Ottiri opens them itself and never asks that server.
 import { createContext } from 'react';
-import type { Host, RingFailure } from '../ring/types';
+import type { Artifact, Host, RingFailure } from '../ring/types';
 import { strings } from '../strings';
+import { ARTIFACT_LINK } from './markdownSubset';
 import { reason } from './terminalActionRules';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LINK = 'ottiri://artifact/';
 
 export function isArtifactId(id: string): boolean {
   return ID.test(id);
 }
 
-/** The id in the link of an Artifact, or null for any other address. */
-export function artifactLink(url: string): string | null {
-  const id = url.startsWith(LINK) ? url.slice(LINK.length) : '';
-  return isArtifactId(id) ? id.toLowerCase() : null;
+/**
+ * The Artifact an address is meant for, or null. An agent copies the link by hand and can get it
+ * wrong, but the id is right: any address with the id of one of the session (`known`) counts.
+ */
+export function artifactLink(url: string, known: readonly Artifact[] = []): string | null {
+  const link = ARTIFACT_LINK.exec(url);
+  if (link && link.index === 0 && /^\/?$/.test(url.slice(link[0].length))) return link[1].toLowerCase();
+  return known.find((one) => url.includes(one.id))?.id ?? null;
+}
+
+/** The newest Artifact that the user has not seen, and how many more there are. */
+export function newestUnseen(list: readonly Artifact[] | undefined): { one: Artifact; more: number } | null {
+  const unseen = (list ?? []).filter((one) => one.unseen);
+  if (!unseen.length) return null;
+  return { one: unseen.reduce((a, b) => (b.changedAtMs > a.changedAtMs ? b : a)), more: unseen.length - 1 };
 }
 
 /** Opens an Artifact of the conversation shown. Without it, its link is plain text. */
-export const OpenArtifact = createContext<((id: string) => void) | null>(null);
+export const OpenArtifact = createContext<{ known: readonly Artifact[]; open(id: string): void } | null>(null);
 
 /** What the page screen says instead of the page. */
 export function openError(f: RingFailure, host: Host | undefined): string {

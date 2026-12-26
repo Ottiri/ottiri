@@ -1,11 +1,12 @@
 [package]
 name = "ottiri-terminal"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+ottiri-protocol = { path = "../../../crates/protocol", default-features = false }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "unstable-winit-030"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"

@@ -11,6 +11,7 @@ struct Fake {
     reads: AtomicU32,
     sent: Mutex<Vec<String>>,
     refuses: Mutex<Option<String>>,
+    unseen: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
@@ -21,6 +22,7 @@ impl Fake {
             version: self.version.load(Ordering::SeqCst) + 1,
             changed_at_ms: 0,
             bytes: 10,
+            unseen: self.unseen.load(Ordering::SeqCst),
         }
     }
 }
@@ -29,6 +31,11 @@ impl Source for Fake {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         if method == "artifact_open" {
             return Ok(serde_json::to_value(self.info()).unwrap());
+        }
+        if method == "artifact_seen" {
+            assert_eq!(params["version"], self.info().version);
+            self.unseen.store(false, Ordering::SeqCst);
+            return Ok(Value::Null);
         }
         self.reads.fetch_add(1, Ordering::SeqCst);
         let version = params["version"].as_u64().unwrap();
@@ -123,7 +130,10 @@ fn a_page_is_served_sandboxed_and_fetched_once_per_version() {
         .starts_with("HTTP/1.1 404"));
 
     let reads = fake.reads.load(Ordering::SeqCst);
+    // The Host hears of this opening too, though nothing is read.
+    fake.unseen.store(true, Ordering::SeqCst);
     let again = server.show("here", ID, fake.clone()).unwrap();
+    assert!(!fake.unseen.load(Ordering::SeqCst));
     let second = browser.follow(&again);
     assert_ne!(second, bar);
     assert_eq!(fake.reads.load(Ordering::SeqCst), reads);
@@ -178,8 +188,10 @@ fn only_the_bar_sends() {
         body(&browser.post(&send, &text)),
         json!({"state": "waiting"})
     );
-    let want =
-        format!("From your Artifact \"Report\" (version 1, ottiri://artifact/{ID}):\n\n/clear");
+    let want = format!(
+        "From your Artifact \"Report\" (version 1, {}):\n\n/clear",
+        link(ID)
+    );
     assert_eq!(*fake.sent.lock().unwrap(), [want]);
     let state = format!("{bar}state?reply={}", Uuid::from_u128(1));
     assert_eq!(

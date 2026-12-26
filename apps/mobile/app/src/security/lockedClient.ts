@@ -49,6 +49,7 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
     listPastSessions: (h, cwd, before, signal) => c.listPastSessions(h, cwd, before, signal),
     resumeSession: guard((req) => c.resumeSession(req)),
     openArtifact: guard((h, artifact) => c.openArtifact(h, artifact)),
+    dismissArtifact: guard((h, artifact, version) => c.dismissArtifact(h, artifact, version)),
     deleteArtifact: guard((h, artifact) => c.deleteArtifact(h, artifact)),
     readUsage: guard((h, read, signal) => c.readUsage(h, read, signal)),
     favourites: () => c.favourites(),

@@ -384,7 +384,7 @@ describe('page with a fake xterm', () => {
     p.recv(JSON.stringify({ t: 'size', cols: 40, rows: 20 }));
     paint();
     const id = '0b5a1c1e-1234-4abc-8def-00000000000f';
-    const rows = ['│ Here: ottiri://artifact/0b5a1c1e-1234 │', '│ -4abc-8def-00000000000f and more       │', '  https://example.com/'];
+    const rows = ['│ Here: ottiri://artifact/0b5a1c1e-1234 │', '│ -4abc-8def-00000000000f and more       │', '  https://example.com/', '  https://ottiri.com/artifact/0b5a1c1e-1234', '-4abc-8def-00000000000f', `  https://localhost/a/${id}`];
     Object.assign(term.buffer.active, {
       getLine: (y: number) => rows[y] && { length: rows[y].length, getCell: (x: number) => ({ getChars: () => rows[y][x] }) },
     });
@@ -402,6 +402,9 @@ describe('page with a fake xterm', () => {
     expect(tap(3, 0)).toEqual({ t: 'tap' });
     expect(tap(30, 1)).toEqual({ t: 'tap' });
     expect(tap(8, 2)).toEqual({ t: 'tap' });
+    expect(tap(3, 3)).toEqual({ t: 'artifact', id });
+    expect(tap(3, 4)).toEqual({ t: 'artifact', id });
+    expect(tap(3, 5)).toEqual({ t: 'artifact', id, guess: true });
   });
 
   test('pins the parsed live cursor row, not the bottom of a tall blank grid', () => {

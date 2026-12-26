@@ -120,6 +120,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_connect(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_delete_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_disconnect(uniffiSelf: bigint): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array, version: number): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_outcome(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dispose(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_favourites(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
@@ -192,6 +193,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_connect(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_artifact(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_outcome(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dispose(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_favourites(): number;

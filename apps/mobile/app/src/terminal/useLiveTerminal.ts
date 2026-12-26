@@ -78,7 +78,7 @@ export function useLiveTerminal(
   id: string,
   enabled: boolean,
   onTap?: () => void,
-  onArtifact?: (id: string) => void,
+  onArtifact?: (id: string, guess: boolean) => boolean,
 ): LiveView {
   const { client } = useRing();
   const action = useTerminalAction(hostKey, id);
@@ -379,7 +379,9 @@ export function useLiveTerminal(
           break;
         }
         case 'artifact':
-          if (!isLocked()) openArtifact.current?.(m.id);
+          if (isLocked() || openArtifact.current?.(m.id, !!m.guess)) break;
+          // Not of this session: a tap like any other.
+          if (attachment.current) tap.current?.();
           break;
         case 'tap':
           if (attachment.current && !isLocked()) tap.current?.();

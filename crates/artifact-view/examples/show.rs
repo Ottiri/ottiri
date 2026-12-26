@@ -24,6 +24,7 @@ impl Folder {
             version: *self.version.lock().unwrap(),
             changed_at_ms: 0,
             bytes: 1,
+            unseen: false,
         }
     }
 }

@@ -16,7 +16,12 @@ use serde_json::{json, Value};
 use std::path::Path;
 use uuid::Uuid;
 
-pub(crate) const CALLS: &[&str] = &["artifact_open", "artifact_read", "artifact_delete"];
+pub(crate) const CALLS: &[&str] = &[
+    "artifact_open",
+    "artifact_read",
+    "artifact_seen",
+    "artifact_delete",
+];
 
 /// Whose Artifacts `t` shows; a shell has none.
 pub(crate) fn owner(t: &Terminal) -> Option<Owner> {
@@ -122,7 +127,11 @@ struct Args {
 
 /// A device's call:
 /// - `artifact_open {artifact}`: its [`ArtifactInfo`] now. Counts as a use.
-/// - `artifact_read {artifact, version, offset}`: the next part of its bundle.
+/// - `artifact_read {artifact, version, offset}`: the next part of its bundle. After the last
+///   one the user has seen this version.
+/// - `artifact_seen {artifact, version}`: the user dismissed the notice of this version, or the
+///   device shows it without reading it again.
+///   For a device that got `unseen`, so no older Host is asked.
 /// - `artifact_delete {artifact}`.
 pub(crate) fn call(d: &Daemon, role: Role, method: &str, params: Value) -> Result<Value, String> {
     let args: Args = serde_json::from_value(params).map_err(|error| error.to_string())?;
@@ -138,8 +147,18 @@ pub(crate) fn call(d: &Daemon, role: Role, method: &str, params: Value) -> Resul
         "artifact_read" => {
             let (id, version) = (args.artifact, args.version);
             let (bytes, size) = store.read(id, version, args.offset, MAX_CHUNK, now_ms())?;
+            // The device has the whole page now, and shows it.
+            if args.offset + bytes.len() as u64 >= size && store.seen(id, version)? {
+                changed(d);
+            }
             let text = base64::engine::general_purpose::STANDARD.encode(bytes);
             Ok(json!({ "bytesBase64": text, "size": size }))
+        }
+        "artifact_seen" => {
+            if store.seen(args.artifact, args.version)? {
+                changed(d);
+            }
+            Ok(Value::Null)
         }
         "artifact_delete" => {
             store.delete(args.artifact, None)?;

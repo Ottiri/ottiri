@@ -92,7 +92,12 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 fn title(text: &str) -> Result<String, String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    // Marks that nobody sees, some of which turn the direction of the text around.
+    let hidden = |c: char| matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() && !hidden(*c))
+        .collect();
     if text.is_empty() {
         return Err("the title is empty".into());
     }
@@ -235,6 +240,7 @@ impl Store {
             version: before.as_ref().map_or(1, |r| r.info.version + 1),
             changed_at_ms: now,
             bytes,
+            unseen: true,
         };
         let record = Record {
             info: info.clone(),
@@ -315,6 +321,18 @@ impl Store {
             let _ = self.save(record);
         }
         Ok(record.info.clone())
+    }
+
+    /// The user opened or dismissed this version. Whether it was new to them.
+    pub fn seen(&self, id: Uuid, version: u32) -> Result<bool, String> {
+        let mut records = self.records.lock().unwrap();
+        let record = records.get_mut(&id).ok_or(UNKNOWN)?;
+        let new = version == record.info.version && std::mem::take(&mut record.info.unseen);
+        if new {
+            // Not saved: it is new again after the next start.
+            let _ = self.save(record);
+        }
+        Ok(new)
     }
 
     /// Delete one; `owner`: only when it is theirs.

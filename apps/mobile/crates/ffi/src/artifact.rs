@@ -108,6 +108,7 @@ impl Place {
                         version: one.version,
                         changed_at_ms: one.changed_at_ms,
                         bytes: 0,
+                        unseen: one.unseen,
                     };
                     // A session that ended here and goes on in another Terminal is in both.
                     if !ended || found.is_none() {
@@ -198,9 +199,24 @@ pub(crate) async fn open(core: Arc<Core>, host: String, id: String) -> Result<St
 }
 
 pub(crate) async fn delete(core: Arc<Core>, host: String, id: String) -> Result<(), FfiError> {
+    let params = serde_json::json!({ "artifact": parsed(&id)? });
+    tell(core, host, "artifact_delete", params).await
+}
+
+pub(crate) async fn seen(
+    core: Arc<Core>,
+    host: String,
+    id: String,
+    version: u32,
+) -> Result<(), FfiError> {
+    let params = serde_json::json!({ "artifact": parsed(&id)?, "version": version });
+    tell(core, host, "artifact_seen", params).await
+}
+
+async fn tell(core: Arc<Core>, host: String, method: &str, params: Value) -> Result<(), FfiError> {
     let msg = ClientMsg::Call {
-        method: "artifact_delete".into(),
-        params: serde_json::json!({ "artifact": parsed(&id)? }),
+        method: method.into(),
+        params,
     };
     let target = request::target(&core, &host, &[cap::ARTIFACT])?;
     drop(core);

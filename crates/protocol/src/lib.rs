@@ -73,7 +73,8 @@ pub const CAPABILITIES: &[&str] = &[
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
 pub mod cap {
     /// Artifacts ([`crate::artifact`]): `TerminalInfo.artifacts`, and the calls
-    /// `artifact_read` and `artifact_delete`, for a Desktop and a Mobile.
+    /// `artifact_open`, `artifact_read` and `artifact_delete`, for a Desktop and a Mobile. For
+    /// one that is `unseen` also `artifact_seen`.
     pub const ARTIFACT: &str = "artifact";
     /// `call` requests.
     pub const CALL: &str = "call";

@@ -168,9 +168,16 @@ function blocks(lines: string[], depth: number): Block[] {
   return out;
 }
 
+/**
+ * A link of an Artifact: as it is now, as 0.3.6 wrote it, and as models misspell those. The same
+ * as `links_in` (crates/protocol/src/artifact.rs) and as in terminal/page/page.js.
+ */
+export const ARTIFACT_LINK =
+  /(?:https?:\/\/)?ottiri(?:\.com\/|:\/\/|\.)artifact\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/i;
 /** An agent prints the link of an Artifact as it is: it is a link without any marks. */
-const ARTIFACT = /^ottiri:\/\/artifact\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
-const ARTIFACT_LENGTH = 'ottiri://artifact/'.length + 36;
+const ARTIFACT = new RegExp(`^${ARTIFACT_LINK.source}`, 'i');
+/** Longer than any form of it. */
+const ARTIFACT_LENGTH = 80;
 
 /** Parses inline spans. Unclosed markers stay text. */
 export function parseInline(src: string): Span[] {
@@ -244,7 +251,7 @@ function inline(src: string, depth: number): Span[] {
         }
       }
     }
-    if (c === 'o') {
+    if ((c === 'o' || c === 'h') && !/[\w./@=-]/.test(src[i - 1] ?? '')) {
       const link = ARTIFACT.exec(src.slice(i, i + ARTIFACT_LENGTH));
       if (link) {
         push({ kind: 'link', label: [{ kind: 'text', text: link[0] }], url: link[0] });

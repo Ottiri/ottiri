@@ -27,6 +27,7 @@ import { TerminalHeader, TerminalTitle } from '../../../../ui/TerminalHeader';
 import { HostNotice } from '../../../../ui/HostNotice';
 import { hostStatus } from '../../../../ui/hostStatus';
 import { StatusMark } from '../../../../ui/StatusMark';
+import { NewArtifact } from '../../../../ui/NewArtifact';
 import { artifactRoute, chatRoute } from '../../../../ui/routes';
 import { TerminalActions } from '../../../../ui/TerminalActions';
 import { TerminalDisplay, TerminalDisplayPanel, TerminalDisplayProvider } from '../../../../ui/TerminalDisplay';
@@ -92,7 +93,11 @@ function TerminalView({ hostKey, id }: { hostKey: string; id: string }) {
     compose.current?.blur();
     Keyboard.dismiss();
   };
-  const live = useLiveTerminal(hostKey, id, supported, focusKeyboard, (artifact) => router.push(artifactRoute(hostKey, id, artifact) as never));
+  const live = useLiveTerminal(hostKey, id, supported, focusKeyboard, (artifact, guess) => {
+    if (guess && !found?.terminal.artifacts?.some((one) => one.id === artifact)) return false;
+    router.push(artifactRoute(hostKey, id, artifact) as never);
+    return true;
+  });
   const { viewport, measureViewport, overlap, keyboardVisible } = useKeyboardOverlap();
   // iOS does not re-measure these labels when the text size changes while the screen is open
   // (they clipped mid-word): they are rebuilt for the new size. The terminal page is not.
@@ -180,6 +185,7 @@ function TerminalView({ hostKey, id }: { hostKey: string; id: string }) {
           </Text>
         </View>
       ) : null}
+      <NewArtifact hostKey={hostKey} id={id} list={found?.terminal.artifacts} />
       {supported ? (
         <>
           <View style={styles.term}>

@@ -644,6 +644,8 @@ pub struct ArtifactView {
     pub title: String,
     pub version: u32,
     pub changed_at_ms: u64,
+    /// The user has neither opened nor dismissed this version, on any device.
+    pub unseen: bool,
 }
 
 fn artifacts(t: &TerminalInfo) -> Vec<ArtifactView> {
@@ -654,6 +656,7 @@ fn artifacts(t: &TerminalInfo) -> Vec<ArtifactView> {
         title: one.title.clone(),
         version: one.version,
         changed_at_ms: one.changed_at_ms,
+        unseen: one.unseen,
     };
     list.into_iter().map(view).collect()
 }

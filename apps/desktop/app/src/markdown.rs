@@ -1,7 +1,7 @@
 //! A safe subset of Markdown for what an agent wrote. The text is untrusted: HTML stays text,
 //! nothing is loaded, and a link shows where it leads. What comes out is again Markdown, with
 //! everything escaped except the few marks that Slint's styled text knows.
-use ottiri_protocol::artifact::{LINK_PREFIX, parse_link};
+use ottiri_protocol::artifact::{links_in, parse_link};
 use ottiri_terminal::link;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use slint::StyledText;
@@ -132,22 +132,16 @@ impl Inline {
     }
     /// The same, and paths in it become links.
     fn linked(&mut self, text: &str) {
-        let mut rest = text;
-        while let Some(at) = rest.find(LINK_PREFIX) {
-            let end = at + LINK_PREFIX.len() + 36;
-            let Some(url) = rest.get(at..end).filter(|url| parse_link(url).is_some()) else {
-                let (odd, more) = rest.split_at(at + LINK_PREFIX.len());
-                self.paths(odd);
-                rest = more;
-                continue;
-            };
-            self.paths(&rest[..at]);
+        let mut done = 0;
+        for (Range { start, end }, _) in links_in(text) {
+            let url = &text[start..end];
+            self.paths(&text[done..start]);
             self.begin_file();
             self.text(url);
             self.marked.push_str(&format!("](<{url}>)"));
-            rest = &rest[end..];
+            done = end;
         }
-        self.paths(rest);
+        self.paths(&text[done..]);
     }
     fn paths(&mut self, text: &str) {
         let mut at = 0;
@@ -816,16 +810,24 @@ mod tests {
 
     #[test]
     fn an_artifact_is_a_link() {
-        let url = "ottiri://artifact/00000000-0000-0000-0000-000000000007";
-        for text in [
-            format!("Here: {url}."),
-            format!("`{url}`"),
-            format!("[Report]({url})"),
-            format!("<{url}>"),
+        let id = "00000000-0000-0000-0000-000000000007";
+        for start in [
+            "https://ottiri.com/artifact/",
+            "ottiri://artifact/",
+            "https://ottiri.artifact/",
+            "https://ottiri://artifact/",
         ] {
-            let seen = format!("{:?}", read(&text).remove(0).text);
-            assert!(seen.contains(&format!("{url}\"")), "{seen}");
-            assert!(!seen.contains(" ("), "{seen}");
+            let url = format!("{start}{id}");
+            for text in [
+                format!("Here: {url}."),
+                format!("`{url}`"),
+                format!("[Report]({url})"),
+                format!("<{url}>"),
+            ] {
+                let seen = format!("{:?}", read(&text).remove(0).text);
+                assert!(seen.contains(&format!("{url}\"")), "{seen}");
+                assert!(!seen.contains(" ("), "{seen}");
+            }
         }
         for text in ["ottiri://artifact/7", "[x](ottiri://pair/1)"] {
             let seen = format!("{:?}", read(text).remove(0).text);

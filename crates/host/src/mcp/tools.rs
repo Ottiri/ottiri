@@ -527,7 +527,8 @@ forms, cookies, localStorage, popups, alert, confirm and prompt do not work. To 
 `ottiri.send(text)` in the page, for example from a button: Ottiri shows the user the text, and \
 only when the user confirms does it arrive here as the user's message. Keep it under 8000 \
 characters and make it readable. To change a page, publish again with `artifact`: the link stays. \
-Then give the user the returned `link` on a line of its own, exactly as it is.",
+Ottiri then shows the user the title with a button that opens it. Also give the user the returned \
+`link` on a line of its own, exactly as it is.",
         schema: || {
             schema(
                 json!({

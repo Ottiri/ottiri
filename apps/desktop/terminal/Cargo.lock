@@ -2825,12 +2825,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ottiri-protocol"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "ottiri-terminal"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "accesskit",
  "accesskit_unix",
  "cc",
+ "ottiri-protocol",
  "slint",
  "unicode-segmentation",
  "unicode-width",
@@ -4306,6 +4317,7 @@ version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
+ "getrandom",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

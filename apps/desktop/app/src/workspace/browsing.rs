@@ -254,6 +254,16 @@ impl App {
             let info = list.find(|info| info.terminal == key.1)?;
             Some((info.spec.cwd.clone(), info.artifacts.clone()))
         });
+        let new = cwd.as_ref().and_then(|(_, all)| presenting::newest(all));
+        let made = active.as_ref().zip(new);
+        self.made
+            .replace(made.map(|(key, (one, _))| (key.0.clone(), one.id, one.version)));
+        ui.set_new_artifact(
+            new.map(|(one, _)| label(&one.title))
+                .unwrap_or_default()
+                .into(),
+        );
+        ui.set_new_artifacts_more(new.map_or(0, |(_, more)| more as i32));
         let Some((cwd, artifacts)) = cwd else {
             // Nothing is asked while nobody sees it. What it showed is kept.
             panel.turn.fetch_add(1, Ordering::Relaxed);

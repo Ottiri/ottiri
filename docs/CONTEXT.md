@@ -182,6 +182,8 @@ _Avoid_: repo, workspace, folder
 
 - An **Artifact** lives only on the **Host** of the **Terminal** that made it. The **Daemon** keeps its own copy from the moment it is published, so it does not depend on the agent's files. Other devices fetch it when it is opened and keep no copy: while its **Host** is offline, it cannot be opened.
 - An **Artifact** belongs to the agent session that made it and is listed beside that session. Resuming the session shows its **Artifacts** again. A changed **Artifact** keeps its link, and only the newest version is kept.
+- A new or changed **Artifact** is announced in its session, with a button that opens it, until the user opens or dismisses that version on any device. The announcement comes from the **Host**, so it does not depend on what the agent writes.
+- The link of an **Artifact** is `https://ottiri.com/artifact/<id>`. Ottiri opens it from the **Host** and never asks that website, which only tells a browser to use Ottiri. A link that an agent copied wrong still opens the **Artifact** of the session whose id it has.
 - An **Artifact** that nobody opened or changed for 30 days is deleted.
 - An **Artifact** may load libraries, fonts and pictures from the web. Without internet those parts are missing. It cannot reach Ottiri, the user's files or another **Artifact**.
 

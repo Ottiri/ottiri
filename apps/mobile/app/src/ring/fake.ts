@@ -314,6 +314,12 @@ export class FakeRingClient implements RingClient {
     return `http://127.0.0.1:4000/open/${this.calls.length}`;
   }
 
+  async dismissArtifact(hostKey: string, artifact: string, version: number): Promise<void> {
+    this.calls.push(`dismissArtifact:${hostKey}:${artifact}:${version}`);
+    const f = this.failArtifact.get(artifact);
+    if (f) throw new RingError(f);
+  }
+
   async deleteArtifact(hostKey: string, artifact: string): Promise<void> {
     this.calls.push(`deleteArtifact:${hostKey}:${artifact}`);
     const f = this.failArtifact.get(artifact);

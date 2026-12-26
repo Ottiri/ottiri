@@ -261,6 +261,8 @@ export interface Artifact {
   title: string;
   version: number;
   changedAtMs: number;
+  /** Nobody opened or dismissed this version yet, on any device. */
+  unseen?: boolean;
 }
 
 /** This phone's push registration with one Host. */
@@ -1074,6 +1076,8 @@ export interface RingClient {
    * The address works once. Throws a RingError (`daemon` when it is gone, `host-offline`, …).
    */
   openArtifact(hostKey: string, artifact: string): Promise<string>;
+  /** Takes the notice of this version away, on every device. Throws a RingError. */
+  dismissArtifact(hostKey: string, artifact: string, version: number): Promise<void>;
   /** Deletes an Artifact, for every device. Throws a RingError. */
   deleteArtifact(hostKey: string, artifact: string): Promise<void>;
   /** A new id for one attempt to send a reply (a random UUID). */

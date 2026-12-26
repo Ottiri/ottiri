@@ -197,9 +197,10 @@
     }
 
     // --- Tap -------------------------------------------------------------------------------
-    var LINK = 'ottiri://artifact/';
-    var ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    // The id of the Artifact whose link is printed under a finger. An agent breaks its lines
+    // The same forms as ARTIFACT_LINK in ui/artifacts.ts.
+    var LINK = /(?:https?:\/\/)?ottiri(?:\.com\/|:\/\/|\.)artifact\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/gi;
+    var ANY = /https?:\/\/(?:(?!https?:)[^\s"'<>]){0,200}?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/gi;
+    // The message for the Artifact whose link is printed under a finger. An agent breaks its lines
     // itself in a narrow terminal, so the link can continue on the next rows, after the space
     // or the frame they start with.
     function artifactAt(p) {
@@ -230,9 +231,14 @@
         }
       }
       if (at < 0) return null;
-      for (var i = text.indexOf(LINK); i >= 0; i = text.indexOf(LINK, i + 1)) {
-        var id = text.slice(i + LINK.length, i + LINK.length + 36);
-        if (at >= i && at < i + LINK.length + 36 && ID.test(id)) return id.toLowerCase();
+      LINK.lastIndex = 0;
+      for (var m = LINK.exec(text); m; m = LINK.exec(text)) {
+        if (at >= m.index && at < m.index + m[0].length) return { t: 'artifact', id: m[1].toLowerCase() };
+      }
+      // Any other address with an id: the app knows whether this session has that Artifact.
+      ANY.lastIndex = 0;
+      for (m = ANY.exec(text); m; m = ANY.exec(text)) {
+        if (at >= m.index && at < m.index + m[0].length) return { t: 'artifact', id: m[1].toLowerCase(), guess: true };
       }
       return null;
     }
@@ -260,8 +266,7 @@
       // Only a completed tap belongs to the native responder. Leave drags,
       // long presses and text selection to the browser.
       if (e.cancelable) e.preventDefault();
-      var id = artifactAt(p);
-      post(id ? { t: 'artifact', id: id } : { t: 'tap' });
+      post(artifactAt(p) || { t: 'tap' });
     }, { passive: false });
     wrap.addEventListener('touchcancel', cancelTap, { passive: true });
     wrap.addEventListener('contextmenu', cancelTap);

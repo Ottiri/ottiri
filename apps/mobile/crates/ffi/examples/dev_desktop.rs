@@ -102,7 +102,7 @@
 //!   sender line; the phone shows who sent it.
 //! - `A <path> [title]`: the agent of Host 1's newest Terminal makes an Artifact of the file or
 //!   folder at `path` (the tool `ottiri_artifact_publish`). The answer with its link is printed;
-//!   say it with `l ottiri://artifact/<id>`.
+//!   say it with `l https://ottiri.com/artifact/<id>`.
 //! - `p` a new pairing code, `q` quits.
 //!
 //! `--tool <socket> <tool> <json>` (first argument): calls one tool of the Daemon at `socket`,

@@ -23,12 +23,12 @@ function Spans({ spans }: { spans: Span[] }) {
   const { palette } = useAppearance();
   const lock = useAppLock();
   const [failed, setFailed] = useState(false);
-  const openArtifact = useContext(OpenArtifact);
+  const artifacts = useContext(OpenArtifact);
   return <>{spans.map((s, k) => {
-    const artifact = s.kind === 'link' && openArtifact ? artifactLink(s.url) : null;
+    const artifact = s.kind === 'link' && artifacts ? artifactLink(s.url, artifacts.known) : null;
     if (s.kind === 'link' && artifact) {
       return <Text key={k} accessibilityRole="link" style={{ textDecorationLine: 'underline', color: palette.accentText }}
-        onPress={() => { if (!lock.isLocked()) openArtifact?.(artifact); }}><Spans spans={s.label} /></Text>;
+        onPress={() => { if (!lock.isLocked()) artifacts?.open(artifact); }}><Spans spans={s.label} /></Text>;
     }
     switch (s.kind) {
       case 'text': return s.text;

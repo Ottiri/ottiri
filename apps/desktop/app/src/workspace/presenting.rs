@@ -41,7 +41,66 @@ pub(super) fn rows(artifacts: &[ArtifactInfo], now: u64) -> Vec<FileRow> {
     newest.into_iter().map(row).collect()
 }
 
+/// The last one that the user has not seen, and how many more there are.
+pub(super) fn newest(artifacts: &[ArtifactInfo]) -> Option<(&ArtifactInfo, usize)> {
+    let new = artifacts.iter().filter(|one| one.unseen);
+    let more = new.clone().count().checked_sub(1)?;
+    Some((new.max_by_key(|one| one.changed_at_ms)?, more))
+}
+
 impl App {
+    /// The Artifacts of a session, as its Host listed them last.
+    pub(super) fn artifacts_of(&self, key: &Key) -> Vec<ArtifactInfo> {
+        let hosts = self.hosts.snapshot();
+        let host = hosts.iter().find(|host| host.status.host == key.0);
+        let mut sessions = host
+            .into_iter()
+            .flat_map(|host| host.terminals.iter().flatten());
+        let session = sessions.find(|info| info.terminal == key.1);
+        session
+            .map(|info| info.artifacts.clone())
+            .unwrap_or_default()
+    }
+
+    /// The Host learns that the page arrived, and that takes the bar away on every device.
+    pub(super) fn open_new_artifact(&self) {
+        self.activity();
+        let made = self.made.borrow().clone();
+        if let Some((host, id, _)) = made {
+            self.open_artifact(&host, id);
+        }
+    }
+
+    pub(super) fn dismiss_new_artifact(&self) {
+        self.activity();
+        // The version that the bar names: a newer one keeps its own notice.
+        let Some((host, id, version)) = self.made.borrow().clone() else {
+            return;
+        };
+        let args = serde_json::json!({ "artifact": id, "version": version });
+        self.tell_host(&host, "artifact_seen", args, "Not dismissed");
+    }
+
+    /// A call about an Artifact that answers nothing. `failed` starts what the user reads then.
+    fn tell_host(
+        &self,
+        host: &str,
+        method: &'static str,
+        args: serde_json::Value,
+        failed: &'static str,
+    ) {
+        let host = self.hosts.reader(host);
+        std::thread::spawn(move || {
+            let done = host.and_then(|host| {
+                let done = host.command(method, args);
+                done.map_err(|error| error.message)
+            });
+            if let Err(error) = done {
+                post(move |app| app.tell(&format!("{failed}: {error}"), true));
+            }
+        });
+    }
+
     pub(super) fn open_artifact(&self, host: &str, id: Uuid) {
         let source = match self.hosts.artifact(host, id) {
             Ok(source) => source,
@@ -76,16 +135,7 @@ impl App {
         let (Some((host, _)), Ok(id)) = (active, id.parse::<Uuid>()) else {
             return;
         };
-        let host = self.hosts.reader(&host);
-        std::thread::spawn(move || {
-            let args = serde_json::json!({ "artifact": id });
-            let done = host.and_then(|host| {
-                let done = host.command("artifact_delete", args);
-                done.map_err(|error| error.message)
-            });
-            if let Err(error) = done {
-                post(move |app| app.tell(&format!("Artifact not deleted: {error}"), true));
-            }
-        });
+        let args = serde_json::json!({ "artifact": id });
+        self.tell_host(&host, "artifact_delete", args, "Artifact not deleted");
     }
 }

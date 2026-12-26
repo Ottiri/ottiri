@@ -18,6 +18,7 @@ describe('decodePageMsg', () => {
     expect(decodePageMsg('{"t":"ready","x":1}')).toEqual({ t: 'ready' });
     const id = '0b5a1c1e-0000-4000-8000-00000000000f';
     expect(decodePageMsg(JSON.stringify({ t: 'artifact', id }))).toEqual({ t: 'artifact', id });
+    expect(decodePageMsg(JSON.stringify({ t: 'artifact', id, guess: true }))).toEqual({ t: 'artifact', id, guess: true });
     expect(decodePageMsg('{"t":"artifact","id":"../x"}')).toBeNull();
     expect(decodePageMsg('{"t":"tap","s":"a"}')).toEqual({ t: 'tap' });
   });
