@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agents import Model, reported
 from conversation import Sessions
-from pair import stop
+from pair import stop, wait_for
 from workspace import Desk, folders, picture
 
 QUESTION = {'questions': [{'question': 'Which database should the service use?', 'header': 'Database', 'multiSelect': False,
@@ -224,7 +224,10 @@ def passages(desk, talks, id, texts, mode='a'):
     """Claude's file of the session gets these answers, or only these."""
     session = talks.info(id)['spec']['sessionId']
     history, = (desk.tmp/'home/.claude/projects').glob(f'*/{session}.jsonl')
-    line = next(line for line in map(json.loads, history.read_text().splitlines()) if line['type'] == 'assistant')
+    # Claude writes its answer there a moment after it shows it.
+    answers = lambda: [line for text in history.read_text().splitlines(True) if text.endswith('\n')
+                       for line in [json.loads(text)] if line['type'] == 'assistant']
+    line = wait_for(answers, 'the answer in the file')[0]
     with history.open(mode) as out:
         for text in texts:
             out.write(json.dumps(line | {'uuid': str(uuid.uuid4()), 'message': line['message'] | {
