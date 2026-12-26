@@ -23,4 +23,14 @@ Take extra care in `crates/protocol/src/ring` and the rights checks in `crates/h
 
 ## Licence
 
-Your contribution is under the [licence of Ottiri](LICENSE).
+Ottiri is under the [GNU AGPL, version 3 only](LICENSE), and so is what you contribute.
+
+You keep the copyright. By opening a pull request you also agree to this:
+
+> I wrote this contribution, or I have the right to submit it. I give the maintainer of Ottiri
+> (the owner of this repository) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable
+> licence to use, change, distribute and sublicense it, under the AGPL and under any other
+> licence, including commercial ones. This covers copyright and the patents that I hold and that
+> my contribution needs.
+
+This lets Ottiri change its licence later, or give a company other terms. The version published here stays under the AGPL. If your employer may own what you write, get its permission first. Confirm in your first pull request: "I agree to the contribution terms in CONTRIBUTING.md."

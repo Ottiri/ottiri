@@ -135,7 +135,7 @@ def ring(tmp, viewer, daemon, shots):
         time.sleep(1)
         assert host_program(two) == two.daemon and server.programs() == []
         one.xd('key', 'Escape', 'Escape')
-        shutil.rmtree(server.root/'v0')
+        shutil.rmtree(server.root/'v1')
         print('PASS: a build with a foreign signature is not offered')
 
         server.publish(first)
@@ -161,7 +161,7 @@ def ring(tmp, viewer, daemon, shots):
         two.open()
         wait_for(lambda: window_program(two) == two.tmp/'1111111111aa/ottiri', 'the new window', two.window)
         second = build(source, builds/'second', b'2222222222aa', 10000)
-        shutil.rmtree(server.root/'v0')
+        shutil.rmtree(server.root/'v1')
         server.publish(second)
         time.sleep(3)
         look(one, 'u5-second')
@@ -185,7 +185,7 @@ def ring(tmp, viewer, daemon, shots):
 
         # Nobody has internet: a folder put beside this build is the new version, everywhere.
         third = build(source, one.tmp/'by-hand', b'3333333333aa', 15000)
-        shutil.rmtree(server.root/'v0')
+        shutil.rmtree(server.root/'v1')
         look(one, 'u9-by-hand')
         press(one, 1, 'u10')
         reaches(one, two, two.tmp/'3333333333aa', work, 'the build put beside this one', wait=120)

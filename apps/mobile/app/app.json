@@ -2,7 +2,7 @@
   "expo": {
     "name": "Ottiri",
     "slug": "ottiri",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/images/icon.png",

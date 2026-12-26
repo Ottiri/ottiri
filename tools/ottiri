@@ -70,7 +70,7 @@ def feed(pair, dest, public, unkeyed, sign):
     key = public.read_text().strip()
     if not unkeyed and not all(key.encode() in body for body in programs.values()):
         raise SystemExit('Build both programs with OTTIRI_UPDATE_PUBKEY set to this key')
-    commit, target = commit.decode(), dest/'v0/linux-x86_64'
+    commit, target = commit.decode(), dest/'v1/linux-x86_64'
     folder = target/commit
     folder.mkdir(parents=True)
     for name, body in programs.items():

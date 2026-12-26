@@ -165,7 +165,7 @@ impl Feed {
     /// The newest build the server offers for this kind of computer.
     pub fn latest(&self) -> Result<Release, String> {
         let mut text = String::new();
-        let mut body = self.get(&format!("v0/{PLATFORM}/latest.json"), ASK)?;
+        let mut body = self.get(&format!("v1/{PLATFORM}/latest.json"), ASK)?;
         let mut reader = body.as_reader().take(LATEST_MAX);
         reader
             .read_to_string(&mut text)
@@ -184,7 +184,7 @@ impl Feed {
         let mut done = 0;
         let mut buffer = vec![0; 256 * 1024];
         for program in place.wanted() {
-            let path = format!("v0/{PLATFORM}/{}/{}", release.commit, program.name);
+            let path = format!("v1/{PLATFORM}/{}/{}", release.commit, program.name);
             let mut body = self.get(&path, DOWNLOAD)?;
             // One byte more than named is already too much, and refused by the place.
             let mut reader = body.as_reader().take(program.size + 1);
