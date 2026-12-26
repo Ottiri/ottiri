@@ -706,7 +706,25 @@ impl Daemon {
         let starts = session_starters(&loaded.terminals);
         let mut unresolved_sessions: Vec<SessionKey> = Vec::new();
         let mut pending: Vec<(state::PersistedTerminal, bool)> = Vec::new();
+        if self.aborted() {
+            reg.frozen = true;
+            return false;
+        }
+        // All at once: each may take the whole grace, and a window waits for this start.
+        let grace = self.cfg.kill_grace;
+        let clean = |p: &state::PersistedTerminal, leader: &state::Leader| match self
+            .cfg
+            .cleanup_override
+        {
+            Some(end) => end(leader, grace),
+            None => orphans::end_leftovers(leader, &p.terminal, grace),
+        };
+        let mut cleaned = orphans::side_by_side(&loaded.terminals, |p| {
+            p.leader.as_ref().map(|leader| clean(p, leader))
+        })
+        .into_iter();
         for mut p in loaded.terminals {
+            let cleanup = cleaned.next().flatten();
             if sanitize_restored_custom_title(&mut p.meta) {
                 crate::log!("WARN", "sanitized restored customTitle for {}", p.terminal);
             }
@@ -719,12 +737,16 @@ impl Daemon {
             // session one of them may still run is known before its other records start.
             // No budget check here: budgets bound new mutations, and a record saved under an
             // earlier limit is never dropped for its size.
-            if let Some(leader) = &p.leader {
-                let cleanup = self.cfg.cleanup_override.unwrap_or(orphans::end_leftovers)(
-                    leader,
-                    self.cfg.kill_grace,
-                );
-                if cleanup == Cleanup::Unresolved {
+            if let Some(cleanup) = cleanup {
+                // A shell holds no agent session that could run twice: it starts again.
+                let shell = !p.closing && !p.spec.is_direct_agent();
+                if cleanup == Cleanup::Unresolved && shell {
+                    crate::log!(
+                        "WARN",
+                        "leftovers of {}'s previous run may still be running; its shell starts again",
+                        p.terminal
+                    );
+                } else if cleanup == Cleanup::Unresolved {
                     crate::log!(
                         "WARN",
                         "not relaunching {}: leftovers of its previous run may still be running; \
@@ -746,6 +768,11 @@ impl Daemon {
                 crate::log!("INFO", "not restoring {}: it was closed", p.terminal);
                 continue;
             }
+            if p.ended.is_some() {
+                let t = terminal::ended(self, p);
+                reg.terminals.insert(t.id, t);
+                continue;
+            }
             let start = starts.contains(&p.terminal);
             pending.push((p, start));
         }
@@ -765,6 +792,10 @@ impl Daemon {
                     p.terminal
                 );
                 p.leader = None;
+                if !start {
+                    // For good: it must not start when the other one has ended.
+                    p.ended = Some(terminal::UNRESOLVED_EXIT);
+                }
                 let t = terminal::ended(self, p);
                 reg.terminals.insert(t.id, t);
                 continue;
@@ -972,10 +1003,18 @@ impl Daemon {
             reg.terminals.values().cloned().collect()
         };
         let hung_up = Instant::now();
+        let grace = self.cfg.kill_grace;
+        // Background jobs have groups of their own, which the hangup does not reach. They are
+        // known by their session while its leader lives.
+        let sessions: Vec<_> = terms
+            .iter()
+            .filter_map(|t| Some(orphans::Session::of(t.leader()?, t.id)))
+            .collect();
         for t in &terms {
-            t.kill(self.cfg.kill_grace);
+            t.kill(grace);
         }
-        let deadline = hung_up + self.cfg.kill_grace * 2 + Duration::from_secs(2);
+        orphans::side_by_side(&sessions, |session| session.end(grace));
+        let deadline = hung_up + grace * 2 + Duration::from_secs(2);
         for t in &terms {
             if !t.wait_exited(deadline) {
                 crate::log!("WARN", "terminal {} did not end in time", t.id);
@@ -1047,7 +1086,7 @@ fn session_key(spec: &LaunchSpec) -> Option<SessionKey> {
 fn session_starters(records: &[state::PersistedTerminal]) -> std::collections::HashSet<Uuid> {
     let mut best: BTreeMap<SessionKey, (bool, u64, Uuid)> = BTreeMap::new();
     let mut out = std::collections::HashSet::new();
-    for p in records.iter().filter(|p| !p.closing) {
+    for p in records.iter().filter(|p| !p.closing && p.ended.is_none()) {
         let Some(k) = session_key(&p.spec) else {
             out.insert(p.terminal);
             continue;

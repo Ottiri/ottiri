@@ -60,6 +60,11 @@ pub struct PersistedTerminal {
     /// starts the Terminal again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing: bool,
+    /// The exit code of a Terminal whose program ended by itself: a restart lists it as ended
+    /// and does not start it again. `None` while it runs, and for a moment after its end
+    /// (a computer that shuts down ends the programs and the Daemon together).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i32>,
     /// The Terminal's rights (ADR-0012): its Links, the Links to it, Control and pending
     /// requests. Kept across restore and Relaunch; a value that cannot be read is none.
     #[serde(
@@ -306,6 +311,7 @@ mod tests {
             }),
             prompt_id_floor: Some(1_700_000_000_123),
             closing: false,
+            ended: None,
         }
     }
 

@@ -13,6 +13,7 @@ mod ring;
 mod saved;
 mod search;
 mod sessions;
+mod signals;
 mod talks;
 mod tools;
 mod transport;
@@ -97,6 +98,7 @@ fn main() -> Result<()> {
     if let [flag, profile] = args.as_slice() {
         let root = PathBuf::from(profile);
         ensure!(flag == "--profile" && root.is_absolute(), USAGE);
+        signals::take()?;
         if let Some(window) = change::rightful(&root, user_shell_env())? {
             return Err(change::reopen(&root, user_shell_env(), &window));
         }

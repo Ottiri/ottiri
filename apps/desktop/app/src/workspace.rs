@@ -255,14 +255,21 @@ pub fn title(host: &str, info: &TerminalInfo, known: &HashMap<SessionKey, String
             .and_then(|value| value.as_str())
             .filter(|value| !value.trim().is_empty())
     };
+    // What a Host calls a session that has no prompt yet says nothing to a person.
+    let bare = info.spec.agent_session().map(|(_, id)| {
+        let start: String = id.chars().take(8).collect();
+        format!("Session {start}")
+    });
+    let told = |title: &&str| Some(*title) != bare.as_deref();
     match (meta("customTitle"), info.spec.direct_agent()) {
         (Some(name), _) => label(name),
         (None, Some(_)) => label(
             session_key(host, info)
                 .and_then(|key| known.get(&key))
                 .map(String::as_str)
-                .or(meta("title"))
-                .unwrap_or(folder(&info.spec.cwd)),
+                .filter(told)
+                .or(meta("title").filter(told))
+                .unwrap_or("New chat"),
         ),
         (None, None) => label(&format!("Shell · {}", folder(&info.spec.cwd))),
     }
@@ -2722,6 +2729,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     app.refresh();
     ui.invoke_focus_terminal();
+    crate::signals::ready(leave);
     let result = ui.run().context("running the workspace window");
     app.save_place();
     app.close_talks();
@@ -2731,7 +2739,19 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     app.ring.shutdown();
     app.hosts.shutdown();
     result?;
-    Ok(app.updates.borrow_mut().reopen.take())
+    // Whoever ended this window does not want the next one.
+    let reopen = app.updates.borrow_mut().reopen.take();
+    Ok(reopen.filter(|_| !crate::signals::asked()))
+}
+
+/// Close the window as a person does, from another thread. A move to another build ends first.
+fn leave() {
+    post(|app| match app.ui.get_changing_build() {
+        true => slint::Timer::single_shot(Duration::from_millis(200), leave),
+        false => {
+            let _ = slint::quit_event_loop();
+        }
+    });
 }
 
 /// Whether anything in the window has the focus. Only then does its `shortcuts` see this key.
@@ -2767,6 +2787,23 @@ mod tests {
             sync(&rows, next.clone());
             assert_eq!(rows.iter().collect::<Vec<_>>(), next);
         }
+    }
+
+    #[test]
+    fn a_session_without_a_prompt_is_a_new_chat() {
+        let mut info: TerminalInfo = serde_json::from_value(serde_json::json!({
+            "terminal": Uuid::from_u128(1), "cols": 80, "rows": 24, "createdAtMs": 1,
+            "spec": {"agent": "claude", "sessionId": "6f04fd70-0000", "cwd": "/home/me/river"},
+            "meta": {"title": "Session 6f04fd70"},
+        }))
+        .unwrap();
+        let key = session_key("local", &info).unwrap();
+        let mut known = HashMap::from([(key.clone(), "Session 6f04fd70".to_owned())]);
+        assert_eq!(title("local", &info, &known), "New chat");
+        info.meta.insert("title".into(), "Fix the ferry".into());
+        assert_eq!(title("local", &info, &known), "Fix the ferry");
+        known.insert(key, "Ferry timetable".into());
+        assert_eq!(title("local", &info, &known), "Ferry timetable");
     }
 
     #[test]

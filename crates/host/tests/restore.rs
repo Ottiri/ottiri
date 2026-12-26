@@ -259,3 +259,211 @@ fn custom_title_restore_and_clear_keep_uuid_and_current_automatic_title() {
         );
     }
 }
+
+/// Open a shell in `cwd` with a job in the background, as job control starts it: in a process
+/// group of its own. Answers the job's pid.
+fn shell_with_job(c: &mut Client, t: Uuid, cwd: &std::path::Path, job: &str) -> i32 {
+    let mut spec = sh_spec(cwd);
+    spec.shell_command = Some("bash".into());
+    c.open(t, spec);
+    c.attach(t);
+    c.input(t, &format!("{job} & echo $! > job.part; mv job.part job\n"));
+    let file = cwd.join("job");
+    let until = std::time::Instant::now() + T;
+    while !file.exists() {
+        assert!(std::time::Instant::now() < until, "the job did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let job = std::fs::read_to_string(file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(job));
+    job
+}
+
+/// A background job ends with its Host, also one that ignores the hangup, and the shell
+/// comes back.
+#[test]
+fn a_background_job_ends_with_the_host_and_its_shell_returns() {
+    for job in [
+        "sleep 5000",
+        "nohup sleep 5000 >/dev/null 2>&1",
+        // Nothing in it names the Terminal.
+        "env -i nohup sleep 5000 >/dev/null 2>&1",
+    ] {
+        let h = TestHome::new();
+        let f = fake_claude(&h);
+        let t = Uuid::new_v4();
+        let mut s1 = serve(&h, &f);
+        let (mut c, _) = client(&h);
+        let job = shell_with_job(&mut c, t, &h.project("app"), job);
+        unsafe { libc::kill(s1.pid(), libc::SIGTERM) };
+        assert!(s1.wait_exit(Duration::from_secs(15)).unwrap().success());
+        assert!(!alive(job), "the job outlived its Host");
+        drop(c);
+
+        let _s2 = serve(&h, &f);
+        let (_c, list) = client(&h);
+        assert_eq!((list[0].terminal, list[0].exit_code), (t, None));
+        assert!(list[0].pid.is_some());
+    }
+}
+
+/// After a crash the shell is gone and its job is not. The job names its Terminal, so it is
+/// ended before the shell starts again.
+#[test]
+fn a_background_job_that_survived_a_crash_is_ended() {
+    let h = TestHome::new();
+    let f = fake_claude(&h);
+    let t = Uuid::new_v4();
+    let s1 = serve(&h, &f);
+    let (mut c, list) = client(&h);
+    assert!(list.is_empty());
+    let job = shell_with_job(
+        &mut c,
+        t,
+        &h.project("app"),
+        "nohup sleep 5000 >/dev/null 2>&1",
+    );
+    let shell = h.state_json()["terminals"][0]["leader"]["pid"]
+        .as_i64()
+        .unwrap() as i32;
+    drop(c);
+    crash(s1);
+    unsafe { libc::kill(shell, libc::SIGKILL) };
+    assert!(wait_dead(shell, T));
+    assert!(alive(job));
+
+    let _s2 = serve(&h, &f);
+    let (_c, list) = client(&h);
+    assert!(!alive(job), "the job survived the restart");
+    assert_eq!((list[0].terminal, list[0].exit_code), (t, None));
+}
+
+/// A program that ended by itself stays ended, with its exit code, through two restarts.
+#[test]
+fn an_ended_session_stays_ended() {
+    let h = TestHome::new();
+    let f = fake_claude(&h);
+    let (t, running) = (Uuid::new_v4(), Uuid::new_v4());
+    let cwd = h.project("app");
+    let mut s = serve(&h, &f);
+    let (mut c, _) = client(&h);
+    c.open(t, sh_spec(&cwd));
+    c.open(running, sh_spec(&cwd));
+    c.attach(t);
+    c.input(t, "exit 7\n");
+    let entry = |h: &TestHome| {
+        let all = h.state_json()["terminals"].as_array().unwrap().clone();
+        all.into_iter()
+            .find(|e| e["terminal"] == t.to_string())
+            .unwrap()
+    };
+    let until = std::time::Instant::now() + T;
+    while entry(&h).get("ended").is_none() {
+        assert!(std::time::Instant::now() < until, "the end was not saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(c);
+    for _ in 0..2 {
+        unsafe { libc::kill(s.pid(), libc::SIGTERM) };
+        assert!(s.wait_exit(Duration::from_secs(15)).unwrap().success());
+        s = serve(&h, &f);
+        let (_c, list) = client(&h);
+        let of = |id| list.iter().find(|i| i.terminal == id).unwrap();
+        assert_eq!((of(t).exit_code, of(t).pid), (Some(7), None));
+        assert_eq!(of(running).exit_code, None);
+    }
+}
+
+/// A computer that shuts down ends the programs a moment before the Host: they come back.
+#[test]
+fn a_session_that_ended_together_with_the_host_returns() {
+    let h = TestHome::new();
+    let f = fake_claude(&h);
+    let t = Uuid::new_v4();
+    let mut s1 = serve(&h, &f);
+    let (mut c, _) = client(&h);
+    let pid = ok_pid(&c.open(t, sh_spec(&h.project("app"))));
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(wait_dead(pid, T));
+    unsafe { libc::kill(s1.pid(), libc::SIGTERM) };
+    assert!(s1.wait_exit(Duration::from_secs(15)).unwrap().success());
+    drop(c);
+    let _s2 = serve(&h, &f);
+    let (_c, list) = client(&h);
+    assert_eq!((list[0].terminal, list[0].exit_code), (t, None));
+}
+
+/// The shell was left with `exit` and its job went on: the job still ends with the Host.
+#[test]
+fn a_job_of_an_ended_shell_ends_with_the_host() {
+    let h = TestHome::new();
+    let f = fake_claude(&h);
+    let t = Uuid::new_v4();
+    let mut s = serve(&h, &f);
+    let (mut c, _) = client(&h);
+    let job = "nohup sleep 5000 >/dev/null 2>&1";
+    let job = shell_with_job(&mut c, t, &h.project("app"), job);
+    c.input(t, "exit\n");
+    c.terminals_where(|l| l.iter().any(|i| i.exit_code.is_some()));
+    assert!(alive(job));
+    unsafe { libc::kill(s.pid(), libc::SIGTERM) };
+    assert!(s.wait_exit(Duration::from_secs(15)).unwrap().success());
+    assert!(!alive(job), "the job outlived its Host");
+}
+
+/// Two records name one agent session. The one that did not start stays ended, also after
+/// the other one ended.
+#[test]
+fn a_duplicate_does_not_start_after_the_other_ended() {
+    let h = TestHome::new();
+    let f = fake_claude(&h);
+    let _reaper = FakeReaper(f.pids_log.clone());
+    let cwd = h.project("app");
+    let record = |at: u64| ottiri_core::terminal::state::PersistedTerminal {
+        rights: Default::default(),
+        terminal: Uuid::new_v4(),
+        spec: claude_spec(&cwd, Some("s")),
+        meta: Default::default(),
+        cols: 80,
+        rows: 24,
+        created_at_ms: at,
+        leader: None,
+        prompt_id_floor: None,
+        closing: false,
+        ended: None,
+    };
+    let (old, new) = (record(1), record(2));
+    // A Host takes over the state of a profile only when it ran there before.
+    let mut s = serve(&h, &f);
+    drop(client(&h));
+    unsafe { libc::kill(s.pid(), libc::SIGTERM) };
+    assert!(s.wait_exit(Duration::from_secs(15)).unwrap().success());
+    ottiri_core::terminal::state::save_atomic(&h.paths().state, &[old, new]).unwrap();
+    let mut s = serve(&h, &f);
+    let (c, list) = client(&h);
+    assert_eq!(list.len(), 2, "{list:?}");
+    let pid = f.wait_pids(1)[0];
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let until = std::time::Instant::now() + T;
+    while h.state_json()["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.get("ended").is_none())
+    {
+        assert!(std::time::Instant::now() < until, "the end was not saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(c);
+    unsafe { libc::kill(s.pid(), libc::SIGTERM) };
+    assert!(s.wait_exit(Duration::from_secs(15)).unwrap().success());
+    let _s = serve(&h, &f);
+    let (_c, list) = client(&h);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|i| i.exit_code.is_some()), "{list:?}");
+    assert_eq!(f.wait_pids(1).len(), 1);
+}

@@ -1931,6 +1931,7 @@ mod tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         t.reset_status_for_test();
@@ -1970,6 +1971,7 @@ mod tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         t.reset_status_for_test();

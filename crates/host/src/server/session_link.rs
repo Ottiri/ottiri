@@ -528,6 +528,7 @@ mod tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         d.reg.lock().unwrap().terminals.insert(id, t.clone());

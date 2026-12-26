@@ -124,6 +124,7 @@ fn failed_relaunch_dropped() {
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        ended: None,
     };
     let cwd = h.project("p");
     save_atomic(
@@ -200,6 +201,7 @@ fn persisted(id: Uuid, cwd: &std::path::Path, title: &str) -> PersistedTerminal 
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        ended: None,
     }
 }
 
@@ -249,6 +251,7 @@ fn unresolved_cleanup_does_not_relaunch() {
     let cwd = h.project("p");
     let t = Uuid::new_v4();
     let mut p = persisted(t, &cwd, "kept");
+    p.spec = claude_spec(&cwd, Some("s"));
     let leader = ottiri_core::terminal::state::Leader {
         pid: 999_999,
         start_time: Some(42),
@@ -303,4 +306,24 @@ fn unresolved_cleanup_does_not_relaunch() {
     c.request(&ClientMsg::TermClose { terminal: t }).unwrap();
     c.terminals_where(|l| l.is_empty());
     assert!(h.state_ids().is_empty());
+}
+
+/// A shell has no agent that could run twice: it starts again beside leftovers that cannot
+/// be ended.
+#[test]
+fn a_shell_starts_again_beside_unresolved_leftovers() {
+    let h = TestHome::new();
+    let t = Uuid::new_v4();
+    let mut p = persisted(t, &h.project("p"), "shell");
+    p.leader = Some(ottiri_core::terminal::state::Leader {
+        pid: 999_999,
+        start_time: Some(42),
+        groups: vec![],
+    });
+    save_atomic(&h.paths().state, &[p]).unwrap();
+    let srv = start(&h, |c| c.cleanup_override = Some(unkillable));
+    let mut c = Client::connect(&srv.socket);
+    let (_, list) = c.hello(range(1, 1));
+    assert_eq!(list[0].exit_code, None);
+    assert!(list[0].pid.is_some());
 }

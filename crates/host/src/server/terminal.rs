@@ -114,6 +114,9 @@ struct Life {
     exited: Option<i32>,
     /// An exit held back for a Relaunch, published only if the Relaunch fails.
     held_exit: Option<i32>,
+    /// The exit code the state file keeps: the program ended by itself, and the Daemon went
+    /// on ([`Terminal::settle_exit`]).
+    settled: Option<i32>,
 }
 
 /// How a listed Terminal holds the agent session its spec names (capability
@@ -2966,11 +2969,42 @@ impl Terminal {
             d.attribution.forget(self.id);
         } else {
             d.replies.kick(self.id);
+            self.settle_exit(d, code);
         }
         // Also when it stays listed: the state file must stop naming its process, whose pid
         // may be reused from now on.
         d.persist(reg);
         d.broadcast_terminals(reg);
+    }
+
+    /// Save that the program ended by itself, unless the Daemon stops within [`SETTLE`]: then
+    /// the two ended together, and a restart brings the Terminal back.
+    fn settle_exit(self: &Arc<Self>, d: &Arc<Daemon>, code: i32) {
+        let (t, d) = (self.clone(), d.clone());
+        let r = std::thread::Builder::new()
+            .name(format!("pty-ended-{}", short(&self.id)))
+            .spawn(move || {
+                std::thread::sleep(SETTLE);
+                let reg = d.reg.lock().unwrap();
+                if reg.frozen || d.exiting.load(Ordering::SeqCst) || !d.is_current(&reg, &t) {
+                    return;
+                }
+                t.life.lock().unwrap().settled = Some(code);
+                d.persist(&reg);
+            });
+        if let Err(e) = r {
+            crate::log!("ERROR", "cannot save the end of {}: {e}", self.id);
+        }
+    }
+
+    /// The process that leads this Terminal's session, or led it: background jobs can go on
+    /// after it.
+    pub fn leader(&self) -> Option<Leader> {
+        Some(Leader {
+            pid: self.pid?,
+            start_time: self.start_time,
+            groups: Vec::new(),
+        })
     }
 
     /// The current launch spec.
@@ -3834,6 +3868,10 @@ impl Terminal {
             .as_ref()
             .and_then(|change| relaunch_spec(base_spec, change).ok())
             .unwrap_or_else(|| base_spec.clone());
+        let leader = leader
+            .or_else(|| r.replacement.clone())
+            .or_else(|| self.kept_leader.clone());
+        let named = leader.is_some();
         PersistedTerminal {
             terminal: self.id,
             spec,
@@ -3841,11 +3879,11 @@ impl Terminal {
             cols,
             rows,
             created_at_ms: r.created_at_ms,
-            leader: leader
-                .or_else(|| r.replacement.clone())
-                .or_else(|| self.kept_leader.clone()),
+            leader,
             prompt_id_floor: self.prompt.lock().unwrap().persist_floor(),
             closing: r.close_intent,
+            // A replacement that was started counts, not the end of the run before it.
+            ended: self.life.lock().unwrap().settled.filter(|_| !named),
             rights: r.rights.clone(),
         }
     }
@@ -3855,21 +3893,26 @@ impl Terminal {
 /// run could not be ended or confirmed gone.
 pub(crate) const UNRESOLVED_EXIT: i32 = -1;
 
+/// How long the Daemon must go on after a program's end for that end to be the program's own.
+/// A service manager ends both at once.
+const SETTLE: Duration = Duration::from_secs(3);
+
 /// A restored Terminal without a process: listed as exited (`UNRESOLVED_EXIT`), its record
 /// and previous leader kept in the state file until `term.close` removes it.
 pub(crate) fn unresolved(d: &Arc<Daemon>, p: PersistedTerminal) -> Arc<Terminal> {
-    without_process(d, p)
+    without_process(d, p, UNRESOLVED_EXIT)
 }
 
 /// A restored Terminal not started because another record of its session starts:
 /// listed as ended (`UNRESOLVED_EXIT`) with no leader, so it holds no session; a Relaunch
-/// may start it again.
+/// may start it again. Also one whose program had ended by itself, with its exit code.
 pub(crate) fn ended(d: &Arc<Daemon>, mut p: PersistedTerminal) -> Arc<Terminal> {
     p.leader = None;
-    without_process(d, p)
+    let code = p.ended.unwrap_or(UNRESOLVED_EXIT);
+    without_process(d, p, code)
 }
 
-fn without_process(d: &Arc<Daemon>, p: PersistedTerminal) -> Arc<Terminal> {
+fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Terminal> {
     let mut status = StatusCell::new(Tracker::new(&p.spec), 0);
     let ended = status.tracker.on_exit();
     status.stamp(ended, now_ms());
@@ -3896,14 +3939,15 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal) -> Arc<Terminal> {
             query_reply_draining: false,
             subs: HashMap::new(),
             watchers: HashMap::new(),
-            exit_code: Some(UNRESOLVED_EXIT),
+            exit_code: Some(code),
         }),
         input: Mutex::new(None),
         pid: None,
         caller_key: new_caller_key(),
         start_time: None,
         life: Mutex::new(Life {
-            exited: Some(UNRESOLVED_EXIT),
+            exited: Some(code),
+            settled: p.ended,
             reader_done: true,
             ..Life::default()
         }),
@@ -3994,6 +4038,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         t.life.lock().unwrap().exited = None;
@@ -4096,6 +4141,7 @@ mod status_tests {
                     leader: None,
                     prompt_id_floor: None,
                     closing: false,
+                    ended: None,
                 },
             );
             t.life.lock().unwrap().exited = None;
@@ -4245,6 +4291,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         t.reset_status_for_test();
@@ -4303,6 +4350,7 @@ mod status_tests {
             leader: Some(kept.clone()),
             prompt_id_floor: Some(999),
             closing: false,
+            ended: None,
         };
         let t = unresolved(&d, p.clone());
         t.restore_prompt_floor(999);
@@ -4463,6 +4511,7 @@ mod status_tests {
             leader: None,
             prompt_id_floor: None,
             closing: false,
+            ended: None,
         };
         let prev = unresolved(&d, persisted());
         let next = unresolved(&d, persisted());
@@ -4520,6 +4569,7 @@ mod status_tests {
             leader: None,
             prompt_id_floor: None,
             closing: false,
+            ended: None,
         };
         let prev = unresolved(&d, persisted());
         let prog = dir.path().join("quiet");
@@ -4614,6 +4664,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                ended: None,
             },
         );
         let desk = Outbox::with_pace(1 << 20, 1 << 21, None, None, false);

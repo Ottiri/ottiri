@@ -1047,6 +1047,7 @@ fn unresolved_closed_record_stays_until_confirmed_gone() {
     let cwd = h.project("app");
     let t = Uuid::new_v4();
     let record = PersistedTerminal {
+        ended: None,
         rights: Default::default(),
         terminal: t,
         spec: claude_spec(&cwd, Some(SID)),

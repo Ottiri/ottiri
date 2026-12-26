@@ -128,12 +128,14 @@ impl App {
         sync(&self.build_rows, rows);
         let name = newest.map(|newest| updates::name(&newest.build));
         self.ui.set_newest_build(name.unwrap_or_default().into());
-        let beside = "A newer build in a folder beside this one is found too.";
+        let beside = "A newer version in the folder next to this one is still offered here.";
         let note = match found.map(|found| &found.asked) {
             None => "Looking for new versions…".into(),
             Some(Asked::Answered) => String::new(),
-            Some(Asked::Nobody) => format!("This build does not ask ottiri.com. {beside}"),
-            Some(Asked::Failed(why)) => format!("No answer about new versions: {why}. {beside}"),
+            Some(Asked::Nobody) => {
+                format!("This version does not look for updates on ottiri.com. {beside}")
+            }
+            Some(Asked::Failed(why)) => format!("Could not look for updates: {why}. {beside}"),
         };
         self.ui.set_build_note(label(&note).into());
     }

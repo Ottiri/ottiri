@@ -321,6 +321,7 @@ fn persisted(t: Uuid, spec: LaunchSpec, rights: TerminalRights) -> PersistedTerm
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        ended: None,
         rights,
     }
 }

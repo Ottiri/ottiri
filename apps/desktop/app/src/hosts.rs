@@ -962,7 +962,11 @@ impl TermSink for Output {
     }
 
     fn exit(&self, code: i32, _: u64) {
-        self.close(&format!("Session ended with code {code}"));
+        // A Host lists a session with -1 when it did not start it after its own restart.
+        self.close(&match code {
+            -1 => "Not started again: its agent may still be running".to_owned(),
+            code => format!("Session ended with code {code}"),
+        });
     }
 
     fn size(&self, cols: u16, rows: u16) {

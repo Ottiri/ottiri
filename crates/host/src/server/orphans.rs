@@ -250,10 +250,11 @@ fn escalate_session(
 ///
 /// The session is adopted only if its recorded leader is alive with the recorded start
 /// time. A live leader with another start time means the pid was reused, so our session is
-/// long gone. A dead leader cannot be confirmed: if processes still carry its session id,
-/// they may be ours or a stranger's (the id may have been reused), so they are left alone
-/// and the outcome is unresolved.
-pub(crate) fn end_leftovers(leader: &Leader, grace: Duration) -> Cleanup {
+/// long gone. Of a dead leader's session one member must name `terminal` in its environment:
+/// a session id is not reused while the session has a member, so then all of it is ours.
+/// Otherwise its processes may be a stranger's (the id may have been reused), so they are
+/// left alone and the outcome is unresolved.
+pub(crate) fn end_leftovers(leader: &Leader, terminal: &uuid::Uuid, grace: Duration) -> Cleanup {
     let sid = leader.pid as i32;
     if sid <= 1 {
         return Cleanup::Empty;
@@ -266,6 +267,9 @@ pub(crate) fn end_leftovers(leader: &Leader, grace: Duration) -> Cleanup {
         Some(_) if confirmed(&lead) => escalate_session(&lead, grace, &mut || session_members(sid)),
         Some(_) if lead.start_time.is_some() => Cleanup::Empty,
         _ if session_members(sid).is_empty() => Cleanup::Empty,
+        None if session_members(sid).iter().any(|&p| names(p, terminal)) => {
+            escalate_session(&lead, grace, &mut || session_members(sid))
+        }
         _ => {
             crate::log!(
                 "WARN",
@@ -274,6 +278,91 @@ pub(crate) fn end_leftovers(leader: &Leader, grace: Duration) -> Cleanup {
             Cleanup::Unresolved
         }
     }
+}
+
+/// The environment `pid` was started with names `terminal` (`OTTIRI_TERMINAL_ID`, which is
+/// `<terminal>.<run>`).
+fn names(pid: i32, terminal: &uuid::Uuid) -> bool {
+    let want = format!("{}={terminal}.", ottiri_core::agent_status::TERMINAL_ID_ENV);
+    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
+        env.split(|&b| b == 0)
+            .any(|v| v.starts_with(want.as_bytes()))
+    })
+}
+
+/// A Terminal's session as it was before its hangup.
+pub(crate) struct Session {
+    leader: Leader,
+    terminal: uuid::Uuid,
+    /// Its processes, seen while the leader was alive: they are ours, whatever they did to
+    /// their environment. Empty when the leader had ended before.
+    members: Vec<ProcIdentity>,
+}
+
+impl Session {
+    pub fn of(leader: Leader, terminal: uuid::Uuid) -> Self {
+        let sid = leader.pid as i32;
+        let lead = ProcIdentity {
+            pid: sid,
+            start_time: leader.start_time,
+        };
+        let mut members: Vec<_> = session_members(sid).into_iter().map(identity).collect();
+        // Asked after the look: the leader lived all through it.
+        if !confirmed(&lead) {
+            members.clear();
+        }
+        Self {
+            leader,
+            terminal,
+            members,
+        }
+    }
+
+    /// End what the hung-up session still runs beside its leader (background jobs), so that
+    /// nothing outlives the Daemon. The leader has `grace` to end first.
+    pub fn end(&self, grace: Duration) {
+        let sid = self.leader.pid as i32;
+        let lead = ProcIdentity {
+            pid: sid,
+            start_time: self.leader.start_time,
+        };
+        let until = Instant::now() + grace;
+        while confirmed(&lead) && Instant::now() < until {
+            std::thread::sleep(POLL);
+        }
+        // A session id is not reused while one of its processes lives.
+        let ours = |who: &ProcIdentity| confirmed(who) && in_session(who.pid, sid);
+        if self.members.iter().any(ours) {
+            escalate_session(&lead, grace, &mut || session_members(sid));
+        } else {
+            end_leftovers(&self.leader, &self.terminal, grace);
+        }
+    }
+}
+
+/// `work` on every item at the same time, the results in their order. What gets no thread is
+/// done here.
+pub(crate) fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|scope| {
+        let work = &work;
+        let started: Vec<_> = items
+            .iter()
+            .map(|item| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || work(item))
+                    .map_err(|_| item)
+            })
+            .collect();
+        started
+            .into_iter()
+            .map(|one| match one {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(item) => work(item),
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -321,7 +410,11 @@ mod tests {
         let st = start_time(pid);
         assert!(st.is_some());
         assert_eq!(
-            end_leftovers(&leader_of(pid, st), Duration::from_millis(200)),
+            end_leftovers(
+                &leader_of(pid, st),
+                &uuid::Uuid::nil(),
+                Duration::from_millis(200)
+            ),
             Cleanup::Empty
         );
         assert!(reaped(&mut c, Duration::from_secs(3)));
@@ -334,7 +427,11 @@ mod tests {
         let mut c = session_leader("sleep", &["1000"]);
         let pid = c.id() as i32;
         let wrong = start_time(pid).map(|t| t + 1).or(Some(1));
-        let r = end_leftovers(&leader_of(pid, wrong), Duration::from_millis(100));
+        let r = end_leftovers(
+            &leader_of(pid, wrong),
+            &uuid::Uuid::nil(),
+            Duration::from_millis(100),
+        );
         assert_eq!(r, Cleanup::Empty);
 
         assert!(
@@ -368,7 +465,11 @@ mod tests {
             std::thread::sleep(POLL);
         };
         assert!(in_session(kid, sid));
-        let r = end_leftovers(&leader_of(sid, st), Duration::from_millis(100));
+        let r = end_leftovers(
+            &leader_of(sid, st),
+            &uuid::Uuid::nil(),
+            Duration::from_millis(100),
+        );
         let survived = in_session(kid, sid);
         unsafe { libc::kill(kid, libc::SIGKILL) };
         assert_eq!(r, Cleanup::Unresolved);

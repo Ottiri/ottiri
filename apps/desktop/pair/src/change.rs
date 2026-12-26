@@ -274,9 +274,19 @@ impl Running {
         })
     }
 
-    /// Whether this program runs in one of its sessions, and would end with it.
+    /// Whether this program runs in one of its sessions, and would end with it. In the
+    /// background of a shell its parent can be gone, but it stays in the shell's session.
     fn holds_us(&self) -> bool {
-        let mut pid = std::process::id();
+        // SAFETY: no pointers and no preconditions.
+        let leader = unsafe { libc::getsid(0) } as u32;
+        let left = !Path::new(&format!("/proc/{leader}")).exists();
+        self.started(std::process::id())
+            || self.started(leader)
+            || (left && std::env::var_os("OTTIRI_TERMINAL_ID").is_some())
+    }
+
+    /// Whether the process descends from this Host.
+    fn started(&self, mut pid: u32) -> bool {
         while pid > 1 && pid != self.pid {
             let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
             // The name of a process can hold anything, also brackets.
