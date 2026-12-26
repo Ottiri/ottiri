@@ -61,7 +61,7 @@ class Desk:
         self.command = [str(pair/viewer.name), '--profile', str(self.profile)]
         read, write = os.pipe()
         self.display_log = tmp/'display.log'
-        self.xvfb = sp.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1440x900x24', '-fbdir',
+        self.xvfb = sp.Popen(['Xvfb', '-displayfd', str(write), '-noreset', '-screen', '0', '1440x900x24', '-fbdir',
                               str(self.screen), '-nolisten', 'tcp'], pass_fds=[write],
                              stderr=self.display_log.open('wb'))
         os.close(write)

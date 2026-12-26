@@ -155,7 +155,7 @@ def test(root, viewer, daemon):
     xvfb = host = window = None
     try:
         # Never inherit DISPLAY, Wayland, a clipboard or an agent socket.
-        xvfb = sp.Popen(['Xvfb', '-displayfd', '1', '-nolisten', 'tcp', '-screen', '0',
+        xvfb = sp.Popen(['Xvfb', '-displayfd', '1', '-noreset', '-nolisten', 'tcp', '-screen', '0',
                          '1400x900x24'], env=env, stdout=sp.PIPE, text=True)
         env['DISPLAY'] = f':{int(xvfb.stdout.readline())}'
         managed(root, viewer, daemon, env)
