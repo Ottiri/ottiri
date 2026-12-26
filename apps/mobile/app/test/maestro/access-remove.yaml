@@ -1,0 +1,37 @@
+# Agent access: taking access away needs no confirmation: remove the Link
+# access-link-answer.yaml added, and decline a request.
+#
+# Before: access-link-answer.yaml ran; in the harness: `Q 1 2 link "the docs agent"` (a
+# request for a Link agent 2 does not hold: a pick-one Link, so it is still pending).
+appId: com.ottiri.app
+---
+- launchApp:
+    stopApp: false
+# Start from the Inbox whatever screen an earlier run left open (three levels at most).
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "inbox-list"
+          commands:
+            - back
+- tapOn: "agent 2"
+# The top right of the Terminal actions button: a development build draws the Expo tools
+# button over its centre.
+- tapOn:
+    point: "95%,7%"
+- tapOn:
+    id: "access-open"
+- assertVisible: "Asks for a Link to “the docs agent”"
+- tapOn: "Decline"
+- assertNotVisible: "Give this Link?"
+- extendedWaitUntil:
+    visible: "Declined"
+    timeout: 15000
+- tapOn: "Remove Link"
+- assertNotVisible: "Give this Link?"
+- extendedWaitUntil:
+    visible: "This agent has no Links to other Terminals."
+    timeout: 15000

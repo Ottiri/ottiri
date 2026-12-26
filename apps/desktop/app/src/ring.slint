@@ -1,0 +1,274 @@
+// This computer's Ring: create, join, the devices in it, and adding another computer.
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon, Action, Choice } from "parts.slint";
+
+export struct RingDevice { key: string, name: string, kind: string, state: string, online: bool, this: bool }
+
+// Access that this Ring gave to somebody. `code`: only while nobody used it.
+export struct GivenRow { id: string, name: string, state: string, code: string, active: bool }
+
+export enum RingStanding { outside, member, finishing, removed }
+export enum RingDoing { nothing, creating, preparing, waiting, completing, approving, removing, phone, asking }
+
+component Note inherits Text { vertical-stretch: 0; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+
+export component RingPanel inherits VerticalLayout {
+    spacing: 12px;
+    in property <RingStanding> standing;
+    in property <RingDoing> doing;
+    in property <string> connection;
+    in property <bool> connected;
+    in property <bool> limited;
+    // On Ottiri's Relay a code gives access. `owner`: this Ring makes the codes.
+    in property <bool> ours;
+    in property <string> access;
+    in property <bool> owner;
+    in property <[GivenRow]> given;
+    in property <bool> follower;
+    in property <[RingDevice]> devices;
+    in property <string> words;
+    in property <image> code;
+    in property <string> time-left;
+    in property <string> message;
+    in property <bool> failed;
+    in-out property <string> relay;
+    callback create();
+    callback join();
+    callback phone();
+    callback withdraw();
+    callback approve(string);
+    callback remove(string);
+    callback close();
+    callback redeem(string);
+    callback look-given();
+    callback give(string, int);
+    callback prolong(string, int);
+    callback take-back(string);
+    callback forget(string);
+    callback copy(string);
+    private property <RingDevice> leaving;
+    // The owner's page, and the line it is about.
+    private property <bool> giving;
+    private property <GivenRow> line;
+    private property <bool> taking;
+    private property <bool> entering;
+    private property <int> days: 30;
+    private property <bool> may-give: root.owner && root.member && !root.follower;
+    changed may-give => { if !root.may-give { root.giving = false; root.line = { id: "" }; } }
+    // The line may have changed with the answer: back to the list, where its new state is.
+    changed message => { if root.message != "" && !root.failed { root.line = { id: "" }; root.taking = false; root.entering = false; } }
+    private property <bool> idle: root.doing == RingDoing.nothing;
+    private property <bool> member: root.standing == RingStanding.member;
+    // What had the keyboard may be gone now. Keep it in the dialog, or Escape stops working.
+    init => { rest.focus(); }
+    changed standing => { rest.focus(); }
+    changed doing => { if !(root.idle && root.member && root.failed) { rest.focus(); } }
+    changed leaving => { if root.leaving.key == "" { rest.focus(); } }
+
+    if !root.member && root.standing != RingStanding.finishing && root.idle: VerticalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        if root.standing == RingStanding.removed: Text { text: "This computer was removed from your Ring"; color: Theme.amber; font-size: 13px; font-weight: 600; }
+        Note { text: "A Ring connects your computers and your phone through a Relay. Sessions here stay as they are."; }
+        Note { text: "Relay. It passes on encrypted data and cannot read your sessions. Keep this address, or enter your own Relay."; }
+        address := LineEdit { text <=> root.relay; placeholder-text: "wss://relay.example.com"; init => { self.focus(); } }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 8px; preferred-width: 0px; alignment: start;
+                Text { text: "First computer"; color: Theme.fg; font-size: 13px; font-weight: 600; }
+                Note { text: "Start a Ring with this computer. Add others later."; }
+                Action { text: "Create Ring"; enabled: root.relay != ""; clicked => { root.create(); } }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 8px; preferred-width: 0px; alignment: start;
+                Text { text: "Join your other devices"; color: Theme.fg; font-size: 13px; font-weight: 600; }
+                Note { text: "Shows eight words. Enter them on a device that is already in your Ring."; }
+                Action { text: "Show words"; enabled: root.relay != ""; clicked => { root.join(); } }
+            }
+        }
+    }
+    if root.standing == RingStanding.finishing && root.idle: Note { text: "Ottiri is checking whether this computer joined your Ring. You do not need to do anything."; font-size: 13px; }
+    if !root.member && !root.idle && root.words == "": Text {
+        text: root.doing == RingDoing.creating ? "Creating your Ring…" : root.doing == RingDoing.preparing ? "Getting your words…" : root.doing == RingDoing.completing ? "Approved. Finishing…" : "Working…";
+        color: Theme.fg; font-size: 14px;
+    }
+    if root.words != "" && root.doing != RingDoing.phone: VerticalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        Note { text: "Enter these eight words on a computer or phone that is already in your Ring."; }
+        Rectangle {
+            background: Theme.bg; border-radius: 9px; border-width: 1px; border-color: Theme.line; height: shown.preferred-height + 32px;
+            shown := Text { x: 18px; y: 16px; width: parent.width - 36px; text: root.words; color: Theme.mint; font-size: 21px; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; }
+        }
+        Note { text: "They work once. " + root.time-left + " left. Closing this dialog withdraws them."; }
+        HorizontalLayout { alignment: end; Action { text: "Withdraw"; clicked => { root.withdraw(); } } }
+    }
+
+    if root.doing == RingDoing.phone: VerticalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        Note { text: root.words == "" ? "Getting a code…" : "Scan this code with the app on your phone. It adds one phone."; }
+        if root.words != "": HorizontalLayout {
+            alignment: center;
+            Image {
+                // Whole pixels for each module, or a camera sees uneven lines.
+                width: floor(280 / root.code.width) * root.code.width * 1px; height: self.width;
+                source: root.code; image-rendering: pixelated; accessible-role: image; accessible-label: "Code for your phone";
+            }
+        }
+        if root.words != "": Note { text: root.time-left + " left. Closing this dialog withdraws it."; horizontal-alignment: center; }
+        HorizontalLayout { alignment: end; Action { text: "Withdraw"; clicked => { root.withdraw(); } } }
+    }
+    if root.member && root.doing != RingDoing.phone && !root.giving: VerticalLayout {
+        spacing: 10px; vertical-stretch: 1;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: root.connected ? Theme.mint : Theme.amber; } }
+            Text { text: root.connection + (root.access == "" || !root.connected || root.limited ? "" : " · " + root.access); color: root.connected ? Theme.muted : Theme.amber; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            if root.may-give: Action { text: "Access for others"; enabled: root.idle && root.connected; clicked => { root.giving = true; root.look-given(); rest.focus(); } }
+            if root.ours && !root.owner && !root.limited && !root.follower && !root.entering && root.access != "Access for life": Action { text: "Enter a code"; enabled: root.idle && root.connected; clicked => { root.entering = true; } }
+        }
+        if root.limited && root.ours: HorizontalLayout {
+            spacing: 10px; vertical-stretch: 0;
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1; spacing: 3px;
+                Text { text: "This Ring has no valid subscription"; color: Theme.amber; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+                Note { text: "Your devices see each other, but not each other's sessions."; }
+            }
+            if !root.entering && !root.follower: VerticalLayout {
+                alignment: center;
+                Action { text: "Enter a code"; primary: true; enabled: root.idle && root.connected; clicked => { root.entering = true; } }
+            }
+        }
+        if root.limited && !root.ours: Text {
+            vertical-stretch: 0; color: Theme.amber; font-size: 12px; wrap: word-wrap;
+            text: "Your devices cannot reach each other's sessions: this Relay asks for a subscription of its own. To use Ottiri's Relay, leave this Ring and create a new one.";
+        }
+        if root.ours && !root.follower && root.entering: HorizontalLayout {
+            spacing: 10px; vertical-stretch: 0;
+            access-code := LineEdit {
+                placeholder-text: "OTT-0000-0000-0000-0000"; enabled: root.idle; accepted => { use.clicked(); }
+                init => { self.focus(); }
+                private property <bool> idle: root.idle;
+                changed idle => { if self.idle && root.failed && self.text != "" { self.focus(); self.select-all(); } }
+            }
+            use := Action {
+                text: root.doing == RingDoing.asking ? "Checking…" : "Use code"; primary: true; enabled: root.idle && root.connected && access-code.text != "";
+                clicked => { if self.enabled { root.redeem(access-code.text); } }
+            }
+        }
+        ListView {
+            vertical-stretch: 1000; min-height: 60px;
+            for device in root.devices: Rectangle {
+                height: 48px;
+                accessible-role: list-item; accessible-label: device.name + ", " + device.kind + ", " + device.state;
+                Rectangle { x: 4px; y: 12px; width: 7px; height: 7px; border-radius: 3.5px; background: device.online ? Theme.mint : Theme.muted; }
+                Text { x: 22px; y: 6px; width: parent.width - 120px; text: device.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                Text { x: 22px; y: 25px; width: parent.width - 120px; text: (device.this ? "This computer" : device.kind) + (device.state == "" ? "" : " · " + device.state); color: Theme.muted; font-size: 11.5px; overflow: elide; }
+                Action {
+                    x: parent.width - self.width - 4px; y: 6px; width: self.min-width; text: device.this ? "Leave" : "Remove";
+                    enabled: root.idle && root.connected; clicked => { root.leaving = device; }
+                }
+            }
+        }
+        if root.leaving.key != "": Rectangle {
+            background: #302a20; border-radius: 9px; height: sure.preferred-height + 72px;
+            sure := Text {
+                x: 14px; y: 12px; width: parent.width - 28px; color: Theme.amber; font-size: 13px; wrap: word-wrap;
+                text: root.leaving.this ? "Leave the Ring? Other devices can no longer see the sessions here. They keep running." : "Remove " + root.leaving.name + (root.leaving.kind == "Phone" ? "? It loses access at once. To use it again, pair it again." : "? It loses access at once. Its sessions keep running there.");
+            }
+            keep := Action { x: parent.width - self.width - confirm.width - 22px; y: parent.height - 46px; width: self.min-width; text: "Cancel"; init => { self.focus(); } clicked => { root.leaving = { key: "" }; } }
+            confirm := Action {
+                x: parent.width - self.width - 12px; y: parent.height - 46px; width: self.min-width; text: root.leaving.this ? "Leave Ring" : "Remove device"; primary: true;
+                clicked => { root.remove(root.leaving.key); root.leaving = { key: "" }; }
+            }
+        }
+        if root.leaving.key == "" && !root.follower: VerticalLayout {
+            spacing: 8px; vertical-stretch: 0;
+            Rectangle { height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout { alignment: center; horizontal-stretch: 1; Note { text: "Add a computer: enter the eight words it shows."; } }
+                Action { text: "Pair a phone"; enabled: root.idle && root.connected; clicked => { root.phone(); } }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                entered := LineEdit { placeholder-text: "Eight words"; enabled: root.idle; accepted => { add.clicked(); }
+                    // Refused words stay, to be corrected.
+                    private property <bool> idle: root.idle;
+                    changed idle => { if self.idle { if !root.failed { self.text = ""; } else if self.text != "" { self.focus(); self.select-all(); } } }
+                }
+                add := Action {
+                    text: root.doing == RingDoing.approving ? "Adding…" : "Add"; primary: true; enabled: root.idle && root.connected && entered.text != "";
+                    clicked => { if self.enabled { root.approve(entered.text); } }
+                }
+            }
+        }
+    }
+    if root.giving && root.line.id == "": VerticalLayout {
+        spacing: 10px; vertical-stretch: 1;
+        Note { text: "Give a friend access to Ottiri's Relay. Send the code: they enter it on their computer, under Hosts, Ring. A code works for one Ring, and its time starts when it is used."; }
+        ListView {
+            vertical-stretch: 1000; min-height: 60px;
+            for row in root.given: Rectangle {
+                height: 48px;
+                accessible-role: list-item; accessible-label: row.name + ", " + row.state;
+                Rectangle { x: 4px; y: 12px; width: 7px; height: 7px; border-radius: 3.5px; background: row.active ? Theme.mint : row.code != "" ? Theme.amber : Theme.muted; }
+                Text { x: 22px; y: 6px; width: parent.width - 210px; text: row.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                Text { x: 22px; y: 25px; width: parent.width - 210px; text: row.state; color: Theme.muted; font-size: 11.5px; overflow: elide; }
+                HorizontalLayout {
+                    x: parent.width - self.width - 14px; y: 6px; width: self.min-width; height: 36px; spacing: 8px;
+                    if row.code != "": Action { text: "Copy code"; about: row.id; accessible-label: "Copy code for " + row.name; clicked => { root.copy(row.code); } }
+                    Action { text: row.active || row.code != "" ? "Change" : "Remove"; about: row.id; accessible-label: self.text + " " + row.name; enabled: root.idle;
+                        clicked => { if row.active || row.code != "" { root.line = row; rest.focus(); } else { root.forget(row.id); } }
+                    }
+                }
+            }
+        }
+        if root.given.length == 0 && root.idle: Note { text: "Nobody has access through you yet."; }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            spacing: 8px;
+            for choice in [{ name: "1 month", days: 30 }, { name: "3 months", days: 91 }, { name: "1 year", days: 365 }, { name: "For life", days: 0 }]: Choice {
+                text: choice.name; chosen: root.days == choice.days; clicked => { root.days = choice.days; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            friend := LineEdit { placeholder-text: "Who is it for?"; enabled: root.idle; accepted => { make.clicked(); }
+                private property <bool> idle: root.idle;
+                changed idle => { if self.idle { if root.failed { self.focus(); } else { self.text = ""; } } }
+            }
+            make := Action { text: "Make a code"; primary: true; enabled: root.idle && root.connected && friend.text != ""; clicked => { if self.enabled { root.give(friend.text, root.days); } } }
+        }
+    }
+    if root.giving && root.line.id != "": VerticalLayout {
+        spacing: 12px; vertical-stretch: 1;
+        Text { text: root.line.name; color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; }
+        Note { text: root.line.state; }
+        if root.line.active && !root.taking: Note { text: "From today, let it last:"; }
+        if root.line.active && !root.taking: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            for choice in [{ name: "1 month", days: 30 }, { name: "3 months", days: 91 }, { name: "1 year", days: 365 }, { name: "For life", days: 0 }]: Action {
+                text: choice.name; enabled: root.idle; clicked => { root.prolong(root.line.id, choice.days); }
+            }
+        }
+        if root.taking: Text { text: root.line.active ? "Take access back from " + root.line.name + "? Their devices can go on for up to a week, then they no longer reach each other over the Relay. Their sessions keep running." : "Withdraw this code? Nobody can use it any more."; color: Theme.amber; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 9px; alignment: end;
+            Action { text: root.taking ? "Cancel" : "Back"; clicked => { if root.taking { root.taking = false; } else { root.line = { id: "" }; } } }
+            if !root.taking: Action { text: root.line.active ? "Take access back" : "Withdraw code"; enabled: root.idle; clicked => { root.taking = true; } }
+            if root.taking: Action { text: root.line.active ? "Take access back" : "Withdraw code"; primary: true; enabled: root.idle; clicked => { root.take-back(root.line.id); } }
+        }
+        Rectangle { vertical-stretch: 1000; }
+    }
+    if !root.member || root.doing == RingDoing.phone: Rectangle { vertical-stretch: 1000; }
+    HorizontalLayout {
+        spacing: 10px; vertical-stretch: 0;
+        rest := FocusScope {
+            focus-on-tab-navigation: false; horizontal-stretch: 1;
+            HorizontalLayout { Text { text: root.message; accessible-role: text; color: root.failed ? Theme.amber : Theme.mint; font-size: 12px; wrap: word-wrap; vertical-alignment: center; } }
+        }
+        if root.giving && root.line.id == "": VerticalLayout { alignment: end; Action { text: "Back"; clicked => { root.giving = false; } } }
+        VerticalLayout { alignment: end; Action { text: "Close"; clicked => { root.close(); } } }
+    }
+}

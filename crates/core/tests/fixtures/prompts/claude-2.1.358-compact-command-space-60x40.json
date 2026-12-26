@@ -1,0 +1,13 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 60,
+  "rows": 40,
+  "synthetic": false,
+  "source": "recorded 2026-12-25: what ottirid sent a window from a Terminal of this size, with a temporary home and a model server on loopback; \"/compact \" pasted",
+  "expect": null,
+  "composer": true,
+  "says": null,
+  "images": 0,
+  "input": "/compact"
+}

@@ -1,0 +1,20 @@
+{
+  "agent": "codex",
+  "version": "0.175.0",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": false,
+  "source": "recorded 2026-12-25: what ottirid sent a window from a Terminal of this size, with a temporary home and a model server on loopback; the approval of a command",
+  "expect": {
+    "textContains": [
+      "Would you like to run the following command?",
+      "$ touch made-by-codex"
+    ],
+    "options": [
+      "Yes, proceed",
+      "Yes, and don't ask again for commands that start with `touch made-by-codex`",
+      "No, and tell Codex what to do differently"
+    ]
+  },
+  "composer": false
+}

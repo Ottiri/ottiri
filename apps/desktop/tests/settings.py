@@ -1,0 +1,231 @@
+"""Linux only: the Settings dialog, and the move of a profile to a newer build and back.
+
+The other builds are copies of the pair with another build stamp, laid beside it as a person
+would. Nothing is downloaded and only temporary profiles are used."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+from pair import state_of, wait_for
+from workspace import Desk, folders
+
+STAMP = re.compile(rb'@@OTTIRI-BUILD-V1:([0-9a-f]{12})(\+d\.[0-9a-f]{12})?:(\d{10})@@')
+
+
+def build(source, target, commit, later):
+    """A copy of a pair that says it is another build."""
+    target.mkdir(mode=0o755)
+    for name in ('ottiri', 'ottirid'):
+        data = (source/name).read_bytes()
+        assert name == 'ottiri' or STAMP.search(data), 'the Host has no build stamp'
+        def other(found):
+            return found[0].replace(found[1], commit).replace(found[3], b'%d' % (int(found[3]) + later))
+        (target/name).write_bytes(STAMP.sub(other, data))
+        (target/name).chmod(0o755)
+    return target
+
+
+def look(desk):
+    file = desk.profile/'xdg/config/window.json'
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def host_program(desk):
+    try:
+        pid = int((state_of(desk.profile/'home')/'run/daemon.endpoint').read_bytes().splitlines()[0])
+        return Path(os.readlink(f'/proc/{pid}/exe'))
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def window_program(desk):
+    try:
+        return Path(os.readlink(f'/proc/{desk.window.pid}/exe'))
+    except OSError:
+        return None
+
+
+def runs(desk, folder, what):
+    """The Host and the window of `folder` run, in the process that was the old window."""
+    wait_for(lambda: host_program(desk) == folder/'ottirid', f'{what}: Host', desk.window)
+    desk.daemon = folder/'ottirid'
+    desk.host_pid()
+    wait_for(lambda: window_program(desk) == folder/'ottiri', f'{what}: window', desk.window)
+    win = wait_for(desk.windows, f'{what}: window shown', desk.window)[0]
+    desk.xd('windowsize', '--sync', win, 1440, 900)
+    desk.xd('windowfocus', '--sync', win)
+    time.sleep(2)
+
+
+def offer(desk, name):
+    """Open Settings and look at the offer for this computer."""
+    desk.xd('key', 'ctrl+comma')
+    # The button appears when the programs were read.
+    time.sleep(4)
+    desk.shot(f'{name}-offer')
+
+
+def update(desk):
+    desk.click(896, 449)
+
+
+def go_back(desk, newer, older):
+    """Close the window, stop the Host, return to the earlier build with the command, open it."""
+    desk.window.terminate()
+    desk.window.wait(10)
+    os.kill(desk.host_pid(), signal.SIGTERM)
+    wait_for(lambda: host_program(desk) is None, 'the Host stopped')
+    done = sp.run([str(newer/'ottiri'), '--profile', str(desk.profile), 'back'], env=desk.env, text=True,
+                  timeout=60, capture_output=True)
+    told = done.stdout
+    assert done.returncode == 0, done.stderr + (desk.profile/'xdg/state/ottirid.log').read_text()[-4000:]
+    assert str(older/'ottiri') in told, told
+    desk.daemon = older/'ottirid'
+    desk.open()
+
+
+def shell_pid(desk, project):
+    receipt = project/'receipt'
+    receipt.unlink(missing_ok=True)
+    desk.submit(f'echo $$ > {receipt}.tmp; mv {receipt}.tmp {receipt}')
+    return int(wait_for(lambda: receipt.exists() and receipt.read_text().strip(), 'shell answers', desk.window))
+
+
+def settings(desk):
+    river, = folders(desk.tmp, 'riverbank')
+    pair = desk.daemon.parent
+    desk.open()
+    desk.create(river)
+    first = desk.listing()
+    assert len(first) == 1
+
+    # Each choice works at once and is kept.
+    desk.xd('key', 'ctrl+comma', 'sleep', '4')
+    desk.shot('g0-open')
+    desk.click(612, 228)
+    desk.click(612, 228)
+    assert look(desk)['textSize'] == 16
+    desk.click(894, 302)
+    desk.click(502, 344)
+    assert (look(desk)['agent'], look(desk)['notify']) == ('', False), look(desk)
+    time.sleep(3)
+    desk.shot('g1-settings')
+    desk.xd('key', 'Escape', 'sleep', '.3')
+    desk.xd('key', 'ctrl+shift+t', 'sleep', '.8')
+    desk.shot('g2-shell-first')
+    desk.xd('key', 'Escape', 'sleep', '.3')
+    before = shell_pid(desk, river)
+    print('PASS settings are used at once and kept')
+
+    # An older build and one that others could have changed are not offered.
+    build(pair, desk.tmp/'older', b'00000000000a', -5000)
+    build(pair, desk.tmp/'open', b'00000000000b', 9000)
+    (desk.tmp/'open/ottirid').chmod(0o777)
+    newer = build(pair, desk.tmp/'newer', b'0123456789ab', 5000)
+    offer(desk, 'g3')
+    # Close has the focus: Return changes nothing.
+    host = desk.host_pid()
+    desk.xd('key', 'Return', 'sleep', 1)
+    assert desk.host_pid() == host and shell_pid(desk, river) == before
+    print('PASS only a newer build that nobody else could change is offered, and Return only closes')
+
+    offer(desk, 'g4')
+    window = desk.window.pid
+    update(desk)
+    time.sleep(.3)
+    desk.shot('g4-working')
+    runs(desk, newer, 'upgrade')
+    assert desk.window.pid == window and desk.window.poll() is None
+    assert desk.listing() == first
+    desk.shot('g5-upgraded')
+    desk.click(160, 192)
+    after = shell_pid(desk, river)
+    assert after != before
+    assert look(desk)['textSize'] == 16
+    print('PASS the upgrade restarts the Host and opens the new window with the same session')
+
+    # Settings has no way back; the command for emergencies is below.
+    desk.xd('key', 'ctrl+comma', 'sleep', '4')
+    desk.shot('g6-newest')
+    desk.xd('key', 'Escape', 'sleep', '.3')
+    go_back(desk, newer, pair)
+    assert desk.listing() == first
+    desk.click(160, 192)
+    before = shell_pid(desk, river)
+    print('PASS the command `back` returns to the earlier Host and window')
+
+    # A newer Host that upgrades the profile but cannot serve it.
+    shutil.move(newer, desk.tmp/'aside')
+    broken = desk.tmp/'broken'
+    build(pair, broken, b'0123456789cd', 7000)
+    (broken/'ottirid').rename(broken/'real')
+    stamp = STAMP.search((broken/'real').read_bytes())[0].decode()
+    (broken/'ottirid').write_text(f'#!/bin/sh\n# {stamp}\ncase "$*" in *serve*) exit 3;; esac\n'
+                                  f'exec {broken}/real "$@"\n')
+    (broken/'ottirid').chmod(0o755)
+    stopped = desk.host_pid()
+    offer(desk, 'g7')
+    update(desk)
+    wait_for(lambda: 'broken' not in str(host_program(desk)) and host_program(desk) == pair/'ottirid'
+             and desk.host_pid() != stopped, 'the old Host again', desk.window)
+    time.sleep(4)
+    desk.shot('g7-failed')
+    assert window_program(desk) == pair/'ottiri' and desk.listing() == first
+    desk.xd('key', 'Escape', 'sleep', '.5')
+    desk.shot('g7-after')
+    assert shell_pid(desk, river) != before
+    print('PASS a build that does not start is undone and the old one runs again')
+
+    # The way back without a window, for a new window that is no use.
+    shutil.rmtree(broken)
+    shutil.move(desk.tmp/'aside', newer)
+    offer(desk, 'g8')
+    update(desk)
+    runs(desk, newer, 'second upgrade')
+    desk.click(160, 192)
+    said = river/'said'
+    back = [str(newer/'ottiri'), '--profile', str(desk.profile), 'back']
+    desk.submit(f'{" ".join(back)} > {said}.part 2>&1; mv {said}.part {said}')
+    wait_for(said.exists, 'the refusal', desk.window)
+    assert 'inside a session' in said.read_text() and host_program(desk) == newer/'ottirid', said.read_text()
+    print('PASS a session cannot end its own Host by going back')
+
+    desk.window.terminate()
+    desk.window.wait(10)
+    os.kill(desk.host_pid(), signal.SIGTERM)
+    wait_for(lambda: host_program(desk) is None, 'the Host stopped')
+    # The program of the earlier build, as an old starter would call it.
+    assert desk.command[0] == str(pair/'ottiri')
+    desk.window = sp.Popen(desk.command, env=desk.env, cwd=desk.tmp)
+    runs(desk, newer, 'an old starter')
+    assert desk.listing() == first
+    print('PASS an old starter opens the build that the profile belongs to')
+
+    go_back(desk, newer, pair)
+    assert desk.listing() == first
+    print('PASS the command `back` does the same without a window and without a running Host')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('viewer', type=Path)
+    parser.add_argument('daemon', type=Path)
+    parser.add_argument('--shots', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='og-', dir='/tmp') as tmp:
+        desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
+        try:
+            settings(desk)
+        finally:
+            desk.close()
+
+
+if __name__ == '__main__':
+    main()

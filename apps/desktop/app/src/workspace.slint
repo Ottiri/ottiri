@@ -1,0 +1,1046 @@
+// Layout, colors and sizes follow the workspace prototype. Show only what a Host reports.
+import { LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon, Otter, Action, Check, Dialog, Modal } from "parts.slint";
+import { Board, Inbox, Dock, Item, InboxRow } from "overview.slint";
+import { AccessPanel, AccessRow, AccessPage } from "access.slint";
+import { FilesPanel, FileRow, FileLine } from "files.slint";
+import { SettingsDialog, BuildRow } from "settings.slint";
+import { SearchDialog, FoundRow } from "search.slint";
+import { RingPanel, RingDevice, RingStanding, RingDoing, GivenRow } from "ring.slint";
+import { Conversation, TalkRow, TalkKind } from "conversation.slint";
+import { TerminalView, CellRun } from "../../terminal/src/terminal.slint";
+import "../fonts/inter-500.ttf";
+import "../fonts/inter-600.ttf";
+import "../fonts/inter-700.ttf";
+import "../fonts/nunito-900.ttf";
+
+export { TalkRow, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
+
+export struct TreeRow {
+    host-row: bool,
+    host: string,
+    id: string,
+    title: string,
+    detail: string,
+    state: string,
+    tone: Tone,
+    selected: bool,
+    // Of a Host: its sessions are not shown.
+    folded: bool,
+}
+
+export struct HostRow {
+    id: string,
+    name: string,
+    detail: string,
+    state: string,
+    tone: Tone,
+    online: bool,
+    /// Added here, so it can be removed here.
+    saved: bool,
+}
+
+export struct Project { path: string, name: string, detail: string, waiting: int }
+
+// `active`: written to so recently that another program may still have it open.
+export struct PastRow { id: string, title: string, age: string, active: bool }
+
+export component Workspace inherits Window {
+    title: root.session-title == "" ? "Ottiri" : root.session-title + " · Ottiri";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 720px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-family: "Inter";
+    default-font-size: 14px;
+    default-font-weight: 500;
+    forward-focus: terminal;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    in property <[TreeRow]> tree;
+    in property <int> session-count;
+    in property <string> hosts-label;
+    in property <[HostRow]> hosts;
+    in property <[string]> ssh-aliases;
+    in property <[Project]> projects;
+    in property <string> project-name: "All projects";
+    in property <string> session-title;
+    in property <string> session-path;
+    in property <string> session-kind;
+    in property <string> session-host;
+    in property <string> session-state;
+    in property <Tone> session-tone;
+    in property <bool> has-session;
+    in property <bool> session-is-agent;
+    in property <bool> session-skips;
+    // What the options dialog shows, and what the session has.
+    in property <bool> can-skip;
+    in property <bool> old-skip;
+    in property <string> old-parameters;
+    in property <string> restart-note;
+    in property <bool> restart-warns;
+    in property <bool> can-restart;
+    in property <bool> ended;
+    in property <bool> session-controls;
+    in property <bool> access-open;
+    in property <AccessPage> access-page;
+    in property <string> access-name;
+    in property <[AccessRow]> access-rows;
+    in property <bool> access-busy;
+    in property <string> access-message;
+    in property <string> access-question;
+    in property <string> access-body;
+    in property <string> access-ok;
+    in property <bool> access-offers;
+    private property <bool> searching;
+    // Lines of a paste that waits for a decision.
+    in property <int> paste-lines;
+    callback decide-paste(bool);
+    private property <bool> in-settings;
+    in property <string> default-agent;
+    in property <bool> notifies;
+    in property <[BuildRow]> builds;
+    in property <string> newest-build;
+    in property <string> build-note;
+    in property <string> by-hand;
+    // Some computer runs an older build.
+    in property <bool> update-waits;
+    in property <bool> several-updates;
+    in property <string> change-message;
+    in property <bool> changing-build;
+    callback open-settings();
+    callback choose-default-agent(string);
+    callback flip-notifies();
+    callback explain-update(string);
+    callback update-build(string);
+    callback update-all();
+    in property <[FoundRow]> search-rows;
+    in property <string> search-note;
+    in-out property <string> search-text;
+    in-out property <int> search-at;
+    callback open-search();
+    callback close-search();
+    callback search-changed();
+    // Whether a new session is to be started from what was found.
+    callback go-to(string) -> bool;
+    in property <bool> files-open;
+    in-out property <int> files-tab;
+    in property <[FileRow]> files-rows;
+    in property <[FileLine]> files-lines;
+    in property <int> files-changed;
+    in property <string> files-branch;
+    in property <string> files-empty;
+    in-out property <string> files-query;
+    in-out property <int> files-at: -1;
+    in property <bool> files-page;
+    in property <int> files-place;
+    in property <string> files-name;
+    in property <string> files-folder;
+    in property <int> files-added;
+    in property <int> files-removed;
+    in property <bool> files-can-open;
+    in property <string> files-note;
+    in property <string> files-old;
+    out property <bool> files-focused: files.has-keys;
+    callback toggle-files();
+    callback review-changes(string, string);
+    callback choose-files-tab();
+    callback search-files(string);
+    callback press-file(string);
+    callback files-back();
+    callback step-change(int);
+    callback open-file();
+    callback copy-path();
+    // The part of the pane that the files take.
+    private property <float> files-share: 0.45;
+    callback open-access();
+    callback review(string, string);
+    callback press-access(string, int);
+    callback confirm-access(bool);
+    callback access-back();
+    callback close-access();
+    callback look-at-options() -> bool;
+    callback restart-agent(bool, string);
+    private property <bool> changing;
+    in property <string> notice;
+    // The open session can be shown as a Conversation, and is.
+    in property <bool> can-converse;
+    in property <bool> conversing;
+    in property <[TalkRow]> talk-rows;
+    in property <string> talk-empty;
+    in property <string> talk-trouble;
+    in property <Item> talk-item;
+    in property <bool> talk-replies;
+    in property <string> talk-gate;
+    in property <string> talk-why;
+    in property <bool> talk-elsewhere;
+    out property <bool> talk-at-end: talk.at-end;
+    callback choose-conversation(bool);
+    callback talk-older();
+    callback talk-flip(string);
+    callback talk-press(string, int);
+    callback talk-link(string);
+    callback talk-edited(string);
+    callback talk-send();
+    callback talk-again();
+    callback talk-typed(string, bool) -> bool;
+    callback talk-paste-other();
+    out property <int> talk-cursor: talk.cursor;
+    out property <string> talk-draft: talk.draft;
+    out property <int> talk-anchor: talk.anchor;
+    public function talk-cursor-to(at: int) { talk.cursor-to(at); }
+    public function talk-take-keys() { talk.take-keys(); }
+    public function talk-write(text: string) { talk.write(text); }
+    public function talk-before-older() { talk.before-older(); }
+    public function talk-after-older(lost: bool) { talk.after-older(lost); }
+    public function talk-look() { talk.look(); }
+    public function talk-to-end() { talk.to-end(); }
+    private property <bool> talk-keys: talk.has-keys;
+    changed talk-keys => { root.attend(); }
+    // The session on the screen changed how it is shown.
+    public function settle-focus() { if root.view == 2 && !root.dialog-open && !files.has-keys { root.focus-terminal(); } }
+    in property <bool> can-create;
+    // The session's Host is out of reach. Its last output stays visible.
+    in property <bool> offline;
+    out property <int> anchor: terminal.anchor;
+    out property <int> extent: terminal.extent;
+    out property <bool> terminal-focused: terminal.terminal-focused;
+    out property <length> terminal-x: terminal.absolute-position.x;
+    out property <length> terminal-y: terminal.absolute-position.y;
+    callback accessibility-update <=> terminal.accessibility-update;
+
+    in property <[[CellRun]]> lines <=> terminal.lines;
+    in property <int> cursor-column <=> terminal.cursor-column;
+    in property <int> cursor-row <=> terminal.cursor-row;
+    in property <bool> closed <=> terminal.closed;
+    in property <int> lift <=> terminal.lift;
+    callback drag-past <=> terminal.drag-past;
+    in property <float> scroll-top <=> terminal.scroll-top;
+    in property <float> scroll-share <=> terminal.scroll-share;
+    callback follow <=> terminal.follow;
+    // The open session's program ended. Nothing stops when it is removed.
+    in property <bool> session-ended;
+    function start-ending() { if root.session-ended { root.end-session(); root.focus-terminal(); } else { root.ending = true; } }
+    // Why the agent did not restart with other options.
+    in-out property <string> options-error;
+    private property <bool> restarting;
+    // The Host answered. `true`: the dialog is open and shows why it was refused.
+    public function restart-answered(refused: bool) -> bool {
+        if !root.changing || !root.restarting { return false; }
+        root.restarting = false;
+        if !refused { root.leave-dialog(); }
+        return true;
+    }
+    // Why New session did not start one.
+    in-out property <string> new-error;
+    in property <string> mono-face <=> terminal.mono-face;
+    in property <float> mono-advance <=> terminal.mono-advance;
+    out property <int> columns: terminal.columns;
+    out property <int> rows: terminal.rows;
+    callback resize <=> terminal.resize;
+    callback wheel <=> terminal.wheel;
+    callback key <=> terminal.key;
+    callback paste <=> terminal.paste;
+    callback selection <=> terminal.selection;
+    callback mouse <=> terminal.mouse;
+    callback zoom <=> terminal.zoom;
+    callback paste-other <=> terminal.paste-other;
+    callback paste-wanted <=> terminal.paste-wanted;
+    in-out property <length> text-size <=> terminal.font-size;
+    out property <length> cell-width: terminal.cell-width;
+    out property <length> cell-height: terminal.cell-height;
+    public function paste-clipboard() { terminal.paste-clipboard(); }
+
+    in-out property <string> new-host: "local";
+    in-out property <string> new-target;
+    in-out property <string> new-name;
+    in-out property <string> host-error;
+    private property <bool> managing;
+    // The Hosts dialog shows the Ring instead of the list of Hosts.
+    private property <bool> ring-page;
+    in property <RingStanding> ring-standing;
+    in property <RingDoing> ring-doing;
+    in property <string> ring-connection;
+    in property <bool> ring-connected;
+    in property <bool> ring-limited;
+    in property <bool> ring-follower;
+    in property <bool> ring-ours;
+    in property <string> ring-access;
+    in property <bool> ring-owner;
+    in property <[GivenRow]> ring-given;
+    callback ring-redeem(string);
+    callback ring-look-given();
+    callback ring-give(string, int);
+    callback ring-prolong(string, int);
+    callback ring-take-back(string);
+    callback ring-forget(string);
+    callback copy-text(string);
+    in property <[RingDevice]> ring-devices;
+    in property <string> ring-words;
+    in property <image> ring-code;
+    in property <string> ring-time-left;
+    in property <string> ring-message;
+    in property <bool> ring-failed;
+    in-out property <string> ring-relay;
+    callback ring-create();
+    callback ring-join();
+    callback ring-phone();
+    callback ring-withdraw();
+    callback ring-approve(string);
+    callback ring-remove(string);
+    callback ring-closed();
+    callback ring-tick();
+    Timer { interval: 1s; running: root.ring-words != ""; triggered => { root.ring-tick(); } }
+    private property <bool> renaming;
+
+    // 0 Board, 1 Inbox, 2 Terminals.
+    in-out property <int> view: 2;
+    in property <[Item]> attention;
+    // Finished sessions that were not looked at yet.
+    in property <int> unseen;
+    // Sessions that need the person and are hidden by the project filter.
+    in property <int> elsewhere;
+    in property <[Item]> running;
+    in property <[Item]> ready;
+    in property <[Item]> others;
+    in property <[InboxRow]> inbox;
+    in property <[int]> inbox-counts;
+    in property <Item> reading;
+    in-out property <int> inbox-filter;
+    callback show(int);
+    callback read(string, string);
+    callback step-inbox(int);
+    callback answer(string, string, string, int);
+    in property <bool> answerable;
+    callback filtered();
+    callback tick();
+    // Look for a new network, or the end of a sleep.
+    callback look-around();
+    Timer { interval: 5s; running: true; triggered => { root.look-around(); } }
+    // Connect to a Host now. The Host of this computer is started when it does not run.
+    callback revive(string);
+    in property <string> session-host-id;
+    callback fold(string);
+    // Where the open session is in the list. `bring` changes when it has to be visible.
+    in property <length> active-top;
+    in-out property <int> bring;
+    changed bring => {
+        if root.active-top < -sessions.content-y { sessions.content-y = -root.active-top; }
+        else if root.active-top + 56px > sessions.height - sessions.content-y { sessions.content-y = sessions.height - root.active-top - 56px; }
+    }
+    callback attend();
+    changed terminal-focused => { root.attend(); }
+    Timer { interval: 30s; running: true; triggered => { root.tick(); } }
+    callback choose-host(string);
+    callback add-host(string, string) -> bool;
+    callback remove-host(string);
+    in-out property <string> new-project;
+    in-out property <string> new-shell;
+    // "claude", "codex", "pi", or empty for a shell. Kept for the next session.
+    in-out property <string> new-agent: "claude";
+    // The past session to continue. Empty starts a new one.
+    in-out property <string> new-past;
+    in-out property <bool> new-past-active;
+    in-out property <bool> new-skip;
+    in-out property <string> new-parameters;
+    // The agent changed, or the dialog opened: propose its options.
+    callback offer-options();
+    in property <[Project]> suggestions;
+    in property <[PastRow]> past;
+    in property <string> history;
+    private property <bool> creating;
+    // Rows of a list in New session, so that its buttons stay in a small window.
+    private property <int> fitting: clamp(floor((root.tall - 540px) / 40px), 2, 5);
+    // Not bound to the height: the height of a dialog belongs to the layout that it would change.
+    private property <length> tall: 800px;
+    changed height => { root.tall = root.height; }
+    // The buttons of a prompt or request go away with it. One that had the focus would leave
+    // the window without a keyboard.
+    private property <string> asked: root.reading.id + root.reading.prompt-id + root.reading.request;
+    private property <string> talk-asked: root.talk-item.id + root.talk-item.prompt-id;
+    changed talk-asked => { if root.view == 2 && root.conversing { root.settle-focus(); } }
+    changed asked => { if root.view == 1 && !root.dialog-open { shortcuts.focus(); } }
+    private property <bool> ending;
+    out property <bool> dialog-open: root.creating || root.ending || root.managing || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0;
+
+    callback select(string, string);
+    callback step(int);
+    callback filter(string);
+    callback create() -> bool;
+    // The Host refused what was typed. The dialog still holds it.
+    public function reopen-create() -> bool { if root.dialog-open { return false; } root.creating = true; return true; }
+    callback look(string);
+    callback show-past();
+    callback rename-session(string);
+    callback end-session();
+    callback dismiss-notice();
+
+    public function clear-selection() { root.select-cells(0, 0); }
+    public function select-cells(anchor: int, extent: int) { terminal.anchor = anchor; terminal.extent = extent; }
+    // Files that cover the terminal in a small window take its keys too: nobody types blindly.
+    property <bool> covered: root.files-open && root.has-session && !files.beside;
+    changed covered => { if root.covered && (root.terminal-focused || talk.has-keys) && !root.dialog-open { files.take-keys(); } }
+    public function focus-terminal() { if root.view == 2 && root.covered { files.take-keys(); } else if root.view == 2 && root.conversing { talk.take-keys(); } else if root.view == 2 { terminal.focus(); } else { shortcuts.focus(); } }
+    // The Conversation is in front, and something else than its box may have the focus. That can
+    // be a message, which loses it without a word when it leaves the list.
+    public pure function focus-unsure() -> bool { return root.view == 2 && root.conversing && !root.dialog-open && !talk.has-keys && !files.has-keys && !menu.is-open; }
+    public function focus-files() { if root.files-open && root.view == 2 { files.take-keys(); } }
+    function start-settings() { root.open-settings(); root.in-settings = true; }
+    function open-create() { if root.can-create { root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
+    function start-search() { root.open-search(); root.searching = true; }
+    function open-hosts() { root.host-error = ""; root.managing = true; }
+    function leave-dialog() { root.in-settings = false; if root.managing { root.ring-closed(); } root.creating = false; root.ending = false; root.managing = false; root.renaming = false; root.changing = false; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
+
+    shortcuts := FocusScope {
+        capture-key-pressed(event) => {
+            // No key gives this. The window asks with it whether anything has the focus.
+            if event.text == "\u{f8fe}" { return accept; }
+            // Nothing behind a dialog may get a key, wherever Tab or a lost element left the focus.
+            if root.dialog-open {
+                if event.text == Key.Escape { Modal.escape += 1; } else { Modal.recall += 1; }
+                return accept;
+            }
+            if root.view == 1 && !event.modifiers.control && !event.modifiers.alt {
+                if event.text == Key.UpArrow { root.step-inbox(-1); return accept; }
+                if event.text == Key.DownArrow { root.step-inbox(1); return accept; }
+            }
+            if event.modifiers.control && !event.modifiers.alt {
+                if event.text == "1" { root.show(0); return accept; }
+                if event.text == "2" { root.show(1); return accept; }
+                if event.text == "3" { root.show(2); return accept; }
+                if event.text == "," { root.start-settings(); return accept; }
+                if event.text == Key.PageUp { root.step(-1); return accept; }
+                if event.text == Key.PageDown { root.step(1); return accept; }
+                if event.text == Key.Tab { root.step(event.modifiers.shift ? -1 : 1); return accept; }
+                if event.text == Key.Backtab { root.step(-1); return accept; }
+                if event.modifiers.shift && (event.text == "T" || event.text == "t") { root.open-create(); return accept; }
+                // A program in the terminal can use Ctrl+K itself.
+                if (event.text == "K" || event.text == "k") && (event.modifiers.shift || !root.terminal-focused) { root.start-search(); return accept; }
+                if event.modifiers.shift && (event.text == "E" || event.text == "e") {
+                    if root.view == 2 && root.has-session { root.toggle-files(); }
+                    return accept;
+                }
+                if event.modifiers.shift && (event.text == "M" || event.text == "m") && root.view == 2 && root.can-converse {
+                    if !event.repeat { root.choose-conversation(!root.conversing); }
+                    return accept;
+                }
+                if event.modifiers.shift && (event.text == "W" || event.text == "w") {
+                    if root.view == 2 && root.has-session && !root.offline { root.start-ending(); }
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        topbar := Rectangle {
+            x: 0; y: 0; width: root.width; height: 68px;
+            background: #141d1e;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                padding-left: 34px; padding-right: 34px; spacing: 20px;
+                HorizontalLayout {
+                    spacing: 8px; horizontal-stretch: 0;
+                    VerticalLayout { alignment: center; Otter { } }
+                    Text {
+                    text: "ottiri"; color: Theme.fg; vertical-alignment: center;
+                    font-family: "Nunito ExtraLight"; font-size: 28px; font-weight: 900; letter-spacing: -1.6px;
+                    }
+                }
+                VerticalLayout { alignment: center; Rectangle { width: 1px; height: 24px; background: Theme.line; } }
+                project := Rectangle {
+                    width: project-row.preferred-width; horizontal-stretch: 0;
+                    project-row := HorizontalLayout {
+                        spacing: 9px;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.folder; size: 17px; } }
+                        Text { text: root.project-name; color: Theme.fg; vertical-alignment: center; }
+                        if root.elsewhere > 0: Text { text: root.elsewhere + " waiting elsewhere"; color: Theme.amber; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Icon { commands: Icons.chevron; size: 14px; } }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
+                    menu := PopupWindow {
+                        x: 0; y: 56px; width: 420px; height: min(492px, 12px + 48px * root.projects.length);
+                        Rectangle {
+                            background: Theme.raised; border-width: 1px; border-color: Theme.line; border-radius: 9px;
+                            ListView {
+                                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                                for item[i] in root.projects: Rectangle {
+                                    height: 48px; border-radius: 6px;
+                                    background: item-touch.has-hover ? #324040 : transparent;
+                                    Text {
+                                        x: 10px; y: item.detail == "" ? 0px : 5px; width: parent.width - 100px; height: item.detail == "" ? parent.height : 20px;
+                                        text: item.name; color: Theme.fg; overflow: elide; vertical-alignment: center; font-size: 13px;
+                                    }
+                                    Text { x: 10px; y: 25px; width: parent.width - 20px; height: 17px; text: item.detail; color: Theme.muted; font-size: 11.5px; overflow: elide; vertical-alignment: center; }
+                                    if item.waiting > 0: Text { x: parent.width - 90px; y: 5px; width: 80px; height: 20px; text: item.waiting + " waiting"; color: Theme.amber; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                                    item-touch := TouchArea { clicked => { root.filter(item.path); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1000; }
+                // On the outside: the word Update must not move the others.
+                Rectangle {
+                    width: settings-row.preferred-width; horizontal-stretch: 0;
+                    accessible-role: button; accessible-label: root.update-waits ? "Settings, update available" : "Settings";
+                    accessible-action-default => { root.start-settings(); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.start-settings(); } }
+                    settings-row := HorizontalLayout {
+                        spacing: 7px;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.settings; size: 17px; tint: root.update-waits ? Theme.mint : Theme.muted; } }
+                        if root.update-waits: Text { text: "Update"; color: Theme.mint; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    width: search-row.preferred-width; horizontal-stretch: 0;
+                    accessible-role: button; accessible-label: "Search";
+                    accessible-action-default => { root.start-search(); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.start-search(); } }
+                    search-row := HorizontalLayout {
+                        spacing: 7px;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 16px; } }
+                        Text { text: "Search"; color: Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+                Rectangle {
+                  width: hosts-row.preferred-width; horizontal-stretch: 0;
+                  TouchArea { mouse-cursor: pointer; clicked => { root.open-hosts(); } }
+                  hosts-row := HorizontalLayout {
+                    spacing: 7px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.hosts; size: 17px; } }
+                    Text { text: root.hosts-label; color: Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                  }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Action { text: "New session"; icon: Icons.plus; primary: true; enabled: root.can-create; clicked => { root.open-create(); } }
+                }
+            }
+        }
+
+        sidebar := Rectangle {
+            x: 0; y: topbar.height; width: clamp(root.width * 0.28, 265px, 330px); height: root.height - self.y - dock.height; visible: root.view == 2;
+            background: Theme.panel;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+            HorizontalLayout {
+                x: 20px; y: 18px; height: 26px; width: self.preferred-width; spacing: 9px;
+                Text { text: "Terminals"; color: Theme.fg; font-size: 19px; font-weight: 700; letter-spacing: -0.4px; vertical-alignment: center; }
+                Rectangle {
+                    width: count.preferred-width + 14px; background: Theme.raised; border-radius: 5px;
+                    count := Text { text: root.session-count; color: Theme.muted; font-size: 12px; }
+                }
+            }
+            sessions := ListView {
+                x: 10px; y: 56px; width: parent.width - 21px; height: parent.height - self.y;
+                for row in root.tree: Rectangle {
+                    height: row.host-row ? 40px : 56px;
+                    if row.host-row: Rectangle {
+                        border-radius: 7px; background: host-touch.has-hover ? Theme.raised : transparent;
+                        accessible-role: button; accessible-label: row.title + (row.folded ? ", show its sessions" : ", hide its sessions");
+                        accessible-action-default => { root.fold(row.host); }
+                        host-touch := TouchArea { clicked => { root.fold(row.host); root.focus-terminal(); } }
+                      HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 7px;
+                        VerticalLayout { alignment: center; Icon { commands: row.folded ? Icons.closed : Icons.chevron; size: 14px; } }
+                        VerticalLayout { alignment: center; Icon { commands: Icons.laptop; tint: Theme.fg; } }
+                        Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
+                        Text { text: row.state; color: row.tone == Tone.amber ? Theme.amber : Theme.muted; font-size: 11px; vertical-alignment: center; }
+                      }
+                    }
+                    if !row.host-row: Rectangle {
+                        y: 1px; height: parent.height - 2px; border-radius: 7px; clip: true;
+                        background: row.selected ? #243e38 : row-touch.has-hover ? Theme.raised : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row.title + ", " + row.detail + ", " + row.state;
+                        if row.selected: Rectangle { x: 0; width: 3px; background: Theme.mint; }
+                        Icon { x: 14px; y: 10px; commands: Icons.terminal; tint: Theme.tone(row.tone); }
+                        Text { x: 39px; y: 8px; width: parent.width - 49px; text: row.title; color: row.selected ? #dcfff2 : Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                        HorizontalLayout {
+                            x: 39px; y: 29px; width: parent.width - 49px; height: 18px; spacing: 8px;
+                            Text { text: row.detail; color: row.selected ? #c3d6cf : Theme.muted; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: row.state; color: Theme.tone(row.tone); font-size: 11.5px; }
+                        }
+                        row-touch := TouchArea {
+                            // Rows can move under a held button. Never open a row that was not pressed.
+                            private property <string> pressed-row;
+                            pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.host + row.id; } }
+                            clicked => { if self.pressed-row == row.host + row.id { root.select(row.host, row.id); root.focus-terminal(); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.view == 0: Board {
+            x: 0; y: topbar.height; width: root.width; height: root.height - self.y - dock.height;
+            attention: root.attention; running: root.running; ready: root.ready; others: root.others;
+            open(host, id) => { root.select(host, id); root.show(2); }
+            read(host, id) => { root.read(host, id); root.show(1); }
+        }
+        if root.view == 1: Inbox {
+            x: 0; y: topbar.height; width: root.width; height: root.height - self.y - dock.height;
+            rows: root.inbox; counts: root.inbox-counts; item: root.reading; answerable: root.answerable; filter <=> root.inbox-filter;
+            open(host, id) => { root.select(host, id); root.show(2); }
+            read(host, id) => { root.read(host, id); shortcuts.focus(); }
+            answer(host, id, prompt, option) => { root.answer(host, id, prompt, option); shortcuts.focus(); }
+            review(host, id) => { root.review(host, id); }
+            changes(host, id) => { root.review-changes(host, id); }
+            filtered => { root.filtered(); shortcuts.focus(); }
+        }
+        // Outside Terminals, a notice has no session pane to appear in.
+        if root.view != 2 && root.notice != "": Rectangle {
+            x: 0; y: dock.y - 52px; width: root.width; height: 52px; background: #302a20;
+            Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice; color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
+            Action { x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: "Dismiss"; clicked => { root.dismiss-notice(); root.focus-terminal(); } }
+        }
+        dock := Dock {
+            x: 0; y: root.height - self.height; width: root.width;
+            view: root.view; waiting: root.attention.length + root.elsewhere; unseen: root.unseen;
+            show(view) => { root.show(view); }
+        }
+
+        pane := Rectangle {
+            x: sidebar.width; y: topbar.height; width: root.width - self.x; height: root.height - self.y - dock.height; visible: root.view == 2;
+            background: Theme.bg;
+            heading := Rectangle {
+                x: 0; y: 0; height: root.has-session ? 78px : 0px; visible: root.has-session; background: #141d1e; clip: true;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                Text { x: 26px; y: 15px; width: parent.width - (root.session-is-agent ? 442px : 270px); text: root.session-title; color: Theme.fg; font-size: 18px; font-weight: 700; letter-spacing: -0.35px; overflow: elide; }
+                Text { x: 26px; y: 43px; width: parent.width - (root.session-is-agent ? 442px : 270px); text: root.session-path; color: Theme.muted; font-size: 12px; overflow: elide; }
+                Action { x: parent.width - self.width - 26px; y: 21px; width: self.min-width; text: root.session-ended ? "Remove" : "End session"; enabled: !root.offline; clicked => { root.start-ending(); } }
+                if root.session-is-agent: Action { x: parent.width - 401px; y: 21px; width: self.min-width; text: "Access"; enabled: !root.offline; clicked => { root.open-access(); } }
+                if root.session-is-agent: Action { x: parent.width - 312px; y: 21px; width: self.min-width; text: "Options"; enabled: !root.offline; clicked => { if root.look-at-options() { root.changing = true; } } }
+                Action { x: parent.width - 220px; y: 21px; width: self.min-width; text: "Rename"; enabled: !root.offline; clicked => { root.renaming = true; } }
+            }
+            strip := Rectangle {
+                x: 0; y: heading.height; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #11191a; clip: true;
+                Rectangle { y: parent.height - 1px; height: 1px; background: #293536; }
+                Icon { x: 26px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
+                HorizontalLayout {
+                    x: 50px; width: parent.width - 62px; spacing: 6px;
+                    Text { text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    // The sidebar names it too, and the state needs the room.
+                    if pane.width >= 560px || !root.can-converse: Text { text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    if root.session-skips: Text { text: "· Skips permission prompts"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                    if root.session-controls: Text { text: "· Has Control"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.session-state; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(root.session-tone); } }
+                    Rectangle { width: 6px; }
+                    if root.can-converse: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px; width: kinds.preferred-width; border-radius: 7px; background: #1a2425;
+                            kinds := HorizontalLayout {
+                                for name[i] in ["Terminal", "Conversation"]: Rectangle {
+                                    private property <bool> chosen: root.conversing == (i == 1);
+                                    width: kind-caption.preferred-width + 20px; border-radius: 7px;
+                                    background: self.chosen ? #243e38 : kind-touch.has-hover ? Theme.raised : transparent;
+                                    accessible-role: tab; accessible-label: name; accessible-checked: self.chosen;
+                                    accessible-action-default => { root.choose-conversation(i == 1); }
+                                    kind-caption := Text { width: 100%; height: 100%; text: name; color: chosen ? Theme.mint : Theme.muted; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                                    kind-touch := TouchArea { mouse-cursor: pointer; clicked => { root.choose-conversation(i == 1); } }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: files-caption.preferred-width + 20px; height: 26px; border-radius: 7px;
+                            background: root.files-open ? #243e38 : files-touch.has-hover ? Theme.raised : transparent;
+                            accessible-role: button; accessible-label: root.files-open ? "Hide files and changes" : "Show files and changes";
+                            accessible-action-default => { root.toggle-files(); }
+                            files-caption := HorizontalLayout {
+                                x: 10px; width: self.preferred-width; spacing: 6px;
+                                VerticalLayout { alignment: center; Icon { commands: Icons.folder; size: 14px; tint: root.files-open ? Theme.mint : Theme.fg; } }
+                                Text { text: "Files"; color: root.files-open ? Theme.mint : Theme.fg; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            files-touch := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-files(); } }
+                        }
+                    }
+                }
+            }
+            alert := Rectangle {
+                x: 0; y: heading.height + strip.height; height: self.visible ? 52px : 0px; visible: root.notice != "" || (root.offline && root.has-session); background: #302a20; clip: true;
+                Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice != "" ? root.notice : root.session-host + (root.conversing ? " is offline. Your text is kept until it is back." : " is offline. This is its last output. What you type is not sent."); color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
+                if root.notice == "": Action {
+                    x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: root.session-host-id == "local" ? "Start Host" : "Reconnect";
+                    clicked => { root.revive(root.session-host-id); root.focus-terminal(); }
+                }
+                if root.notice != "": Action { x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: "Dismiss"; clicked => { root.dismiss-notice(); root.focus-terminal(); } }
+            }
+            Rectangle {
+                // The live screen keeps a margin; its cell grid decides the PTY size.
+                x: 18px; y: alert.y + alert.height + 10px; width: parent.width - 26px - (files.beside ? files.width : 0px); height: parent.height - self.y - 6px;
+                terminal := TerminalView { width: parent.width; height: parent.height; show-status: false; visible: !root.conversing; }
+                if !root.has-session: VerticalLayout {
+                    alignment: center; spacing: 14px;
+                    Text { text: root.session-count == 0 ? "No terminals yet" : "Select a terminal"; color: Theme.muted; horizontal-alignment: center; font-size: 15px; }
+                    HorizontalLayout { alignment: center; Action { text: "New session"; icon: Icons.plus; enabled: root.can-create; clicked => { root.open-create(); } } }
+                }
+            }
+            // It covers the terminal, which keeps its size.
+            talk := Conversation {
+                visible: root.conversing && root.has-session;
+                x: 0; y: alert.y + alert.height; width: parent.width - (files.beside ? files.width : 0px); height: parent.height - self.y;
+                rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
+                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere;
+                older => { root.talk-older(); }
+                flip(id) => { root.talk-flip(id); }
+                press(id, what) => { root.talk-press(id, what); }
+                answer(option) => { root.answer(root.talk-item.host, root.talk-item.id, root.talk-item.prompt-id, option); talk.take-keys(); }
+                open-link(url) => { root.talk-link(url); }
+                edited(text) => { root.talk-edited(text); }
+                send => { root.talk-send(); }
+                again => { root.talk-again(); }
+                typed(text, repeated) => { root.talk-typed(text, repeated) }
+                paste-other => { root.talk-paste-other(); }
+                open-terminal => { root.choose-conversation(false); }
+            }
+            // In a narrow window the files cover the terminal, which keeps its size.
+            files := FilesPanel {
+                property <bool> beside: root.files-open && root.has-session && pane.width >= 760px;
+                visible: root.files-open && root.has-session;
+                width: self.beside ? clamp(pane.width * root.files-share, 320px, pane.width - 380px) : pane.width;
+                x: pane.width - self.width; y: alert.y + alert.height; height: pane.height - self.y;
+                tab <=> root.files-tab; rows: root.files-rows; lines: root.files-lines; changed: root.files-changed;
+                branch: root.files-branch; empty: root.files-empty; query <=> root.files-query; at <=> root.files-at; page: root.files-page;
+                place: root.files-place; name: root.files-name; folder: root.files-folder; added: root.files-added;
+                removed: root.files-removed; can-open: root.files-can-open; note: root.files-old != "" ? root.files-old : root.files-note; is-old: root.files-old != ""; mono-face: root.mono-face;
+                chosen => { root.choose-files-tab(); }
+                searched(text) => { root.search-files(text); }
+                press(id) => { root.press-file(id); }
+                back => { root.files-back(); }
+                step(by) => { root.step-change(by); }
+                open => { root.open-file(); }
+                copy-path => { root.copy-path(); }
+                close => { root.toggle-files(); }
+            }
+            if files.beside: Rectangle {
+                x: files.x - 3px; y: files.y; width: 7px; height: files.height;
+                Rectangle { x: 3px; width: 1px; background: edge.has-hover ? Theme.mint : Theme.line; }
+                edge := TouchArea {
+                    mouse-cursor: ew-resize;
+                    moved => {
+                        if self.pressed { root.files-share = clamp((files.width - (self.mouse-x - self.pressed-x)) / pane.width, 0.2, 0.8); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.searching: SearchDialog {
+        width: root.width; height: root.height;
+        rows: root.search-rows; note: root.search-note; query <=> root.search-text; at <=> root.search-at;
+        changed-query => { root.search-changed(); }
+        choose(id) => {
+            if root.go-to(id) { root.searching = false; root.close-search(); root.new-error = ""; root.creating = true; } else { root.leave-dialog(); }
+        }
+        dismiss => { root.leave-dialog(); }
+    }
+    if root.paste-lines > 0: Dialog {
+        width: root.width; height: root.height; title: "Paste " + root.paste-lines + (root.paste-lines == 1 ? " line?" : " lines?");
+        dismiss => { root.decide-paste(false); root.focus-terminal(); }
+        init => { no-paste.focus(); }
+        Text { text: "This program cannot tell a paste from typing. A shell runs each line as soon as it arrives."; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 9px; alignment: end;
+            no-paste := Action { text: "Cancel"; clicked => { root.decide-paste(false); root.focus-terminal(); } }
+            Action { text: "Paste"; primary: true; clicked => { root.decide-paste(true); root.focus-terminal(); } }
+        }
+    }
+    if root.in-settings: SettingsDialog {
+        width: root.width; height: root.height;
+        text-size: root.text-size; agent: root.default-agent; notify: root.notifies;
+        builds: root.builds; newest: root.newest-build; note: root.build-note; by-hand: root.by-hand;
+        several: root.several-updates; busy: root.changing-build; message: root.change-message;
+        zoom(by) => { root.zoom(by); }
+        choose-agent(id) => { root.choose-default-agent(id); }
+        flip-notify => { root.flip-notifies(); }
+        explain-update(host) => { root.explain-update(host); }
+        update-build(host) => { root.update-build(host); }
+        update-all => { root.update-all(); }
+        dismiss => { if !root.changing-build { root.leave-dialog(); } }
+    }
+    if root.creating: Dialog {
+        width: root.width; height: root.height; title: "New session"; steady: true;
+        body-height: 228px + (root.hosts.length > 1 ? 30px + choices.height : 0px) + found.height + (root.new-agent == "" ? 64px : 40px + earlier.height + (root.new-past != "" && root.new-past-active ? 46px : 0px));
+        dismiss => { root.leave-dialog(); }
+        init => { path.focus(); path.select-all(); }
+        typing := Timer { interval: 200ms; running: false; triggered => { self.running = false; root.look(root.new-project); } }
+        if root.hosts.length > 1: Text { text: "Host"; color: Theme.muted; font-size: 12px; }
+        choices := Rectangle {
+            height: root.hosts.length > 1 ? min(root.hosts.length, max(2, root.fitting - 1)) * 34px : 0px; visible: root.hosts.length > 1;
+            // Not a ListView: Tab must reach the rows that are scrolled away too.
+            shown := Flickable {
+                content-height: root.hosts.length * 34px;
+                for host[i] in root.hosts: Rectangle {
+                    y: i * 34px; width: shown.width;
+                    height: 34px; border-radius: 6px; border-width: host-keys.has-focus ? 1px : 0px; border-color: Theme.mint;
+                    accessible-role: radio-button; accessible-label: host.name + ", " + host.state; accessible-checked: host.id == root.new-host;
+                    background: host.id == root.new-host ? #243e38 : choice.has-hover ? Theme.raised : transparent;
+                    opacity: host.online ? 1 : 0.5;
+                    Text { x: 10px; width: parent.width - 130px; height: parent.height; text: host.name; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }
+                    Text { x: parent.width - 110px; width: 100px; height: parent.height; text: host.state; color: Theme.tone(host.tone); font-size: 11.5px; horizontal-alignment: right; vertical-alignment: center; }
+                    host-keys := FocusScope {
+                        enabled: host.online;
+                        changed has-focus => { if self.has-focus { shown.content-y = clamp(shown.content-y, shown.height - (i + 1) * 34px, -i * 34px); } }
+                        key-pressed(event) => {
+                            if event.text == " " { root.choose-host(host.id); path.focus(); path.select-all(); return accept; }
+                            reject
+                        }
+                    }
+                    choice := TouchArea { enabled: host.online; clicked => { root.choose-host(host.id); path.focus(); path.select-all(); } }
+                }
+            }
+        }
+        Text { text: "Project folder"; color: Theme.muted; font-size: 12px; }
+        path := LineEdit {
+            text <=> root.new-project; placeholder-text: "/path/to/project";
+            edited => { typing.running = false; typing.running = true; }
+            accepted => { start.clicked(); }
+        }
+        found := Rectangle {
+            height: root.suggestions.length * 26px;
+            VerticalLayout {
+                for item in root.suggestions: Rectangle {
+                    height: 26px; border-radius: 5px;
+                    background: pick.has-hover ? Theme.raised : transparent;
+                    accessible-role: button; accessible-label: "Use " + item.name;
+                    Text { x: 10px; width: parent.width - 20px; height: parent.height; text: item.name; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                    pick := TouchArea { clicked => { root.new-project = item.path; root.look(item.path); path.focus(); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            for choice in [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }, { id: "pi", name: "Pi" }, { id: "", name: "Shell" }]: Rectangle {
+                private property <bool> chosen: root.new-agent == choice.id;
+                height: 34px; border-radius: 8px; border-width: 1px; horizontal-stretch: 1;
+                border-color: agent-keys.has-focus ? Theme.mint : self.chosen ? #3f6d5f : Theme.line;
+                background: self.chosen ? #243e38 : agent-touch.has-hover ? Theme.raised : transparent;
+                accessible-role: radio-button; accessible-label: choice.name; accessible-checked: self.chosen;
+                Text { width: 100%; height: 100%; text: choice.name; color: parent.chosen ? #dcfff2 : Theme.muted; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                agent-keys := FocusScope {
+                    key-pressed(event) => {
+                        if event.text == " " { root.new-agent = choice.id; root.show-past(); root.offer-options(); return accept; }
+                        if event.text == Key.Return { start.clicked(); return accept; }
+                        reject
+                    }
+                }
+                // Enter starts it, also after a click.
+                agent-touch := TouchArea { clicked => { root.new-agent = choice.id; root.show-past(); root.offer-options(); agent-keys.focus(); } }
+            }
+        }
+        if root.new-agent == "": Text { text: root.new-host == "local" ? "Shell" : "Shell (empty: the Host's default)"; color: Theme.muted; font-size: 12px; }
+        if root.new-agent == "": LineEdit { text <=> root.new-shell; accepted => { start.clicked(); } }
+        earlier := Rectangle {
+            visible: root.new-agent != "";
+            height: root.new-agent == "" ? 0px : min(root.past.length + 1, root.fitting) * 32px; clip: true;
+                Rectangle {
+                    y: 0; height: 32px; border-radius: 6px; border-width: fresh-keys.has-focus ? 1px : 0px; border-color: Theme.mint;
+                    background: root.new-past == "" ? #243e38 : fresh.has-hover ? Theme.raised : transparent;
+                    accessible-role: list-item; accessible-label: "Start new";
+                    Text { x: 10px; width: 120px; height: parent.height; text: "Start new"; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Text { x: 130px; width: parent.width - 140px; height: parent.height; text: root.history != "" ? root.history : root.past.length == 0 ? "" : "or continue:"; color: Theme.muted; font-size: 11.5px; overflow: elide; horizontal-alignment: right; vertical-alignment: center; }
+                    fresh-keys := FocusScope {
+                        enabled: root.new-agent != "";
+                        key-pressed(event) => {
+                            if event.text == " " { root.new-past = ""; root.new-past-active = false; return accept; }
+                            if event.text == Key.Return { root.new-past = ""; root.new-past-active = false; start.clicked(); return accept; }
+                            reject
+                        }
+                    }
+                    fresh := TouchArea { clicked => { root.new-past = ""; root.new-past-active = false; } double-clicked => { start.clicked(); } }
+                }
+            ListView {
+                y: 32px; height: parent.height - 32px;
+                for item in root.past: Rectangle {
+                    height: 32px; border-radius: 6px; border-width: old-keys.has-focus ? 1px : 0px; border-color: Theme.mint;
+                    background: root.new-past == item.id ? #243e38 : old.has-hover ? Theme.raised : transparent;
+                    accessible-role: list-item; accessible-label: "Continue " + item.title + ", " + item.age;
+                    Text { x: 10px; width: parent.width - 120px; height: parent.height; text: item.title; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }
+                    Text { x: parent.width - 100px; width: 90px; height: parent.height; text: item.age; color: Theme.muted; font-size: 11.5px; horizontal-alignment: right; vertical-alignment: center; }
+                    old-keys := FocusScope {
+                        enabled: root.new-agent != "";
+                        key-pressed(event) => {
+                            if event.text == " " { root.new-past = item.id; root.new-past-active = item.active; return accept; }
+                            if event.text == Key.Return {
+                                // The first Return shows the warning, the second one continues.
+                                if root.new-past == item.id || !item.active { root.new-past = item.id; root.new-past-active = item.active; start.clicked(); }
+                                else { root.new-past = item.id; root.new-past-active = true; }
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    old := TouchArea { clicked => { root.new-past = item.id; root.new-past-active = item.active; } double-clicked => { if !item.active { start.clicked(); } } }
+                }
+            }
+        }
+        if root.new-agent != "" && root.new-past != "" && root.new-past-active: Text { text: "Used within the last half hour, but not in this window. If another program still has it open, end it there first: two agents would write to the same session."; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+        if root.new-agent != "" && root.new-past != "" && !root.new-past-active: Text { text: "Continues with the options it had, also if they skip permission prompts."; color: Theme.muted; font-size: 12px; }
+        if (root.new-agent == "claude" || root.new-agent == "codex") && root.new-past == "": Check {
+            text: "Skip permission prompts"; warns: true; checked <=> root.new-skip;
+            detail: "It runs commands and edits files without asking you.";
+        }
+        if root.new-agent != "" && root.new-past == "": LineEdit {
+            text <=> root.new-parameters; accepted => { start.clicked(); }
+            placeholder-text: root.new-agent == "claude" ? "Startup parameters, such as --model opus" : "Startup parameters (optional)";
+        }
+        if root.new-error != "": Text { text: root.new-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
+            start := Action {
+                text: root.new-past != "" && root.new-agent != "" ? (root.new-past-active ? "Continue anyway" : "Continue") : "Start"; primary: true;
+                enabled: root.new-project != "" && (root.new-agent != "" || root.new-shell != "" || root.new-host != "local") && root.can-create;
+                clicked => { if self.enabled { root.new-error = ""; if root.create() { root.leave-dialog(); } else { path.focus(); } } }
+            }
+        }
+    }
+    if root.changing: Dialog {
+        private property <bool> skip;
+        private property <bool> changed: self.skip != root.old-skip || line.text != root.old-parameters;
+        width: root.width; height: root.height; title: "Agent options"; body-height: 270px;
+        dismiss => { root.leave-dialog(); }
+        init => { root.options-error = ""; root.restarting = false; self.skip = root.old-skip; line.text = root.old-parameters; line.focus(); }
+        if root.can-skip: Check {
+            text: "Skip permission prompts"; warns: true; checked <=> parent.skip;
+            detail: "It runs commands and edits files without asking you.";
+        }
+        Text { text: "Startup parameters"; color: Theme.muted; font-size: 12px; }
+        line := LineEdit { placeholder-text: "None"; accepted => { restart.clicked(); } }
+        Text { text: root.restart-note; color: root.restart-warns ? Theme.amber : Theme.muted; font-size: 12px; wrap: word-wrap; }
+        if root.options-error != "": Text { text: root.options-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
+            restart := Action {
+                text: root.restarting ? "Restarting…" : root.ended ? "Start again" : "Restart agent"; primary: true; enabled: root.can-restart && !root.restarting && (root.ended || changed);
+                clicked => { if self.enabled { root.options-error = ""; root.restarting = true; root.restart-agent(skip, line.text); } }
+            }
+        }
+    }
+    if root.access-open: Dialog {
+        width: root.width; height: root.height; title: "Agent access"; body-height: root.access-page == AccessPage.confirm ? 260px : min(root.height - 40px, 600px);
+        dismiss => { if root.access-page == AccessPage.list { root.leave-dialog(); } else { root.access-back(); } }
+        AccessPanel {
+            vertical-stretch: 1;
+            page: root.access-page; name: root.access-name; rows: root.access-rows; busy: root.access-busy; message: root.access-message;
+            question: root.access-question; body: root.access-body; ok: root.access-ok; offers-answers: root.access-offers;
+            press(id, what) => { root.press-access(id, what); }
+            confirm(answers) => { root.confirm-access(answers); }
+            back => { root.access-back(); }
+            close => { root.leave-dialog(); }
+        }
+    }
+    if root.renaming: Dialog {
+        width: root.width; height: root.height; title: "Rename session"; body-height: 210px;
+        dismiss => { root.leave-dialog(); }
+        init => { name.text = root.session-title; name.focus(); name.select-all(); }
+        name := LineEdit { accepted => { save.clicked(); } }
+        Text { text: "Shown on every connected device. Leave it empty to use the agent's own title."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
+            save := Action { text: "Save"; primary: true; clicked => { root.rename-session(name.text); root.leave-dialog(); } }
+        }
+    }
+    if root.managing: Dialog {
+        width: root.width; height: root.height; title: "Hosts"; body-height: min(root.height - 40px, 560px);
+        init => { if root.ring-page { self.take-keys(); } }
+        dismiss => { root.leave-dialog(); }
+        HorizontalLayout {
+            spacing: 8px;
+            for page in [{ ring: false, name: "Hosts" }, { ring: true, name: "Ring" }]: Rectangle {
+                private property <bool> chosen: root.ring-page == page.ring;
+                height: 34px; border-radius: 8px; border-width: 1px; horizontal-stretch: 1;
+                border-color: page-keys.has-focus ? Theme.mint : self.chosen ? #3f6d5f : Theme.line;
+                background: self.chosen ? #243e38 : page-touch.has-hover ? Theme.raised : transparent;
+                accessible-role: radio-button; accessible-label: page.name; accessible-checked: self.chosen;
+                Text { width: 100%; height: 100%; text: page.name; color: parent.chosen ? #dcfff2 : Theme.muted; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                page-keys := FocusScope {
+                    key-pressed(event) => { if event.text == " " { root.ring-page = page.ring; return accept; } reject }
+                }
+                page-touch := TouchArea { clicked => { root.ring-page = page.ring; } }
+            }
+        }
+        if root.ring-page: RingPanel {
+            vertical-stretch: 1;
+            standing: root.ring-standing; doing: root.ring-doing; connection: root.ring-connection; connected: root.ring-connected; limited: root.ring-limited;
+            follower: root.ring-follower; devices: root.ring-devices; words: root.ring-words; code: root.ring-code; time-left: root.ring-time-left;
+            message: root.ring-message; failed: root.ring-failed; relay <=> root.ring-relay;
+            create => { root.ring-create(); }
+            join => { root.ring-join(); }
+            phone => { root.ring-phone(); }
+            withdraw => { root.ring-withdraw(); }
+            approve(words) => { root.ring-approve(words); }
+            remove(key) => { root.ring-remove(key); }
+            close => { root.leave-dialog(); }
+            ours: root.ring-ours; access: root.ring-access; owner: root.ring-owner; given: root.ring-given;
+            redeem(code) => { root.ring-redeem(code); }
+            look-given => { root.ring-look-given(); }
+            give(name, days) => { root.ring-give(name, days); }
+            prolong(id, days) => { root.ring-prolong(id, days); }
+            take-back(id) => { root.ring-take-back(id); }
+            forget(id) => { root.ring-forget(id); }
+            copy(text) => { root.copy-text(text); }
+        }
+        if !root.ring-page: VerticalLayout {
+            spacing: 12px; vertical-stretch: 1;
+            init => { target.focus(); }
+            ListView {
+                vertical-stretch: 1;
+                for host in root.hosts: Rectangle {
+                    height: 58px;
+                    Rectangle { x: 4px; y: 14px; width: 7px; height: 7px; border-radius: 3.5px; background: Theme.tone(host.tone); }
+                    Text { x: 22px; y: 6px; width: parent.width - (host.online ? 250px : 330px); text: host.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                    Text { x: parent.width - (host.online ? 220px : 305px); y: host.online ? 7px : 6px; width: 110px; text: host.state; color: Theme.tone(host.tone); font-size: 12px; horizontal-alignment: right; }
+                    Text { x: 22px; y: 25px; width: parent.width - 126px; height: 30px; text: host.detail; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; overflow: elide; }
+                    if !host.online: Action { x: parent.width - self.width - (host.saved ? 94px : 4px); y: 8px; width: self.min-width; text: host.id == "local" ? "Start" : "Reconnect"; clicked => { root.revive(host.id); } }
+                    if host.saved: Action { x: parent.width - self.width - 4px; y: 8px; width: self.min-width; text: "Remove"; clicked => { root.remove-host(host.id); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            Text { text: "Add an SSH Host. Ottiri joins the Host that already runs there and changes nothing on it."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 10px;
+                target := LineEdit { text <=> root.new-target; placeholder-text: "SSH alias or user@host"; accepted => { add.clicked(); } }
+                LineEdit { text <=> root.new-name; placeholder-text: "Name (optional)"; accepted => { add.clicked(); } }
+            }
+            if root.ssh-aliases.length > 0: HorizontalLayout {
+                alignment: start; spacing: 6px;
+                for alias in root.ssh-aliases: Rectangle {
+                    width: min(alias-text.preferred-width + 16px, 90px); height: 24px; border-radius: 5px; background: Theme.raised;
+                    alias-text := Text { width: parent.width - 16px; text: alias; color: Theme.fg; font-size: 12px; overflow: elide; }
+                    TouchArea { clicked => { root.new-target = alias; } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: root.host-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                Action { text: "Close"; clicked => { root.leave-dialog(); } }
+                add := Action {
+                    text: "Add"; primary: true; enabled: root.new-target != "";
+                    clicked => { if self.enabled && root.add-host(root.new-target, root.new-name) { root.new-target = ""; root.new-name = ""; } }
+                }
+            }
+        }
+    }
+    if root.ending: Dialog {
+        width: root.width; height: root.height; title: "End this session?"; body-height: 196px;
+        dismiss => { root.leave-dialog(); }
+        init => { cancel.focus(); }
+        Text { text: root.session-title; color: Theme.fg; font-weight: 600; overflow: elide; }
+        Text { text: "Its programs stop, for every connected device. To keep it running, just close the window."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            cancel := Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
+            Action { text: "End session"; primary: true; clicked => { root.end-session(); root.leave-dialog(); } }
+        }
+    }
+}

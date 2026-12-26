@@ -1,0 +1,18 @@
+[package]
+name = "ottiri-client"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+rust-version = "1.89"
+publish = false
+description = "Local Linux client for the Ottiri Host terminal protocol"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+ottiri-protocol = { path = "../../../crates/protocol", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

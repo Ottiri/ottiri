@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Build one part of Ottiri, or lay out the files that the update server serves. Never deploys."""
+import argparse
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = 'apps/desktop/app'
+MOBILE = 'apps/mobile/app'
+FFI = 'apps/mobile/crates/ffi'
+RELAY = 'services/relay'
+PUSH = 'services/push'
+PARTS = ('ottiri', 'ottirid', 'mobile', 'relay', 'push')
+
+
+def run(folder, *args):
+    print('+', folder, *args, flush=True)
+    sp.run(args, cwd=ROOT / folder, check=True)
+
+
+def build(name):
+    # Local-only defaults even for tooling that starts a test process.
+    os.environ.update(WRANGLER_SEND_METRICS='false')
+    def install(folder):
+        run(folder, 'npm', 'ci', '--no-audit', '--no-fund')
+    if name in ('ottiri', 'ottirid'):
+        if sys.platform != 'linux' or os.environ.get('CARGO_BUILD_TARGET'):
+            raise SystemExit('The desktop pair requires a Linux build host and native target')
+        # Both programs land in one target folder.
+        os.environ.setdefault('CARGO_TARGET_DIR', str(ROOT / 'target'))
+        if name == 'ottiri':
+            run(DESKTOP, 'cargo', 'build', '--locked', '--release', '--bin', 'ottiri')
+        else:
+            run('.', 'cargo', 'build', '--locked', '--profile', 'release-daemon',
+                '-p', 'ottiri-host', '--bin', 'ottirid')
+    elif name == 'mobile':
+        install(MOBILE)
+        run(MOBILE, 'npm', 'run', 'typecheck')
+        run(MOBILE, 'node', 'scripts/build-terminal-html.mjs', '--check')
+        run(FFI, 'cargo', 'build', '--release', '--locked', '--lib')
+    elif name == 'relay':
+        install(RELAY)
+        run(RELAY, 'npm', 'run', 'build')
+        run(RELAY + '/contract', 'cargo', 'test', '--locked', '--no-run')
+    elif name == 'push':
+        install(PUSH)
+        run(PUSH, 'node_modules/.bin/wrangler', 'deploy', '--dry-run', '--config',
+            'adapters/workers/wrangler.local.jsonc', '--outdir', 'dist')
+
+
+STAMP = re.compile(rb'@@OTTIRI-BUILD-V1:([0-9a-f]{12})(\+d\.[0-9a-f]{12})?:(\d{10})@@')
+
+
+def feed(pair, dest, public, unkeyed, sign):
+    """Lay out what get.ottiri.com serves for one verified pair. `sign FILE` writes FILE.sig."""
+    programs = {name: (pair/name).read_bytes() for name in ('ottirid', 'ottiri')}
+    found = {(match[1], match[2], match[3]) for match in STAMP.finditer(programs['ottirid'])}
+    if len(found) != 1:
+        raise SystemExit('ottirid does not name one build')
+    commit, dirty, moment = found.pop()
+    if dirty:
+        raise SystemExit('Refusing to publish a build with uncommitted changes')
+    # A build without the key would be the last one that its users get by themselves.
+    key = public.read_text().strip()
+    if not unkeyed and not all(key.encode() in body for body in programs.values()):
+        raise SystemExit('Build both programs with OTTIRI_UPDATE_PUBKEY set to this key')
+    commit, target = commit.decode(), dest/'v0/linux-x86_64'
+    folder = target/commit
+    folder.mkdir(parents=True)
+    for name, body in programs.items():
+        (folder/name).write_bytes(body)
+    release = json.dumps(dict(
+        product='ottiri', platform='linux-x86_64', commit=commit, time=int(moment),
+        programs=[dict(name=name, size=len(body), sha256=hashlib.sha256(body).hexdigest())
+                  for name, body in programs.items()]))
+    with tempfile.TemporaryDirectory(prefix='ottiri-sign-') as tmp:
+        file = Path(tmp)/'release.json'
+        file.write_text(release)
+        sp.run([*sign, str(file)], check=True, stdout=sys.stderr)
+        signature = Path(f'{file}.sig').read_text().strip()
+    # Last, and in one step: whoever reads it finds the programs.
+    part = target/'latest.json.part'
+    part.write_text(json.dumps(dict(release=release, signature=signature)))
+    part.replace(target/'latest.json')
+    print(target/'latest.json')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    cmd = parser.add_subparsers(dest='operation', required=True)
+    item = cmd.add_parser('build', help='build one part')
+    item.add_argument('component', choices=PARTS)
+    item = cmd.add_parser('feed', help='lay out the files of the update server for one pair')
+    item.add_argument('pair', type=Path)
+    item.add_argument('directory', type=Path)
+    item.add_argument('--public', type=Path, required=True, help='the public key that the pair was built with')
+    item.add_argument('--unkeyed', action='store_true', help='for tests: the pair has another key or none')
+    item.add_argument('--sign', nargs='+', required=True, help='a command that writes FILE.sig for a FILE')
+    args = parser.parse_args()
+    if args.operation == 'feed':
+        feed(args.pair, args.directory, args.public, args.unkeyed, args.sign)
+    else:
+        build(args.component)

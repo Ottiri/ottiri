@@ -1,0 +1,231 @@
+// The panel beside the terminal: what changed in the project, and its files. Reading only.
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon } from "parts.slint";
+
+export struct FileRow {
+    // Only a title for the rows below it.
+    heading: string,
+    // Empty: nothing to open.
+    id: string,
+    name: string,
+    detail: string,
+    letter: string,
+    tone: Tone,
+    depth: int,
+    folder: bool,
+    open: bool,
+}
+
+// 0 the same, 1 added, 2 removed, 3 a remark between the lines.
+export struct FileLine { kind: int, number: string, text: string }
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <string> count;
+    in property <bool> chosen;
+    callback clicked();
+    width: inner.preferred-width + 12px;
+    accessible-role: tab; accessible-label: root.text; accessible-checked: root.chosen;
+    accessible-action-default => { root.clicked(); }
+    inner := HorizontalLayout {
+        spacing: 6px;
+        Text { text: root.text; color: root.chosen ? Theme.mint : Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        if root.count != "": Text { text: root.count; color: root.chosen ? Theme.mint : Theme.muted; font-size: 11px; vertical-alignment: center; }
+    }
+    if root.chosen: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.mint; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Small inherits Rectangle {
+    in property <string> name;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 28px; height: 28px; border-radius: 7px;
+    background: over.has-hover && root.enabled ? Theme.raised : transparent;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button; accessible-label: root.name;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Icon { commands: root.icon; size: 16px; tint: Theme.fg; }
+    over := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: caption.preferred-width;
+    accessible-role: button; accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    caption := Text { text: root.text; color: over.has-hover ? #adf2d8 : Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+    over := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component FilesPanel inherits Rectangle {
+    // 0 Changes, 1 Files.
+    in-out property <int> tab;
+    in property <[FileRow]> rows;
+    in property <[FileLine]> lines;
+    in property <int> changed;
+    in property <string> branch;
+    in property <string> empty;
+    in-out property <string> query;
+    // A file is open. Its place among the changes is 0 when it is not one of them.
+    in property <bool> page;
+    in property <int> place;
+    in property <string> name;
+    in property <string> folder;
+    in property <int> added;
+    in property <int> removed;
+    in property <bool> can-open;
+    in property <string> note;
+    in property <bool> is-old;
+    in property <string> mono-face;
+    out property <bool> has-keys: keys.has-focus;
+    callback chosen();
+    callback searched(string);
+    callback press(string);
+    callback back();
+    callback step(int);
+    callback open();
+    callback copy-path();
+    callback close();
+
+    // The row that the keys act on.
+    in-out property <int> at: -1;
+    private property <length> line-height: 28px;
+    public function take-keys() { keys.focus(); }
+    function pick(tab: int) { root.tab = tab; root.at = -1; list.content-y = 0; root.chosen(); keys.focus(); }
+    function press-row(id: string) { if id != "" { root.press(id); keys.focus(); } }
+    function leave() { if root.page { root.back(); } else { root.close(); } }
+    function move(by: int) {
+        if root.page { root.scroll(by * 60px); return; }
+        root.at = clamp(root.at + by, 0, root.rows.length - 1);
+        // Never stop on a heading.
+        if root.rows[root.at].heading != "" { root.at = clamp(root.at + by, 0, root.rows.length - 1); }
+        if root.rows[root.at].heading != "" { root.at = root.at + 1; }
+        list.content-y = clamp(list.content-y, list.visible-height - (root.at + 1) * root.line-height, -root.at * root.line-height);
+    }
+    function scroll(by: length) {
+        text.content-y = clamp(text.content-y - by, min(0px, text.visible-height - text.content-height), 0px);
+    }
+    changed page => { text.content-y = 0; }
+    changed name => { text.content-y = 0; }
+    changed folder => { text.content-y = 0; }
+    background: #0f1617;
+    clip: true;
+    TouchArea { }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt { return reject; }
+            if event.text == Key.Escape { root.leave(); return accept; }
+            if event.text == Key.DownArrow { root.move(1); return accept; }
+            if event.text == Key.UpArrow { root.move(-1); return accept; }
+            if event.text == Key.PageDown || (root.page && event.text == " ") { if root.page { root.scroll(text.visible-height - 40px); } else { root.move(10); } return accept; }
+            if event.text == Key.PageUp { if root.page { root.scroll(40px - text.visible-height); } else { root.move(-10); } return accept; }
+            if event.text == Key.RightArrow && root.place > 0 && root.place < root.changed { root.step(1); return accept; }
+            if event.text == Key.LeftArrow && root.place > 1 { root.step(-1); return accept; }
+            if event.text == Key.Backspace && root.page { root.back(); return accept; }
+            if event.text == Key.Return && root.page && root.can-open && !event.repeat { root.open(); return accept; }
+            if event.text == Key.Return && !root.page && !event.repeat {
+                if root.at >= 0 && root.at < root.rows.length { root.press-row(root.rows[root.at].id); }
+                return accept;
+            }
+            reject
+        }
+
+        bar := Rectangle {
+            x: 0; y: 0; width: parent.width; height: 44px; background: #141d1e;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                x: 12px; width: parent.width - 56px; spacing: 10px; alignment: start;
+                Tab { text: "Changes"; count: root.changed > 0 ? root.changed : ""; chosen: root.tab == 0; clicked => { root.pick(0); } }
+                Tab { text: "Files"; chosen: root.tab == 1; clicked => { root.pick(1); } }
+            }
+            Small { x: parent.width - 38px; y: 8px; name: "Close files"; icon: "M18 6 6 18M6 6l12 12"; clicked => { root.close(); } }
+        }
+
+        if !root.page && root.tab == 0 && root.branch != "": Text {
+            x: 18px; y: bar.height; width: parent.width - 36px; height: 38px;
+            text: root.branch; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center;
+        }
+        search := LineEdit {
+            x: 12px; y: bar.height + 8px; width: parent.width - 24px; height: 32px; visible: !root.page && root.tab == 1;
+            enabled: self.visible;
+            placeholder-text: "Find a file"; text <=> root.query; font-size: 13px;
+            edited => { wait.running = false; wait.running = true; }
+            key-pressed(event) => {
+                if event.text == Key.Escape { if root.query != "" { root.query = ""; root.searched(""); } keys.focus(); return accept; }
+                if event.text == Key.DownArrow { keys.focus(); root.at = -1; root.move(1); return accept; }
+                reject
+            }
+        }
+        wait := Timer { interval: 250ms; running: false; triggered => { self.running = false; root.at = -1; root.searched(root.query); } }
+
+        list := ListView {
+            x: 8px; y: bar.height + (root.tab == 1 ? 48px : root.branch != "" ? 38px : 8px); width: parent.width - 12px; height: parent.height - self.y; visible: !root.page;
+            for row[i] in root.rows: Rectangle {
+                height: root.line-height;
+                if row.heading != "": Text { x: 10px; y: 9px; text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+                if row.heading == "": Rectangle {
+                    border-radius: 6px; clip: true;
+                    background: root.at == i && keys.has-focus ? #243e38 : touch.has-hover && row.id != "" ? Theme.raised : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.name + (row.detail == "" ? "" : ", " + row.detail) + (row.letter == "" ? "" : ", " + row.letter);
+                    accessible-action-default => { root.press-row(row.id); }
+                    if row.folder: Icon { x: 8px + row.depth * 16px; y: (parent.height - self.height) / 2; commands: row.open ? Icons.chevron : Icons.right; size: 13px; }
+                    HorizontalLayout {
+                        x: root.tab == 0 || root.query != "" ? 10px : 27px + row.depth * 16px; width: parent.width - self.x - 10px; spacing: 8px;
+                        if row.letter != "": Text { width: 13px; text: row.letter; color: Theme.tone(row.tone); font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                        Text { text: row.name; color: row.id == "" ? Theme.amber : Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; min-width: min(self.preferred-width, parent.width * 0.55); }
+                        Text { text: row.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0; }
+                    }
+                    touch := TouchArea {
+                        // Rows can move under a held button.
+                        private property <string> pressed-row;
+                        pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.id; } }
+                        clicked => { if self.pressed-row == row.id { root.at = i; root.press-row(row.id); } }
+                    }
+                }
+            }
+        }
+        if !root.page && root.rows.length == 0: Text {
+            x: 24px; y: list.y + 24px; width: parent.width - 48px; text: root.empty; color: Theme.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+        }
+
+        head := Rectangle {
+            x: 0; y: bar.height; width: parent.width; height: root.page ? 86px + (root.note == "" ? 0px : 24px) : 0px; visible: root.page; clip: true;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            Small { x: 8px; y: 8px; name: "Back to the list"; icon: Icons.left; clicked => { root.back(); keys.focus(); } }
+            Text { x: 42px; y: 7px; width: parent.width - 54px; text: root.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+            Text { x: 42px; y: 25px; width: parent.width - 54px; text: root.folder; color: Theme.muted; font-size: 12px; overflow: elide; }
+            HorizontalLayout {
+                x: 42px; y: 50px; height: 28px; width: parent.width - 54px; spacing: 10px;
+                if root.added > 0 || root.removed > 0: Text { text: "+" + root.added; color: Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                if root.added > 0 || root.removed > 0: Text { text: "−" + root.removed; color: #ffa69a; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                if root.can-open: Link { text: "Open"; clicked => { root.open(); keys.focus(); } }
+                Link { text: "Copy path"; clicked => { root.copy-path(); keys.focus(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if root.place > 0: Small { name: "Previous file"; icon: Icons.left; enabled: root.place > 1; clicked => { root.step(-1); keys.focus(); } }
+                if root.place > 0: Text { text: root.place + " / " + root.changed; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                if root.place > 0: Small { name: "Next file"; icon: Icons.right; enabled: root.place < root.changed; clicked => { root.step(1); keys.focus(); } }
+            }
+            Text { x: 42px; y: 82px; width: parent.width - 54px; text: root.note; color: root.is-old ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; }
+        }
+        text := ListView {
+            x: 0; y: head.y + head.height; width: parent.width; height: parent.height - self.y; visible: root.page;
+            for line in root.lines: Rectangle {
+                height: max(19px, code.preferred-height + 2px);
+                background: line.kind == 1 ? #14332c : line.kind == 2 ? #362223 : line.kind == 3 ? #172021 : transparent;
+                if line.kind != 3: Text { x: 0; y: 1px; width: 44px; text: line.number; color: Theme.muted; font-family: root.mono-face; font-size: 11px; horizontal-alignment: right; }
+                if line.kind == 1: Text { x: 50px; y: 1px; text: "+"; color: Theme.mint; font-family: root.mono-face; font-size: 12px; }
+                if line.kind == 2: Text { x: 50px; y: 1px; text: "−"; color: #ffa69a; font-family: root.mono-face; font-size: 12px; }
+                code := Text {
+                    x: line.kind == 3 ? 14px : 64px; y: 1px; width: parent.width - self.x - 14px;
+                    text: line.text; font-family: root.mono-face; font-size: 12px; wrap: char-wrap;
+                    color: line.kind == 1 ? #b7f1cf : line.kind == 2 ? #ffc2b9 : line.kind == 3 ? Theme.muted : Theme.fg;
+                }
+            }
+        }
+    }
+}

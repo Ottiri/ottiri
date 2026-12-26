@@ -1,0 +1,38 @@
+node_modules/
+.expo/
+dist/
+expo-env.d.ts
+.kotlin/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.metro-health-check*
+npm-debug.*
+*.tsbuildinfo
+.env*.local
+
+# Continuous Native Generation: `npx expo prebuild` makes these.
+/ios
+/android
+
+# uniffi-bindgen-react-native: the generated sources are committed (CI checks they match the
+# Rust API); the compiled libraries are not.
+/modules/ottiri-ffi/android/src/main/jniLibs/
+/modules/ottiri-ffi/android/build/
+/modules/ottiri-ffi/android/.cxx/
+/modules/ottiri-ffi/build/
+/modules/ottiri-ffi/*.xcframework
+/modules/ottiri-ffi/rust_modules/
+/modules/ottiri-ffi/src/index.web.ts
+/modules/ottiri-vault/android/build/
+/modules/ottiri-vault/android/.cxx/
+/modules/ottiri-snapshot-guard/android/build/
+/modules/ottiri-push/android/build/
+/modules/ottiri-terminal-input/android/build/
+
+# Firebase configs come from the build environment (OTTIRI_GOOGLE_SERVICES_JSON), never git.
+google-services.json
+GoogleService-Info.plist
+/build/

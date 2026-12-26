@@ -1,0 +1,22 @@
+node_modules/
+target/
+dist/
+.wrangler/
+.expo/
+__pycache__/
+*.log
+.DS_Store
+
+# Never commit credentials or signing material.
+.env
+.env.*
+.dev.vars*
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+key.properties
+*service-account*.json
+google-services.json
+GoogleService-Info.plist

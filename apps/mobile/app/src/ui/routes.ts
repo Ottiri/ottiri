@@ -1,0 +1,38 @@
+// The routes of an opened Terminal (both views of one Terminal live under the same prefix;
+// switching between them replaces the screen, so Back returns to the Inbox), a Project's
+// past sessions and a new chat.
+
+const seg = (s: string) => encodeURIComponent(s);
+
+/** The Chat View of a Terminal. */
+export function chatRoute(hostKey: string, id: string): string {
+  return `/terminal/${seg(hostKey)}/${seg(id)}`;
+}
+
+/** The Terminal View of a Terminal. */
+export function terminalViewRoute(hostKey: string, id: string): string {
+  return `/terminal/${seg(hostKey)}/${seg(id)}/raw`;
+}
+
+/** The Agent access screen of an agent Terminal. */
+export function accessRoute(hostKey: string, id: string): string {
+  return `/terminal/${seg(hostKey)}/${seg(id)}/access`;
+}
+
+/** Whether the Terminal View route exists: the Chat View shows its "Terminal" button. */
+export const terminalViewAvailable = true;
+
+const q = (s: string) => encodeURIComponent(s);
+
+/** A Project's past sessions. The path and name go in the query string, encoded. */
+export function projectRoute(hostKey: string, path: string, name: string): string {
+  return `/project/${seg(hostKey)}?path=${q(path)}&name=${q(name)}`;
+}
+
+/** A new chat, with the Host and Project picked when they can be ("New chat here"). */
+export function newChatRoute(hostKey?: string, path?: string): string {
+  if (!hostKey) {
+    return '/new';
+  }
+  return path ? `/new?host=${q(hostKey)}&path=${q(path)}` : `/new?host=${q(hostKey)}`;
+}

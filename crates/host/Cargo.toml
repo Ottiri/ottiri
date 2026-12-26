@@ -1,0 +1,54 @@
+[package]
+name = "ottiri-host"
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+# File::try_lock (the single-instance lock) is stable since 1.89.
+rust-version = "1.89"
+description = "The Ottiri Host daemon"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ottirid"
+path = "src/bin/ottirid.rs"
+
+[build-dependencies]
+cc = "1"
+ottiri-buildinfo = { path = "../buildinfo" }
+
+[dependencies]
+anyhow = "1"
+ottiri-pair = { path = "../../apps/desktop/pair" }
+ottiri-profile = { path = "../../apps/desktop/profile" }
+ottiri-hostlink = { path = "../hostlink" }
+base64 = "=0.22.1"
+sha2 = "=0.10.9"
+ottiri-core = { path = "../core" }
+ottiri-protocol = { path = "../protocol", features = ["relay-client"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+dirs = { workspace = true }
+# Wipes the serialized Ring keys after writing them (already in the tree via ottiri-protocol).
+zeroize = "=1.8.2"
+libc = { workspace = true }
+portable-pty = { workspace = true }
+
+[dev-dependencies]
+# Independently render attach snapshots to check program-controlled paste mode.
+vt100 = "=0.16.2"
+md5 = { workspace = true }
+tempfile = "3"
+ottiri-protocol = { path = "../protocol", features = ["test-relay"] }
+# The Desktop's sequences for rights across Hosts, run against real Daemons
+# (tests/cross_host_real.rs).
+ottiri-hostlink = { path = "../hostlink" }
+# Reads the Codex `-c notify=…` override in tests the way Codex does.
+toml = "0.9"
+
+[features]
+default = ["ghostty-vt"]
+ghostty-vt = []

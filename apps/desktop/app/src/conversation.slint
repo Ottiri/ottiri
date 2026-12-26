@@ -1,0 +1,393 @@
+// The Conversation of a session: the same session as in its terminal, as messages.
+import { ListView } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon, Action } from "parts.slint";
+import { Decision, Item } from "overview.slint";
+
+export enum TalkKind { older, text, heading, code, rule, tool, note, reply, question, end }
+
+export struct TalkRow {
+    kind: TalkKind,
+    // The entry or reply it belongs to.
+    id: string,
+    // The author, on the first row of what they said.
+    who: string,
+    mine: bool,
+    text: styled-text,
+    // The mark of a list item, or the name of a tool.
+    name: string,
+    note: string,
+    warns: bool,
+    open: bool,
+    depth: int,
+    quote: int,
+    // A long text is several rows. Neither end shows between them.
+    follows: bool,
+    goes-on: bool,
+    busy: bool,
+    takes-back: bool,
+    reuses: bool,
+}
+
+component Small inherits Rectangle {
+    in property <string> text;
+    in property <string> about;
+    private property <string> pressed-about;
+    callback clicked();
+    width: caption.preferred-width; height: 20px;
+    accessible-role: button; accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: keys;
+    caption := Text { width: 100%; height: 100%; text: root.text; color: over.has-hover ? #adf2d8 : Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+    if keys.has-focus: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.mint; }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { if !event.repeat { root.clicked(); } return accept; }
+            reject
+        }
+    }
+    over := TouchArea {
+        mouse-cursor: pointer;
+        // Rows can move under a held button.
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.pressed-about = root.about; } }
+        clicked => { if root.pressed-about == root.about { root.clicked(); } }
+    }
+}
+
+component Line inherits Rectangle {
+    in property <TalkRow> of;
+    in property <Item> item;
+    in property <bool> answerable;
+    in property <string> mono-face;
+    // The height of the window that it is shown in. A question fits into it.
+    in property <length> room;
+    in-out property <length> asked-y;
+    in-out property <length> asked-beyond;
+    // The question that these two are about.
+    in-out property <string> asked;
+    private property <bool> tight: root.room < 330px;
+    // The Host gave nothing to answer it with.
+    private property <bool> elsewhere: root.item.cut || root.item.options.length == 0;
+    callback older();
+    callback flip(string);
+    // 0: take back. 1: use its text again. 2: throw it away.
+    callback press(string, int);
+    callback answer(int);
+    callback open-link(string);
+    callback open-terminal();
+    private property <length> wide: min(root.width - 48px, 850px);
+    private property <length> left: (root.width - root.wide) / 2;
+    private property <bool> code: root.of.kind == TalkKind.code;
+    private property <bool> words: root.of.kind == TalkKind.text || root.of.kind == TalkKind.heading || root.code;
+    private property <length> inset: root.of.depth * 20px + root.of.quote * 14px;
+    height: box.preferred-height;
+
+    if root.of.who != "": Rectangle {
+        x: root.left; y: 24px; width: 30px; height: 30px; border-radius: 9px;
+        background: root.of.mine ? Theme.raised : #c5b7f921;
+        Icon { commands: root.of.mine ? Icons.person : Icons.agent; tint: root.of.mine ? Theme.mint : Theme.purple; }
+    }
+    if root.of.kind != TalkKind.older && root.of.kind != TalkKind.end && root.of.kind != TalkKind.question: Rectangle {
+        x: root.left + 14.5px; y: root.of.who != "" ? 60px : 0px; width: 1px; height: max(0px, parent.height - self.y); background: #263232;
+    }
+    box := VerticalLayout {
+        x: root.left + 42px; width: root.wide - 42px; height: self.preferred-height; alignment: start;
+        padding-top: root.of.who != "" ? 24px : 0px;
+        if root.of.who != "": Text { height: 26px; text: root.of.who; color: Theme.fg; font-size: 13px; font-weight: 700; overflow: elide; vertical-alignment: center; }
+
+        if root.words: Rectangle {
+            height: words.preferred-height;
+            for level in root.of.quote: Rectangle { x: level * 14px; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.line; }
+            if root.code: Rectangle {
+                x: root.inset; y: root.of.follows ? 0px : 4px; width: parent.width - self.x;
+                height: parent.height - (root.of.follows ? 0px : 4px) - (root.of.goes-on ? 0px : 4px);
+                background: #0b1112;
+                border-top-left-radius: root.of.follows ? 0px : 7px; border-top-right-radius: self.border-top-left-radius;
+                border-bottom-left-radius: root.of.goes-on ? 0px : 7px; border-bottom-right-radius: self.border-bottom-left-radius;
+            }
+            words := HorizontalLayout {
+                width: parent.width;
+                padding-left: root.inset + (root.code ? 12px : 0px) - (root.of.name != "" ? 20px : 0px); padding-right: root.code ? 12px : 0px;
+                padding-top: root.of.follows ? 0px : root.code ? 13px : root.of.kind == TalkKind.heading ? 10px : 4px;
+                padding-bottom: root.of.goes-on ? 0px : root.code ? 13px : 4px;
+                if root.of.name != "": Text { width: 20px; text: root.of.name; color: Theme.muted; font-size: 14px; }
+                StyledText {
+                    horizontal-stretch: 1;
+                    text: root.of.text; selectable: true;
+                    default-color: root.of.quote > 0 ? Theme.muted : root.code ? #cfdbd7 : Theme.fg;
+                    default-font-size: root.of.kind == TalkKind.heading ? 17px : root.code ? 12.5px : 14px;
+                    default-font-family: root.code ? root.mono-face : "Inter";
+                    link-color: Theme.mint;
+                    selection-background-color: #3f6d5f; selection-foreground-color: #ffffff;
+                    link-clicked(url) => { root.open-link(url); }
+                }
+            }
+        }
+        if root.of.kind == TalkKind.rule: Rectangle { height: 21px; Rectangle { height: 1px; background: Theme.line; } }
+        if root.of.kind == TalkKind.note: Text { height: 24px; text: root.of.note; color: Theme.muted; font-size: 12px; vertical-alignment: bottom; overflow: elide; }
+        if root.of.kind == TalkKind.tool: Rectangle {
+            height: 30px;
+            private property <string> pressed-id;
+            tool := Rectangle {
+                x: -7px; width: parent.width + 7px; height: 28px; border-radius: 7px; clip: true;
+                background: touch.has-hover ? Theme.panel : transparent;
+                border-width: tool-keys.has-focus ? 1px : 0px; border-color: Theme.mint;
+                accessible-role: button; accessible-expandable: true; accessible-expanded: root.of.open;
+                accessible-label: root.of.name + " " + root.of.note + (root.of.warns ? ", failed" : "");
+                accessible-action-default => { root.flip(root.of.id); }
+                accessible-action-expand => { root.flip(root.of.id); }
+                HorizontalLayout {
+                    padding-left: 7px; padding-right: 8px; spacing: 7px;
+                    VerticalLayout { alignment: center; Icon { commands: root.of.open ? Icons.chevron : Icons.closed; size: 13px; } }
+                    Text { text: root.of.name; color: root.of.warns ? Theme.amber : #c9d6d2; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.of.note; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if root.of.warns: Text { text: "Failed"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                }
+                tool-keys := FocusScope {
+                    key-pressed(event) => {
+                        if event.text == Key.Return || event.text == " " { if !event.repeat { root.flip(root.of.id); } return accept; }
+                        reject
+                    }
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(event) => { if event.kind == PointerEventKind.down { pressed-id = root.of.id; } }
+                    clicked => { if pressed-id == root.of.id { root.flip(root.of.id); } }
+                }
+            }
+        }
+        if root.of.kind == TalkKind.reply: HorizontalLayout {
+            spacing: 14px;
+            Text { text: root.of.note; color: root.of.warns ? Theme.amber : Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.of.takes-back: Small { text: "Take back"; about: root.of.id; clicked => { root.press(root.of.id, 0); } }
+            if root.of.reuses: Small { text: "Use again"; about: root.of.id; clicked => { root.press(root.of.id, 1); } }
+            if root.of.reuses: Small { text: "Dismiss"; about: root.of.id; clicked => { root.press(root.of.id, 2); } }
+        }
+        if root.of.kind == TalkKind.older: HorizontalLayout {
+            padding-top: 18px; alignment: start;
+            Action { text: root.of.busy ? "Loading…" : "Earlier messages"; enabled: !root.of.busy; clicked => { root.older(); } }
+        }
+        if root.of.kind == TalkKind.question: Rectangle {
+            private property <length> above: root.tight ? 6px : 22px;
+            private property <length> below: root.tight ? 6px : 24px;
+            Rectangle {
+                y: above; height: parent.height - above - below;
+                background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 9px; clip: true;
+                Rectangle { x: 0; width: 3px; background: Theme.amber; }
+            }
+            VerticalLayout {
+                private property <length> edge: root.tight ? 10px : 16px;
+                padding: self.edge; padding-top: above + self.edge; padding-bottom: below + self.edge; padding-left: self.edge + 3px; spacing: 12px;
+                // The amber edge says it in a small window.
+                if !root.tight: HorizontalLayout {
+                    spacing: 9px; height: 18px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.question; tint: Theme.amber; } }
+                    Text { text: root.item.agent + " asks for your decision"; color: Theme.amber; font-size: 14px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                Decision {
+                    private property <string> shown: root.item.id + root.item.prompt-id + (root.elsewhere ? "-" : "");
+                    // Without options the text is the end of the screen, and the question its last part.
+                    // Its height changes with the window and the reply. That moves nobody who reads it.
+                    function place() {
+                        if root.asked != self.shown { root.asked = self.shown; self.content-y = root.elsewhere ? -self.beyond : 0px; }
+                        else if root.elsewhere && self.content-y <= 1px - root.asked-beyond { self.content-y = -self.beyond; }
+                        else { self.content-y = max(self.content-y, -self.beyond); }
+                        root.asked-beyond = self.beyond;
+                    }
+                    changed shown => { self.place(); }
+                    init => { self.place(); }
+                    changed beyond => { self.place(); }
+                    content-y <=> root.asked-y;
+                    // What the card has around it.
+                    room: root.room - above - below - 2 * parent.edge - (root.tight ? 0px : 30px) - (root.elsewhere ? 48px : 0px);
+                    spacing: root.tight ? 8px : 12px;
+                    item: root.item; answerable: root.answerable; answer(option) => { root.answer(option); }
+                }
+                if root.elsewhere: HorizontalLayout { alignment: start; Action { text: "Open terminal"; icon: Icons.terminal; primary: true; clicked => { root.open-terminal(); } } }
+            }
+        }
+        if root.of.kind == TalkKind.end: Rectangle { height: 24px; }
+    }
+}
+
+export component Conversation inherits Rectangle {
+    in property <[TalkRow]> rows;
+    in property <string> empty;
+    // It is not up to date, and why.
+    in property <string> trouble;
+    in property <Item> item;
+    in property <bool> answerable;
+    in property <string> agent;
+    in property <string> mono-face;
+    in-out property <string> draft;
+    in property <bool> replies;
+    // Why nothing can be sent now.
+    in property <string> gate;
+    // It asks something that only the terminal can answer.
+    in property <bool> elsewhere;
+    // Why the last text is still, or again, in the box.
+    in property <string> why;
+    // The newest message is in view, and stays in view.
+    out property <bool> at-end: true;
+    callback older();
+    callback flip(string);
+    callback press(string, int);
+    callback answer(int);
+    callback open-link(string);
+    callback edited(string);
+    callback send();
+    callback again();
+    callback open-terminal();
+    // A key for the box came while something else had the focus. `false`: it is no text.
+    callback typed(string, bool) -> bool;
+    // The clipboard has no text. Perhaps it has a picture.
+    callback paste-other();
+    out property <bool> has-keys: keys.has-focus || input.has-focus;
+    // A key is on its way to the box, and does not come here a second time.
+    private property <bool> handing;
+    private property <bool> asks: root.item.prompt != "" && root.item.online;
+    // No room for a line below the text while a question needs it.
+    private property <bool> tight: root.asks && root.gate != "" && root.height < 420px;
+    // How far a long question is scrolled, and how far it can be.
+    private property <length> asked-y;
+    private property <length> asked-beyond;
+    private property <string> asked;
+    private property <length> moved;
+    background: Theme.bg; clip: true;
+
+    public function take-keys() { if root.replies { input.focus(); } else { keys.focus(); } }
+    // The cursor comes after the text, ready to go on.
+    public function write(text: string) { input.text = text; input.set-selection-offsets(2147483647, 2147483647); }
+    public function cursor-to(at: int) { input.set-selection-offsets(at, at); }
+    out property <int> cursor: input.cursor-position-byte-offset;
+    out property <int> anchor: input.anchor-position-byte-offset;
+    function paste() {
+        let before = root.draft;
+        input.focus();
+        input.paste();
+        if root.draft == before { root.paste-other(); }
+    }
+    pure function pastes(event: KeyEvent) -> bool {
+        return (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && (event.text == "v" || event.text == "V"))
+            || (event.modifiers.shift && !event.modifiers.control && event.text == Key.Insert);
+    }
+    // The last row: its end, or its start when it is larger than the window.
+    public function to-end() {
+        root.at-end = true;
+        if root.rows.length > 0 { list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant); }
+    }
+    // Rows come above the first message. The list leaves what it shows in its place when they
+    // come before its first visible row, so the button above it goes out of view for that.
+    public function before-older() {
+        root.moved = max(0px, list.content-y + 55px);
+        list.content-y -= root.moved;
+    }
+    // `lost`: the first message does not name its author any more, and is less high.
+    public function after-older(lost: bool) {
+        list.content-y = min(0px, list.content-y + root.moved + (lost ? 50px : 0px));
+        root.at-end = false;
+    }
+    public function look() { root.at-end = list.content-y <= list.visible-height - list.content-height + 8px; }
+    function scroll(by: length) {
+        // A long question first, which has its own few lines.
+        if root.asks && root.at-end && root.asked-beyond > 0px {
+            let to = clamp(root.asked-y - clamp(by, -60px, 60px), -root.asked-beyond, 0px);
+            if to != root.asked-y { root.asked-y = to; return; }
+        }
+        list.content-y = clamp(list.content-y - by, min(0px, list.visible-height - list.content-height), 0px);
+        root.look();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if root.replies && root.pastes(event) { root.paste(); return accept; }
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == Key.Escape { root.open-terminal(); return accept; }
+            if event.text == Key.PageUp { root.scroll(40px - list.visible-height); return accept; }
+            if event.text == Key.PageDown { root.scroll(list.visible-height - 40px); return accept; }
+            if event.text == Key.UpArrow { root.scroll(-60px); return accept; }
+            if event.text == Key.DownArrow { root.scroll(60px); return accept; }
+            if event.text == Key.End { root.to-end(); return accept; }
+            if event.text == Key.Home { root.scroll(-list.content-height); return accept; }
+            // Something was selected or pressed before. Nobody types into nowhere.
+            if root.replies && !root.handing {
+                root.handing = true;
+                let taken = root.typed(event.text, event.repeat);
+                root.handing = false;
+                if taken { return accept; }
+            }
+            reject
+        }
+        list := ListView {
+            x: 0; y: 0; width: root.width; height: root.height - foot.height;
+            scrolled => { root.look(); }
+            changed visible-height => { if root.at-end { root.to-end(); } }
+            changed visible-width => { if root.at-end { root.to-end(); } }
+            for row in root.rows: Line {
+                of: row; item: root.item; answerable: root.answerable; mono-face: root.mono-face; width: list.visible-width;
+                room: list.height; asked-y <=> root.asked-y; asked-beyond <=> root.asked-beyond; asked <=> root.asked;
+                // The button goes away with the focus that a press gave it.
+                older => { root.older(); root.take-keys(); }
+                flip(id) => { root.flip(id); }
+                press(id, what) => { root.press(id, what); }
+                answer(option) => { root.answer(option); }
+                open-link(url) => { root.open-link(url); }
+                open-terminal => { root.open-terminal(); }
+            }
+        }
+        if root.empty != "": Text { x: 30px; y: 0; width: root.width - 60px; height: list.height; text: root.empty; color: Theme.muted; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+        if !root.at-end && root.rows.length > 0: Rectangle {
+            y: list.height - 46px; width: 104px; height: 34px;
+            Action { width: 100%; text: "Newest"; icon: Icons.chevron; clicked => { root.to-end(); root.take-keys(); } }
+        }
+        foot := VerticalLayout {
+            x: (root.width - self.width) / 2; y: root.height - self.height; width: min(root.width - 36px, 862px); height: self.preferred-height;
+            padding-bottom: 14px; spacing: 7px;
+            if root.trouble != "": HorizontalLayout {
+                spacing: 14px;
+                Text { text: root.trouble; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Small { text: "Try again"; clicked => { root.again(); } }
+            }
+            if !root.replies: Text { text: "This Host does not take replies here. Reply in the Terminal."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+            if root.why != "": Text { text: root.why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
+            composer := Rectangle {
+                visible: root.replies; height: root.replies ? scroller.height + (root.tight ? 24px : 62px) : 0px;
+                background: Theme.panel; border-width: 1px; border-radius: 12px; border-color: input.has-focus ? Theme.mint : Theme.line;
+                TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+                scroller := Flickable {
+                    x: 14px; y: 12px; width: parent.width - 28px - (root.tight ? 190px : 0px); height: clamp(input.preferred-height, 20px, min(160px, root.height * 0.3));
+                    content-width: self.width; content-height: max(self.height, input.preferred-height);
+                    input := TextInput {
+                        width: scroller.width; height: scroller.content-height;
+                        text <=> root.draft; single-line: false; wrap: word-wrap; enabled: root.replies;
+                        color: Theme.fg; font-size: 14px; selection-background-color: #3f6d5f; selection-foreground-color: #ffffff;
+                        accessible-role: text-input; accessible-label: "Reply to " + root.agent; accessible-placeholder-text: "Reply to " + root.agent;
+                        edited => { root.edited(self.text); }
+                        cursor-position-changed(at) => {
+                            if at.y + scroller.content-y < 0px { scroller.content-y = -at.y; }
+                            else if at.y + 20px + scroller.content-y > scroller.height { scroller.content-y = min(0px, scroller.height - at.y - 20px); }
+                        }
+                        key-pressed(event) => {
+                            if root.pastes(event) { root.paste(); return accept; }
+                            if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.alt {
+                                if !event.repeat { root.send(); }
+                                return accept;
+                            }
+                            // These move through the conversation, not through the few lines here.
+                            if event.text == Key.PageUp { root.scroll(40px - list.visible-height); return accept; }
+                            if event.text == Key.PageDown { root.scroll(list.visible-height - 40px); return accept; }
+                            reject
+                        }
+                    }
+                }
+                if root.draft == "" && input.preedit-text == "": Text { x: 14px; y: 12px; text: "Reply to " + root.agent; color: #7f908e; font-size: 14px; }
+                Text {
+                    x: root.tight ? parent.width - self.width - 14px : 14px; y: root.tight ? 0px : parent.height - 40px; width: root.tight ? 180px : parent.width - (root.elsewhere ? 170px : 130px); height: root.tight ? parent.height : 32px;
+                    text: root.gate != "" ? root.gate : "Enter sends, Shift+Enter starts a new line"; color: root.gate != "" ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-alignment: root.tight ? right : left;
+                }
+                if !root.tight && !(root.elsewhere && !root.asks): Action { x: parent.width - self.width - 8px; y: parent.height - 44px; width: self.min-width; text: "Send"; icon: Icons.arrow; primary: true; enabled: root.gate == "" && root.draft != ""; clicked => { root.send(); input.focus(); } }
+                // No card has this button when the Host could not read the question.
+                if root.elsewhere && !root.asks: Action { x: parent.width - self.width - 8px; y: parent.height - 44px; width: self.min-width; text: "Open terminal"; icon: Icons.terminal; primary: true; clicked => { root.open-terminal(); } }
+            }
+        }
+    }
+}

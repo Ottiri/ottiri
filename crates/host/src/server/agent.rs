@@ -1,0 +1,327 @@
+//! Agent Status: the hooks agents launch with, `term.event` reports from them, and
+//! publishing a changed status in the `terminals` list.
+
+use super::conn::reply;
+use super::outbox::Outbox;
+use super::registry::Daemon;
+use super::terminal::{Report, Terminal};
+use super::Config;
+use ottiri_core::agent_status::{AgentHooks, AgentStatus};
+use ottiri_protocol::msg::ServerMsg;
+use serde_json::Value;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The hooks for this Daemon's agents, with their Claude Code settings file written. `None`
+/// (agents launch without hooks) without an event executable or when the file cannot be
+/// written.
+pub(crate) fn hooks(cfg: &Config) -> Option<AgentHooks> {
+    let mut hooks = AgentHooks {
+        exe: cfg.event_exe.clone()?,
+        endpoint: cfg.paths.socket.to_string_lossy().into_owned(),
+        claude_settings: cfg.paths.claude_hooks.clone(),
+        pi_extension: None,
+    };
+    if let Err(e) = hooks.prepare_pi_extension() {
+        crate::log!("WARN", "Pi status integration unavailable: {e}");
+    }
+    match hooks.write_claude_settings() {
+        Ok(()) => Some(hooks),
+        Err(e) => {
+            crate::log!(
+                "WARN",
+                "agents launch without status hooks: cannot write {}: {e}",
+                hooks.claude_settings.display()
+            );
+            None
+        }
+    }
+}
+
+/// The Ottiri MCP server every Claude Code and Codex launch gets: this executable
+/// as `ottirid mcp --terminal-only` on this Daemon's socket. `None` without an event
+/// executable.
+pub(crate) fn surface(cfg: &Config) -> Option<ottiri_core::AgentSurface> {
+    Some(ottiri_core::AgentSurface {
+        exe: cfg.event_exe.clone()?,
+        socket: cfg.paths.socket.to_string_lossy().into_owned(),
+    })
+}
+
+/// The `BROWSER` helper script of this Daemon's Terminals, in the first of
+/// [`browser_dirs`] whose path can be `BROWSER` as it is (no whitespace, `:` or `%`, which
+/// `xdg-open` would split or substitute) and that is a private directory of this user.
+/// `None` (Terminals keep the `BROWSER` they inherit) without an event executable, off
+/// Unix, or when no such directory can be had.
+pub(crate) fn browser(cfg: &Config) -> Option<std::path::PathBuf> {
+    {
+        use ottiri_core::open_url::{usable_as_browser, write_browser_script, BROWSER_SCRIPT};
+        let exe = cfg.event_exe.as_ref()?;
+        let mut why = Vec::new();
+        let shared = browser_dirs(cfg).pop();
+        for dir in browser_dirs(cfg) {
+            // The shared fallback can serve several Daemons of this user (different homes):
+            // each names its script after its own socket, so none overwrites another's.
+            let path = if Some(&dir) == shared.as_ref() {
+                dir.join(format!(
+                    "{BROWSER_SCRIPT}-{:016x}",
+                    fnv1a(cfg.paths.socket.as_os_str().as_encoded_bytes())
+                ))
+            } else {
+                dir.join(BROWSER_SCRIPT)
+            };
+            if !usable_as_browser(&path) {
+                why.push(format!("{} cannot be BROWSER", path.display()));
+                continue;
+            }
+            let r = crate::paths::ensure_private_dir(&dir)
+                .and_then(|()| write_browser_script(&path, exe, &cfg.paths.socket));
+            match r {
+                Ok(()) => return Some(path),
+                Err(e) => why.push(format!("{}: {e}", path.display())),
+            }
+        }
+        crate::log!(
+            "WARN",
+            "links open on the Host, no BROWSER helper: {}",
+            why.join("; ")
+        );
+        None
+    }
+}
+
+/// FNV-1a, 64 bit: a name that stays the same across builds (unlike `DefaultHasher`).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Where the `BROWSER` helper may go, in order: next to the Claude Code hook settings, next
+/// to the socket (`$XDG_RUNTIME_DIR/ottiri` when set), then `/tmp/ottiri-browser-<uid>`
+/// (made 0700, refused unless it is this user's own directory): a home whose path has a
+/// space still gets the helper.
+pub(crate) fn browser_dirs(cfg: &Config) -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    if let Some(d) = cfg.paths.claude_hooks.parent() {
+        v.push(d.to_path_buf());
+    }
+    if let Some(d) = cfg.paths.socket.parent() {
+        v.push(d.to_path_buf());
+    }
+    v.push(std::path::PathBuf::from(format!(
+        "/tmp/ottiri-browser-{}",
+        unsafe { libc::getuid() }
+    )));
+    v
+}
+
+/// `term.open-url` from the `BROWSER` helper of `terminal`'s run `run`: `url` goes to the
+/// Desktop connection attending that Terminal, the one whose lease was renewed last among
+/// those whose hello lists `term.open-url`. Nothing else is tried: with no such Desktop the
+/// request is refused and the helper exits non-zero, so the program prints the link.
+///
+/// Only the listed Terminal's live run may ask: an older run, one that exited (an ended
+/// Terminal stays listed), is closing or is being relaunched is refused. That is checked
+/// and the notice queued in one step under the registry lock, the lock every exit, close
+/// and Relaunch publishes under.
+pub(crate) fn open_url(d: &Arc<Daemon>, terminal: Uuid, run: u64, url: &str) -> Result<(), String> {
+    let url = ottiri_protocol::link::checked_url(url)?;
+    let frame = super::registry::frame(&ServerMsg::TermOpenUrl {
+        terminal,
+        url: url.to_string(),
+    })
+    .ok_or("the link is too long")?;
+    let candidates = d.push.attending_conns(&terminal);
+    let reg = d.reg.lock().unwrap();
+    let t = reg
+        .terminals
+        .get(&terminal)
+        .ok_or_else(|| format!("unknown terminal {terminal}"))?;
+    if t.run != run {
+        return Err("stale run".into());
+    }
+    t.check_live()?;
+    let target = candidates.iter().find_map(|c| {
+        reg.conns
+            .get(c)
+            .filter(|p| p.role == super::Role::Desktop && p.open_url)
+            .map(|p| p.ob.clone())
+    });
+    let Some(ob) = target else {
+        return Err(NOBODY_ATTENDS.into());
+    };
+    if !ob.push_control(frame) {
+        return Err(NOBODY_ATTENDS.into());
+    }
+    drop(reg);
+    crate::log!("INFO", "term.open-url: sent to the attending Desktop");
+    Ok(())
+}
+
+/// Why `term.open-url` opened nothing.
+pub(crate) const NOBODY_ATTENDS: &str =
+    "no Ottiri Desktop that opens links is attending this Terminal";
+
+/// A session a hook names with its report (`term.event`): the id, Pi's reason, process
+/// incarnation and sequence number, whether the report only names the session (no status),
+/// and the working directory a link-only report named.
+pub(crate) struct SessionReport {
+    pub session: Option<String>,
+    pub reason: Option<String>,
+    pub incarnation: Option<String>,
+    pub seq: Option<u64>,
+    pub link_only: bool,
+    pub cwd: Option<String>,
+}
+
+/// `term.event`: a hook reports `status` for `terminal`'s process `run`. Refused for an
+/// unknown Terminal, an older run and a Terminal whose agent reports none. A session it
+/// names is checked and linked later, by the last-line worker (`session_link`): no file is
+/// read here, the hook client is waiting. A report that names a session is refused, with no
+/// effect at all, while a stop or update resolves the waiting reports, while a Relaunch
+/// replaces the run, and when it is older than one accepted from the same Pi process. A
+/// link-only report changes no status, attention or push.
+pub(crate) fn on_event(
+    d: &Arc<Daemon>,
+    ob: &Outbox,
+    id: Option<u64>,
+    terminal: Uuid,
+    run: u64,
+    status: AgentStatus,
+    report: SessionReport,
+) {
+    let reg = d.reg.lock().unwrap();
+    let SessionReport {
+        session,
+        reason,
+        incarnation,
+        seq,
+        link_only,
+        cwd,
+    } = report;
+    let link = session.map(|sid| Report {
+        sid,
+        reason,
+        incarnation,
+        seq,
+        cwd,
+    });
+    let admitted = |t: &Terminal| -> Result<(), String> {
+        match &link {
+            Some(l) => super::session_link::admit(&reg, t, run, l),
+            None => Ok(()),
+        }
+    };
+    let r = match reg.terminals.get(&terminal) {
+        None => Err(format!("unknown terminal {terminal}")),
+        Some(t) => match admitted(t) {
+            Err(e) => Err(e),
+            Ok(()) if link_only => t.check_agent_report(run).map(|()| {
+                if let Some(l) = link {
+                    t.request_link(l);
+                    d.last_lines.request(terminal);
+                }
+                Value::Null
+            }),
+            Ok(()) => t
+                .on_agent_event(d, run, status)
+                .inspect(|_| {
+                    if let Some(l) = link {
+                        // Before the request below: its read checks the link first.
+                        t.request_link(l);
+                    }
+                    // Accepted: the agent's session has a new message, also when the status
+                    // repeats (another turn finished).
+                    d.last_lines.request(terminal);
+                    d.session_streams.wake(terminal);
+                })
+                .map(|changed| {
+                    if changed && !reg.frozen {
+                        d.broadcast_terminals(&reg);
+                        // The agent reported it itself: a push may go out (input never pushes).
+                        d.push.notify(terminal, run, status);
+                    }
+                    Value::Null
+                }),
+        },
+    };
+    drop(reg);
+    reply(ob, id, r);
+}
+
+/// `t`'s Agent Status changed by itself (input, output, exit): tell every connection, if
+/// `t` is the Terminal listed under its UUID.
+pub(crate) fn changed(d: &Daemon, t: &Terminal) {
+    let reg = d.reg.lock().unwrap();
+    let listed = reg
+        .terminals
+        .get(&t.id)
+        .is_some_and(|c| std::ptr::eq(Arc::as_ptr(c), t));
+    if listed && !reg.frozen {
+        d.broadcast_terminals(&reg);
+    }
+    drop(reg);
+    if listed {
+        d.last_lines.request(t.id);
+        d.session_streams.wake(t.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A home whose path has a space: the helper goes to a directory without one, and the
+    /// script still hands its link to the executable, the socket path quoted.
+    #[test]
+    fn a_home_with_a_space_still_gets_the_browser_helper() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("First Last");
+        std::fs::create_dir_all(home.join(ottiri_core::STATE_FOLDER).join("daemon")).unwrap();
+        let paths = crate::paths::resolve(&home, None, None);
+        let mut cfg = Config::new(home.clone(), paths);
+        let exe = t.path().join("fake-ottirid");
+        let log = t.path().join("args");
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cfg.event_exe = Some(exe);
+        let script = browser(&cfg).expect("a BROWSER helper");
+        assert!(
+            ottiri_core::open_url::usable_as_browser(&script),
+            "{}",
+            script.display()
+        );
+        assert!(!script.starts_with(&home));
+        let dir = std::fs::symlink_metadata(script.parent().unwrap()).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(dir.permissions().mode() & 0o077, 0);
+        // As xdg-open and Claude Code run it: the variable unquoted, one link.
+        let st = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("$BROWSER https://example.com/a")
+            .env("BROWSER", &script)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!(
+                "open-url\n--socket\n{}\n--\nhttps://example.com/a\n",
+                cfg.paths.socket.display()
+            )
+        );
+        // The shared fallback names the script after this test's own socket: remove it.
+        assert!(script
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("{}-", ottiri_core::open_url::BROWSER_SCRIPT)));
+        let _ = std::fs::remove_file(&script);
+    }
+}

@@ -1,0 +1,107 @@
+[package]
+name = "ottiri-protocol"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only AND CC-BY-4.0"
+publish = false
+description = "The Ottiri wire protocol: framing, messages, version negotiation, the Ring and the Relay client. No PTY or SQLite."
+
+[features]
+default = ["ring"]
+# The Ring: device keys, the Roster and its signature chain, the Relay wire types. Pure Rust,
+# no network code. (Named after the domain term, not the `ring` crypto library: TLS uses
+# aws-lc-rs, see `rustls` below.)
+ring = [
+    "dep:ed25519-dalek",
+    "dep:x25519-dalek",
+    "dep:sha2",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:zeroize",
+    "dep:snow",
+]
+# The blocking Relay client (WebSocket over TLS, one IO thread) and the Noise sessions over it
+# with their ML-KEM-768 half (ADR-0008).
+relay-client = [
+    "ring",
+    "dep:aws-lc-rs",
+    "dep:tungstenite",
+    "dep:rustls",
+    "dep:webpki-roots",
+    "dep:libc",
+]
+# An in-process test Relay and the Relay contract scenarios (test support only).
+test-relay = ["relay-client"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize", "fast"], optional = true }
+x25519-dalek = { version = "=2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
+# `compress`: the bare SHA-256 block function, so the session PSK is hashed in state this
+# crate owns and wipes (`ring::kem::session_psk`).
+sha2 = { version = "=0.10.9", features = ["compress"], optional = true }
+base64 = { version = "=0.22.1", optional = true }
+getrandom = { version = "=0.2.17", optional = true }
+zeroize = { version = "=1.8.2", optional = true }
+# Noise (IK sessions, XXpsk3 pairing). No `std` feature: it would enable snow's optional
+# `ring` dependency (`ring/std` without `?`). no_std + alloc is all we use.
+snow = { version = "=0.10.0", default-features = false, features = ["use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"], optional = true }
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"], optional = true }
+# TLS through aws-lc-rs with the post-quantum hybrid key exchange (X25519MLKEM768) offered
+# first and classical X25519 still offered. Not the `fips` variant.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
+webpki-roots = { version = "=1.0.9", optional = true }
+# ML-KEM-768 for the sessions: the version and features rustls already links (no second
+# copy, no feature change in the graph).
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
+libc = { version = "=0.2.185", optional = true }
+
+[dev-dependencies]
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
+# Builds the Ed25519 edge-case vectors (small-order R, non-canonical encodings).
+curve25519-dalek = { version = "=4.1.3", default-features = false }
+# The NIST ACVP ML-KEM known answers that need seeded key generation and encapsulation, which
+# aws-lc-rs does not expose: the same AWS-LC build (aws-lc-rs 1.19.0 links it), test-only.
+aws-lc-sys = { version = "=0.47.0", default-features = false, features = ["prebuilt-nasm"] }
+
+[[test]]
+name = "ring_roster"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_vectors"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_access"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_gateway"
+required-features = ["test-relay"]
+
+[[test]]
+name = "mlkem_acvp"
+required-features = ["relay-client"]
+
+[[test]]
+name = "ring_relay"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_connector"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_sessions"
+required-features = ["test-relay"]
+
+[[test]]
+name = "ring_pairing"
+required-features = ["test-relay"]
+
+[[example]]
+name = "tls_group"
+required-features = ["relay-client"]

@@ -1,0 +1,75 @@
+// Find a session or a project on any Host.
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon, Dialog } from "parts.slint";
+
+export struct FoundRow {
+    // Only a title for the rows below it.
+    heading: string,
+    id: string,
+    title: string,
+    detail: string,
+    state: string,
+    tone: Tone,
+    // 0 an open session, 1 a past one, 2 a project.
+    group: int,
+}
+
+export component SearchDialog inherits Dialog {
+    in property <[FoundRow]> rows;
+    in property <string> note;
+    in-out property <string> query;
+    in-out property <int> at;
+    callback changed-query();
+    callback choose(string);
+    private property <length> line-height: 46px;
+    title: "Search";
+    click-away: true;
+    body-height: min(root.height - 24px, 620px);
+    init => { field.focus(); }
+    function move(by: int) {
+        root.at = clamp(root.at + by, 0, root.rows.length - 1);
+        // Never stop on a heading.
+        if root.rows[root.at].heading != "" { root.at = clamp(root.at + by, 0, root.rows.length - 1); }
+        if root.rows[root.at].heading != "" { root.at = root.at + 1; }
+        // The first row shows its heading too.
+        list.content-y = root.at <= 1 ? 0px : clamp(list.content-y, list.visible-height - (root.at + 1) * root.line-height, -root.at * root.line-height);
+    }
+    field := LineEdit {
+        placeholder-text: "Session, project, Host or agent"; text <=> root.query;
+        edited => { list.content-y = 0; root.changed-query(); }
+        accepted => { if root.at >= 0 && root.at < root.rows.length && root.rows[root.at].id != "" { root.choose(root.rows[root.at].id); } }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow { root.move(1); return accept; }
+            if event.text == Key.UpArrow { root.move(-1); return accept; }
+            if event.text == Key.PageDown { root.move(8); return accept; }
+            if event.text == Key.PageUp { root.move(-8); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        list := ListView {
+            for row[i] in root.rows: Rectangle {
+                height: root.line-height;
+                if row.heading != "": Text { x: 10px; y: 24px; text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+                if row.heading == "": Rectangle {
+                    border-radius: 7px; clip: true;
+                    background: root.at == i ? #243e38 : touch.has-hover ? Theme.raised : transparent;
+                    accessible-role: list-item; accessible-label: row.title + ", " + row.detail + ", " + row.state;
+                    accessible-action-default => { root.choose(row.id); }
+                    Icon { x: 11px; y: 15px; commands: row.group == 0 ? Icons.terminal : row.group == 1 ? Icons.agent : Icons.folder; tint: row.group == 0 ? Theme.tone(row.tone) : Theme.muted; }
+                    Text { x: 38px; y: 6px; width: parent.width - 160px; text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                    Text { x: 38px; y: 25px; width: parent.width - 50px; text: row.detail; color: Theme.muted; font-size: 12px; overflow: elide; }
+                    Text { x: parent.width - 120px; y: 7px; width: 110px; text: row.state; color: Theme.tone(row.tone); font-size: 12px; horizontal-alignment: right; overflow: elide; }
+                    touch := TouchArea {
+                        // Rows can move under a held button.
+                        private property <string> pressed-row;
+                        pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.id; } }
+                        clicked => { if self.pressed-row == row.id { root.choose(row.id); } }
+                    }
+                }
+            }
+        }
+    }
+    Text { text: root.note; color: Theme.muted; font-size: 12px; overflow: elide; }
+}

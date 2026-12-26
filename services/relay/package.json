@@ -1,0 +1,26 @@
+{
+  "name": "@ottiri/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Relay (ADR-0005): one Worker, a Durable Object per Ring, also shipped as a workerd Docker image",
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc -p . && tsc -p test",
+    "test:unit": "vitest run test/unit",
+    "test:contract": "npm run build && cargo test --locked --manifest-path contract/Cargo.toml",
+    "vectors:sync": "node scripts/sync-vectors.mjs",
+    "check:gateway-copy": "cmp ../push/core/entitlement.ts src/gateway/entitlement.ts && cmp ../push/core/b64.ts src/gateway/b64.ts",
+    "check:deploy": "node scripts/check-deploy.mjs",
+    "dev": "wrangler dev",
+    "test:docker": "docker/smoke.sh"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260924.1",
+    "@types/node": "22.20.4",
+    "typescript": "5.9.3",
+    "vitest": "4.1.11",
+    "workerd": "1.20260921.1",
+    "wrangler": "4.136.3"
+  }
+}

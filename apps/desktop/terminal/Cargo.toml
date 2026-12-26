@@ -1,0 +1,16 @@
+[package]
+name = "ottiri-terminal"
+version = "0.1.0-dev"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "unstable-winit-030"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+accesskit = "0.25.2"
+accesskit_unix = "0.24.2"
+
+[build-dependencies]
+cc = "1"

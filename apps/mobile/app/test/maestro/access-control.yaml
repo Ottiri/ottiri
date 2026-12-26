@@ -1,0 +1,69 @@
+# Agent access: Control on from the Agent access screen (a sheet, then a
+# fresh confirmation), then off (no confirmation). Cancel on the sheet sends nothing.
+#
+# Before: paired with the harness, in the Inbox; in the harness: `o`, `o`, `w all`.
+# During the confirmation: the fingerprint / Face ID, as in access-request.yaml.
+appId: com.ottiri.app
+---
+- launchApp:
+    stopApp: false
+# Start from the Inbox whatever screen an earlier run left open (three levels at most).
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "inbox-list"
+          commands:
+            - back
+- tapOn: "agent 2"
+# The top right of the Terminal actions button: a development build draws the Expo tools
+# button over its centre.
+- tapOn:
+    point: "95%,7%"
+- tapOn:
+    id: "access-open"
+- assertVisible: "Control"
+# Cancel: nothing changes.
+- tapOn:
+    id: "access-control"
+- assertVisible: "Turn on Control for agent 2 across all Hosts?"
+- tapOn:
+    id: "access-confirm-cancel"
+- assertNotVisible: "Turn on Control for agent 2 across all Hosts?"
+- assertNotVisible: "Waiting for Host confirmation…"
+# On, confirmed.
+- tapOn:
+    id: "access-control"
+- tapOn:
+    id: "access-confirm-ok"
+# The biometric prompt is up first and the switch turns on only after it was confirmed and the
+# Host's list shows Control: wait for that, not for the waiting text (which is not up yet).
+- extendedWaitUntil:
+    visible:
+      id: "access-control"
+      checked: true
+    timeout: 30000
+- assertNotVisible: "Waiting for Host confirmation…"
+- back
+- assertVisible: "Holds Control"
+# Off: no sheet, no prompt.
+# The top right of the Terminal actions button: a development build draws the Expo tools
+# button over its centre.
+- tapOn:
+    point: "95%,7%"
+- tapOn:
+    id: "access-open"
+- tapOn:
+    id: "access-control"
+- assertNotVisible: "Turn on Control for agent 2 across all Hosts?"
+- extendedWaitUntil:
+    visible:
+      id: "access-control"
+      checked: false
+    timeout: 15000
+- back
+- extendedWaitUntil:
+    notVisible: "Holds Control"
+    timeout: 15000

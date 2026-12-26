@@ -1,0 +1,271 @@
+//! The newest build that `get.ottiri.com` offers.
+//!
+//! One small file per platform names it, signed as a whole: the build, and the size and
+//! SHA-256 of its programs. Nothing the server says is used before the signature was checked,
+//! so whoever serves the files cannot offer another program. An old description can be shown
+//! again, but only a build with a later commit is ever installed.
+use crate::{PLATFORM, PROGRAMS, place};
+use ottiri_protocol::build::BuildId;
+use serde::{Deserialize, Serialize};
+use std::{io::Read, sync::OnceLock, time::Duration};
+
+/// Tests only: `http://127.0.0.1:PORT KEYFILE`, with the public key in a file. Release builds
+/// have this too, so the candidate itself is tested. Only a server on this machine counts.
+pub const LOCAL_FEED_ENV: &str = "OTTIRI_LOCAL_UPDATES";
+const LOCAL_RELAY_ENV: &str = "OTTIRI_LOCAL_RELAY";
+
+const BASE: &str = "https://get.ottiri.com";
+/// The public half of the key that signs releases, set when a release is built.
+const KEY: Option<&str> = option_env!("OTTIRI_UPDATE_PUBKEY");
+const LATEST_MAX: u64 = 16 * 1024;
+/// More than any program has; the description names the exact size.
+pub const PROGRAM_MAX: u64 = 256 * 1024 * 1024;
+const CONNECT: Duration = Duration::from_secs(10);
+const ASK: Duration = Duration::from_secs(30);
+const DOWNLOAD: Duration = Duration::from_secs(20 * 60);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub product: String,
+    pub platform: String,
+    pub commit: String,
+    pub time: u64,
+    pub programs: Vec<Program>,
+}
+
+/// What the server sends: the text of a [`Release`] and the signature over that text.
+#[derive(Serialize, Deserialize)]
+struct Signed {
+    release: String,
+    signature: String,
+}
+
+impl Release {
+    pub fn build(&self) -> BuildId {
+        BuildId {
+            commit: self.commit.clone(),
+            dirty: None,
+            time: self.time,
+        }
+    }
+}
+
+/// The description in `text`, when `key` signed it and this program can use it.
+pub fn read(key: &str, text: &str) -> Result<Release, String> {
+    let signed: Signed =
+        serde_json::from_str(text).map_err(|_| "the answer is not a description of a build")?;
+    ottiri_release::verify(key, signed.release.as_bytes(), &signed.signature)
+        .map_err(|error| error.to_string())?;
+    let release: Release = serde_json::from_str(&signed.release)
+        .map_err(|_| "this Ottiri cannot read the description of the new build")?;
+    if release.product != "ottiri" || release.platform != PLATFORM {
+        return Err("the description is for something else".into());
+    }
+    place::check(&release.build(), &release.programs)?;
+    if PROGRAMS
+        .iter()
+        .any(|name| !release.programs.iter().any(|program| program.name == *name))
+    {
+        return Err("the new build is not complete".into());
+    }
+    Ok(release)
+}
+
+pub struct Feed {
+    base: String,
+    key: String,
+    local: bool,
+}
+
+static LOCAL: OnceLock<Option<String>> = OnceLock::new();
+
+/// Take the test setting from the caller instead of the environment, for a Host, which
+/// removes such variables before it starts sessions. `tested` also turns the public server
+/// off when no local one was given.
+pub fn restrict(setting: Option<String>, tested: bool) {
+    let _ = LOCAL.set(setting.or(tested.then(String::new)));
+}
+
+/// A client for one of Ottiri's servers, or for a test server on this machine.
+pub(crate) fn agent(local: bool) -> ureq::Agent {
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = ureq::Agent::config_builder()
+        .https_only(!local)
+        // They are where they are said to be.
+        .max_redirects(0)
+        .timeout_connect(Some(CONNECT))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .root_certs(ureq::tls::RootCerts::WebPki)
+                .unversioned_rustls_crypto_provider(provider)
+                .build(),
+        );
+    if local {
+        config = config.proxy(None);
+    }
+    config.build().into()
+}
+
+impl Feed {
+    /// Nothing when this build has no key: then only builds that somebody put on this
+    /// computer count.
+    pub fn new() -> Result<Option<Self>, String> {
+        let setting = LOCAL.get_or_init(|| {
+            let local = std::env::var(LOCAL_FEED_ENV).ok();
+            local.or_else(|| std::env::var_os(LOCAL_RELAY_ENV).map(|_| String::new()))
+        });
+        match setting.as_deref() {
+            Some("") => Ok(None),
+            Some(setting) => Self::local(setting).map(Some),
+            None => Ok(KEY.filter(|key| !key.is_empty()).map(|key| Self {
+                base: BASE.into(),
+                key: key.into(),
+                local: false,
+            })),
+        }
+    }
+
+    fn local(setting: &str) -> Result<Self, String> {
+        let wrong = || format!("{LOCAL_FEED_ENV} needs http://127.0.0.1:PORT and a key file");
+        let (base, file) = setting.split_once(' ').ok_or_else(wrong)?;
+        let port = base.strip_prefix("http://127.0.0.1:").ok_or_else(wrong)?;
+        port.parse::<u16>().map_err(|_| wrong())?;
+        let key = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
+        Ok(Self {
+            base: base.into(),
+            key: key.trim().into(),
+            local: true,
+        })
+    }
+
+    fn get(&self, path: &str, whole: Duration) -> Result<ureq::Body, String> {
+        let url = format!("{}/{path}", self.base);
+        let request = agent(self.local).get(&url);
+        let request = request.config().timeout_global(Some(whole)).build();
+        match request.call() {
+            Ok(answer) if answer.status() == 200 => Ok(answer.into_body()),
+            Ok(answer) => Err(format!("{} answered {}", self.name(), answer.status())),
+            Err(error) => Err(format!("{} cannot be reached: {error}", self.name())),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        let name = self.base.split_once("://").map_or("", |(_, name)| name);
+        name.trim_start_matches("get.")
+    }
+
+    /// The newest build the server offers for this kind of computer.
+    pub fn latest(&self) -> Result<Release, String> {
+        let mut text = String::new();
+        let mut body = self.get(&format!("v0/{PLATFORM}/latest.json"), ASK)?;
+        let mut reader = body.as_reader().take(LATEST_MAX);
+        reader
+            .read_to_string(&mut text)
+            .map_err(|error| format!("{} cannot be read: {error}", self.name()))?;
+        read(&self.key, &text)
+    }
+
+    /// Fetch the programs in `names` of `release` into `place`. `progress` gets the bytes so
+    /// far and ends the download with `false`.
+    pub fn fetch(
+        &self,
+        release: &Release,
+        place: &mut place::Place,
+        mut progress: impl FnMut(u64) -> bool,
+    ) -> Result<(), String> {
+        let mut done = 0;
+        let mut buffer = vec![0; 256 * 1024];
+        for program in place.wanted() {
+            let path = format!("v0/{PLATFORM}/{}/{}", release.commit, program.name);
+            let mut body = self.get(&path, DOWNLOAD)?;
+            // One byte more than named is already too much, and refused by the place.
+            let mut reader = body.as_reader().take(program.size + 1);
+            let mut offset = 0;
+            loop {
+                let read = reader
+                    .read(&mut buffer)
+                    .map_err(|error| format!("the download stopped: {error}"))?;
+                if read == 0 {
+                    break;
+                }
+                place.put(&program.name, offset, &buffer[..read])?;
+                offset += read as u64;
+                done += read as u64;
+                if !progress(done) {
+                    return Err("the download was stopped".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ottiri_release::test_sign::keygen;
+
+    #[test]
+    fn only_a_signed_description_for_this_computer_counts() {
+        let key = keygen();
+        let program = |name: &str| Program {
+            name: name.into(),
+            size: 5,
+            sha256: "a".repeat(64),
+        };
+        let good = Release {
+            product: "ottiri".into(),
+            platform: PLATFORM.into(),
+            commit: "0123456789ab".into(),
+            time: 1_700_000_000,
+            programs: vec![program("ottirid"), program("ottiri")],
+        };
+        let sent = |release: &Release, signer: &ottiri_release::test_sign::SecretKey| {
+            let release = serde_json::to_string(release).unwrap();
+            let signature = signer.sign(release.as_bytes(), "latest");
+            serde_json::to_string(&Signed { release, signature }).unwrap()
+        };
+        let public = key.public_b64();
+        assert_eq!(read(&public, &sent(&good, &key)).unwrap(), good);
+        assert!(
+            read(&public, &sent(&good, &keygen())).is_err(),
+            "another key"
+        );
+        let changed = sent(&good, &key).replace("0123456789ab", "0123456789ac");
+        assert!(read(&public, &changed).is_err(), "changed after signing");
+        type Change = fn(&mut Release);
+        let bad: [Change; 7] = [
+            |it| it.product = "other".into(),
+            |it| it.platform = "linux-other".into(),
+            |it| it.commit = "../../../../x".into(),
+            |it| it.programs[1].name = "../ottiri".into(),
+            |it| it.programs[1].size = PROGRAM_MAX + 1,
+            |it| it.programs[1].sha256 = "short".into(),
+            |it| drop(it.programs.pop()),
+        ];
+        for (at, change) in bad.iter().enumerate() {
+            let mut release = good.clone();
+            change(&mut release);
+            assert!(read(&public, &sent(&release, &key)).is_err(), "case {at}");
+        }
+    }
+
+    #[test]
+    fn a_test_server_is_on_this_machine() {
+        for bad in [
+            "https://get.example /k",
+            "http://127.0.0.1:80.example /k",
+            "http://127.0.0.1:1",
+        ] {
+            assert!(Feed::local(bad).is_err(), "{bad}");
+        }
+    }
+}

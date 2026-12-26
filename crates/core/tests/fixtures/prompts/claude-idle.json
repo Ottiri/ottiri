@@ -1,0 +1,11 @@
+{
+  "agent": "claude",
+  "version": "2.1.296",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": true,
+  "source": "gen_synthetic.py: built from the CLI's strings and rendering, not recorded",
+  "expect": null,
+  "composer": true,
+  "images": 0
+}

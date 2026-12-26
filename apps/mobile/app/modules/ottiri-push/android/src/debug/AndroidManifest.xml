@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Debug builds only (the emulator check without Firebase): delivers a sealed payload as
+         FCM would, through the same PushHandler. Never in a release build. -->
+    <receiver
+      android:name="com.ottiri.app.push.DebugPushReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="com.ottiri.app.push.DEBUG_DELIVER" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

@@ -1,0 +1,25 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.ottiri.app'
+version = '0.1.0'
+
+android {
+  namespace "com.ottiri.app.push"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+}
+
+dependencies {
+  // KeyVault and VaultBridge: the push service installs the seal vault itself (a cold start
+  // runs no Expo module).
+  implementation project(':ottiri-vault')
+  // The device token and the data messages. Without google-services.json (no Firebase
+  // project yet) FirebaseApp is absent: debug builds use a fake token, release builds none.
+  implementation 'com.google.firebase:firebase-messaging:25.0.1'
+  implementation 'androidx.core:core:1.13.1'
+}

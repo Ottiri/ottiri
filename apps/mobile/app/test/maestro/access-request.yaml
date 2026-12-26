@@ -1,0 +1,53 @@
+# Agent access: an agent asks for Control; the phone gives it after a fresh
+# confirmation. Not run in CI: the device pass runs it on a shared emulator or simulator.
+#
+# Before: the app is paired with the harness (crates/ffi/examples/dev_desktop.rs) and sits
+# in the Inbox; in the harness: `o`, `o`, `w all`, then `Q 1 2 control to deploy`.
+# During the confirmation: touch the fingerprint (Android: `adb -s <emu> emu finger touch 1`)
+# or match Face ID (iOS simulator: Features → Face ID → Matching Face).
+appId: com.ottiri.app
+---
+- launchApp:
+    stopApp: false
+# Start from the Inbox whatever screen an earlier run left open (three levels at most).
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "inbox-list"
+          commands:
+            - back
+# The request ranks with "Needs you" and is marked.
+- extendedWaitUntil:
+    visible: "Asks for access"
+    timeout: 15000
+- assertVisible: "Access requests: 1"
+- tapOn: "agent 2"
+# The Chat View's request card: no option buttons, only Review.
+- assertVisible:
+    id: "access-request-card"
+- assertNotVisible: "Give access"
+- tapOn:
+    id: "access-request-card-open"
+- assertVisible: "Asks for Control"
+- assertVisible: "Reason: to deploy"
+- tapOn: "Give access"
+# The sheet names the change and its holder.
+- assertVisible: "Give agent 2 Control on every Host?"
+- tapOn:
+    id: "access-confirm-ok"
+# The biometric prompt is up now (see above); the list then shows the request given and
+# Control on, here on Agent access.
+# Wait for the switch: an earlier run's request may already show "Given".
+- extendedWaitUntil:
+    visible:
+      id: "access-control"
+      checked: true
+    timeout: 30000
+- assertVisible: "Given"
+- assertNotVisible: "Waiting for Host confirmation…"
+# Back in the Chat View, its header marks it.
+- back
+- assertVisible: "Holds Control"

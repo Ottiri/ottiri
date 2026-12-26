@@ -1,0 +1,258 @@
+import "../fonts/jetbrains-mono-400.ttf";
+import "../fonts/jetbrains-mono-700.ttf";
+
+export struct CellRun {
+    column: int,
+    cells: int,
+    text: string,
+    ink: color,
+    // Transparent: the terminal's own background.
+    fill: color,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+}
+
+/// One live terminal. The embedding window owns its place, title and lifetime.
+export component TerminalView inherits Rectangle {
+    background: #101718;
+    in property <bool> show-status: true;
+    in property <string> mono-face: "Ottiri Mono";
+    in property <float> mono-advance: 0.6;
+    in-out property <length> font-size: 14px;
+    // 9 x 18 at the usual 14px.
+    out property <length> cell-width: ceil(root.font-size / 1px * root.mono-advance) * 1px;
+    out property <length> cell-height: round(root.font-size / 1px * 9 / 7) * 1px;
+    forward-focus: keys;
+
+    in property <[[CellRun]]> lines;
+    in property <bool> closed;
+    in property <string> status;
+    in property <string> closed-reason;
+    in property <int> cursor-column: -1;
+    in property <int> cursor-row;
+    // Another viewer can give the session more rows than fit. This many are hidden above.
+    in property <int> lift;
+    // The mouse holds a selection beyond the edge: scroll by lines, positive is up.
+    callback drag-past(int);
+    // The first row shown and the rows that fit, as shares of the whole history.
+    in property <float> scroll-top;
+    in property <float> scroll-share: 1;
+    callback follow();
+    out property <int> columns: max(1, floor(root.width / root.cell-width));
+    out property <int> rows: max(1, floor((root.height - status-bar.height) / root.cell-height));
+    out property <bool> terminal-focused: keys.has-focus;
+    callback accessibility-update();
+    changed closed => { root.accessibility-update(); }
+    changed status => { root.accessibility-update(); }
+    changed closed-reason => { root.accessibility-update(); }
+    callback resize(int, int);
+    callback wheel(float, int, int, bool, bool, bool);
+    callback key(KeyEvent);
+    callback paste(string);
+    callback selection(int, int) -> string;
+    // 0 down, 1 up, 2 move; button 0 none, 1 left, 2 right, 3 middle; cell; nearest cell border;
+    // Shift, Ctrl, Alt.
+    callback mouse(int, int, int, int, int, bool, bool, bool);
+    // Larger, smaller, or 0 for the usual size.
+    callback zoom(int);
+    // Ctrl+V. The owner answers with `paste-clipboard` or reads the clipboard itself.
+    callback paste-wanted();
+    // The clipboard holds no text.
+    callback paste-other();
+    public function paste-clipboard() {
+        clipboard.paste();
+        if clipboard.text == "" { root.paste-other(); } else { root.paste(clipboard.text); }
+        clipboard.text = "";
+        root.clear-selection();
+    }
+    changed columns => { root.resize(root.columns, root.rows); root.clear-selection(); }
+    changed rows => { root.resize(root.columns, root.rows); root.clear-selection(); }
+
+    in-out property <int> anchor;
+    in-out property <int> extent;
+    changed anchor => { root.accessibility-update(); }
+    changed extent => { root.accessibility-update(); }
+    private property <int> start: min(root.anchor, root.extent);
+    private property <int> end: max(root.anchor, root.extent);
+    function clear-selection() { root.extent = 0; root.anchor = 0; }
+
+    screen := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height - status-bar.height;
+        clip: true;
+
+        for line[i] in root.lines: Rectangle {
+            x: 0; y: (i - root.lift) * root.cell-height; height: root.cell-height;
+            private property <int> left: clamp(root.start - i * root.columns, 0, root.columns);
+            private property <int> right: clamp(root.end - i * root.columns, 0, root.columns);
+            for run in line: Rectangle {
+                x: run.column * root.cell-width; width: run.cells * root.cell-width; background: run.fill;
+            }
+            Rectangle {
+                x: parent.left * root.cell-width; width: (parent.right - parent.left) * root.cell-width;
+                background: #405e65;
+            }
+            for run in line: Text {
+                x: run.column * root.cell-width; y: 0; height: root.cell-height;
+                text: run.text; color: run.ink; vertical-alignment: center;
+                font-family: root.mono-face; font-size: root.font-size;
+                font-weight: run.bold ? 700 : 400; font-italic: run.italic;
+                if run.underline: Rectangle { x: 0; y: parent.height - 2px; width: run.cells * root.cell-width; height: 1px; background: run.ink; }
+                if run.strike: Rectangle { x: 0; y: parent.height / 2; width: run.cells * root.cell-width; height: 1px; background: run.ink; }
+                // Use the face's fractional advance, not rounded preferred widths.
+                letter-spacing: root.cell-width - root.font-size * root.mono-advance;
+            }
+        }
+        if root.cursor-column >= 0 && !root.closed: Rectangle {
+            x: root.cursor-column * root.cell-width; y: (root.cursor-row - root.lift) * root.cell-height;
+            width: 2px; height: root.cell-height; background: #89e2c2;
+        }
+        Timer {
+            interval: 50ms;
+            running: touch.pressed && (touch.mouse-y < 0px || touch.mouse-y > screen.height);
+            triggered => {
+                let past = touch.mouse-y < 0px ? -touch.mouse-y : screen.height - touch.mouse-y;
+                root.drag-past(past > 0px ? min(ceil(past / root.cell-height), 10) : max(floor(past / root.cell-height), -10));
+                touch.report(2, 0, false, false, false);
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: text;
+            scroll-event(event) => {
+                let delta = event.modifiers.shift && event.delta-y == 0px ? event.delta-x : event.delta-y;
+                // On X11 one wheel detent is 120 logical px.
+                // Match three lines and accumulate fractional trackpad steps.
+                if event.modifiers.control { root.zoom(event.delta-y > 0px ? 1 : -1); return accept; }
+                root.wheel(delta / 40px, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
+                    self.line,
+                    event.modifiers.shift, event.modifiers.control, event.modifiers.alt);
+                return accept;
+            }
+            private property <int> line: clamp(floor(self.mouse-y / root.cell-height), 0, root.rows - 1) + root.lift;
+            private property <int> cell: self.line * root.columns + clamp(round(self.mouse-x / root.cell-width), 0, root.columns);
+            function report(kind: int, button: int, shift: bool, control: bool, alt: bool) {
+                root.mouse(kind, button, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
+                    self.line, self.cell, shift, control, alt);
+            }
+            pointer-event(event) => {
+                let button = event.button == PointerEventButton.left ? 1 : event.button == PointerEventButton.right ? 2
+                    : event.button == PointerEventButton.middle ? 3 : 0;
+                let kind = event.kind == PointerEventKind.down ? 0 : event.kind == PointerEventKind.move ? 2 : 1;
+                if kind == 0 { keys.focus(); }
+                if kind == 2 || button != 0 || event.kind == PointerEventKind.cancel {
+                    self.report(kind, button, event.modifiers.shift, event.modifiers.control, event.modifiers.alt);
+                }
+            }
+        }
+    }
+
+    if root.scroll-share < 1: Rectangle {
+        private property <length> size: max(24px, screen.height * root.scroll-share);
+        // At the end of the history the thumb touches the end.
+        private property <float> at: clamp(root.scroll-top / (1 - root.scroll-share), 0, 1);
+        x: root.width - 4px; y: (screen.height - self.size) * self.at; width: 4px; height: self.size;
+        border-radius: 2px; background: root.scrolled ? #89e2c2 : #33434380;
+    }
+    private property <bool> scrolled: root.scroll-share < 1 && root.scroll-top + root.scroll-share < 0.99999;
+    if root.scrolled: Rectangle {
+        x: root.width - self.width - 14px; y: screen.height - 38px; width: newest.preferred-width + 24px; height: 28px;
+        border-radius: 14px; border-width: 1px; border-color: #3f6d5f; background: to-end.has-hover ? #2d4c44 : #243e38;
+        accessible-role: button; accessible-label: "Show the newest output"; accessible-action-default => { root.follow(); }
+        newest := Text { x: 12px; height: parent.height; text: "Newest output"; color: #dcfff2; font-size: 12px; vertical-alignment: center; }
+        to-end := TouchArea { mouse-cursor: pointer; clicked => { root.follow(); keys.focus(); } }
+    }
+
+    status-bar := Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: root.show-status ? 24px : 0px;
+        visible: root.show-status;
+        background: root.closed ? #3a2024 : #172021;
+        Rectangle { y: 0; height: 1px; width: parent.width; background: #324040; }
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.closed ? "Closed: " + root.closed-reason : root.status;
+            color: root.closed ? #ffb4ab : #a8b8b6;
+            vertical-alignment: center;
+            overflow: elide;
+            font-family: root.mono-face;
+            font-size: 12px;
+        }
+    }
+
+    // Use Slint's platform clipboard without giving a local editor keyboard focus.
+    clipboard := TextInput { visible: false; single-line: false; }
+    keys := FocusScope {
+        focus-changed-event => { root.accessibility-update(); }
+        key-pressed(event) => {
+            // Leave Ctrl+C to the PTY unless there is a selection. Exclude AltGr.
+            let shortcut = event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta;
+            if shortcut && (event.text == "C" || event.text == "c")
+                && (root.start != root.end || event.modifiers.shift) {
+                if root.start != root.end {
+                    clipboard.text = root.selection(root.start, root.end);
+                    clipboard.select-all();
+                    clipboard.copy();
+                    clipboard.text = "";
+                    root.clear-selection();
+                }
+            } else if (shortcut && (event.text == "V" || event.text == "v"))
+                || (event.modifiers.shift && event.text == Key.Insert) {
+                root.paste-wanted();
+            } else if shortcut && (event.text == "+" || event.text == "=") { root.zoom(1);
+            } else if shortcut && event.text == "-" { root.zoom(-1);
+            } else if shortcut && event.text == "0" { root.zoom(0);
+            } else {
+                root.key(event);
+            }
+            return accept;
+        }
+    }
+}
+
+/// The standalone viewer window.
+export component Terminal inherits Window {
+    title: root.closed ? root.window-title + " · disconnected" : root.window-title;
+    preferred-width: 120 * 9px;
+    preferred-height: 40 * 18px + 24px;
+    min-width: 9px;
+    min-height: 18px + 24px;
+    background: #101718;
+    forward-focus: view;
+    in property <string> window-title: "ottiri";
+    in property <string> mono-face <=> view.mono-face;
+    in property <float> mono-advance <=> view.mono-advance;
+    in property <[[CellRun]]> lines <=> view.lines;
+    in property <bool> closed <=> view.closed;
+    in property <string> status <=> view.status;
+    in property <string> closed-reason <=> view.closed-reason;
+    in property <int> cursor-column <=> view.cursor-column;
+    in property <int> cursor-row <=> view.cursor-row;
+    out property <int> columns: view.columns;
+    out property <int> rows: view.rows;
+    out property <bool> terminal-focused: view.terminal-focused;
+    in-out property <int> anchor <=> view.anchor;
+    in-out property <int> extent <=> view.extent;
+    callback accessibility-update <=> view.accessibility-update;
+    callback resize <=> view.resize;
+    callback drain();
+    callback wheel <=> view.wheel;
+    callback key <=> view.key;
+    callback paste <=> view.paste;
+    callback selection <=> view.selection;
+    callback mouse <=> view.mouse;
+    callback drag-past <=> view.drag-past;
+    in property <float> scroll-top <=> view.scroll-top;
+    in property <float> scroll-share <=> view.scroll-share;
+    callback follow <=> view.follow;
+    out property <length> cell-width: view.cell-width;
+    out property <length> cell-height: view.cell-height;
+    view := TerminalView { width: root.width; height: root.height; paste-wanted => { self.paste-clipboard(); } }
+}

@@ -1,0 +1,112 @@
+// How this window looks and behaves, and which build each computer runs.
+import { ListView } from "std-widgets.slint";
+import { Theme, Action, Check, Choice, Dialog } from "parts.slint";
+
+// `offer`: it can be updated from here. `hand`: only on that computer.
+export struct BuildRow { host: string, name: string, build: string, state: string, offer: bool, hand: bool, working: bool, failed: bool }
+
+component Heading inherits Text {
+    color: Theme.muted; font-size: 12px; font-weight: 600;
+}
+
+export component SettingsDialog inherits Dialog {
+    in property <length> text-size;
+    in property <string> agent;
+    in property <bool> notify;
+    in property <[BuildRow]> builds;
+    in property <string> newest;
+    // Where updates come from, or why there are none.
+    in property <string> note;
+    // What to do on a computer that cannot be updated from here.
+    in property <string> by-hand;
+    // More than one computer can be updated from here.
+    in property <bool> several;
+    in property <bool> busy;
+    in property <string> message;
+    // 0 nothing, 1 update by hand, 2 the list of keys.
+    private property <int> asking;
+    private property <BuildRow> chosen;
+    callback zoom(int);
+    callback choose-agent(string);
+    callback flip-notify();
+    callback explain-update(string);
+    callback update-build(string);
+    callback update-all();
+    title: root.asking == 0 ? "Settings" : root.asking == 2 ? "Keys" : "Update " + root.chosen.name;
+    body-height: 0px;
+    steady: true;
+    init => { back.focus(); }
+    if root.asking == 0: VerticalLayout {
+        spacing: 12px;
+        Heading { text: "Terminal text"; }
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Action { text: "−"; clicked => { root.zoom(-1); } }
+            Text { width: 52px; text: round(root.text-size / 1px) + " px"; color: Theme.fg; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+            Action { text: "+"; clicked => { root.zoom(1); } }
+            Action { text: "Usual size"; clicked => { root.zoom(0); } }
+        }
+        Heading { text: "A new session starts with"; }
+        HorizontalLayout {
+            spacing: 8px;
+            for choice in [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }, { id: "pi", name: "Pi" }, { id: "", name: "Shell" }]: Choice {
+                text: choice.name; chosen: root.agent == choice.id; clicked => { root.choose-agent(choice.id); }
+            }
+        }
+        Check { text: "Notifications"; detail: "When a session you are not looking at finishes or needs you"; checked: root.notify; controlled: true; flipped => { root.flip-notify(); } }
+        Rectangle { height: 1px; background: Theme.line; }
+        Heading { text: "Versions"; }
+        ListView {
+            // Four computers and a half, so that it shows that there are more.
+            height: min(root.builds.length, 4.5) * 46px;
+            for row in root.builds: Rectangle {
+                height: 46px;
+                accessible-role: list-item; accessible-label: row.name + ", " + row.build + (row.state == "" ? "" : ", " + row.state);
+                Text { x: 0; y: 4px; width: parent.width - 134px; text: row.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                Text { x: 0; y: 23px; width: parent.width - 134px; text: row.state == "" ? row.build : row.state; color: row.failed ? Theme.amber : row.working ? Theme.mint : Theme.muted; font-size: 11.5px; overflow: elide; }
+                if (row.offer || row.hand) && !row.working: Action {
+                    x: parent.width - self.width - 14px; y: 5px; width: self.min-width; text: row.offer ? "Update" : "How to update"; primary: row.offer; about: row.host;
+                    accessible-label: self.text + " " + row.name;
+                    enabled: !root.busy;
+                    clicked => {
+                        back.focus();
+                        if row.offer { root.update-build(row.host); } else { root.chosen = row; root.explain-update(row.host); root.asking = 1; }
+                    }
+                }
+            }
+        }
+        if root.newest != "": Text { text: "Newest: " + root.newest; color: Theme.fg; font-size: 12px; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+    }
+    if root.asking == 2: VerticalLayout {
+        spacing: 7px;
+        for entry in [
+            { keys: "Ctrl+1, 2, 3", what: "Board, Inbox, Terminals" },
+            { keys: "Ctrl+Tab, Ctrl+PageDown", what: "Next session; with Shift, or PageUp, the one before" },
+            { keys: "Ctrl+Shift+T", what: "New session" },
+            { keys: "Ctrl+Shift+W", what: "End the session" },
+            { keys: "Ctrl+Shift+K", what: "Search sessions and projects" },
+            { keys: "Ctrl+Shift+E", what: "Files and changes" },
+            { keys: "Ctrl+Shift+M", what: "Conversation, and back to the terminal" },
+            { keys: "Escape", what: "From the Conversation to the terminal" },
+            { keys: "Ctrl+,", what: "Settings" },
+            { keys: "Ctrl+C, Ctrl+V", what: "Copy what is selected, paste" },
+            { keys: "Shift+PageUp, PageDown", what: "Look through earlier output" },
+            { keys: "Shift+Home, End", what: "Its start, and the newest output" },
+            { keys: "Ctrl+Plus, Minus, 0", what: "Text size" },
+            { keys: "Ctrl+click", what: "Open a link" },
+            { keys: "Shift with the mouse", what: "Select in a program that uses the mouse" },
+        ]: HorizontalLayout {
+            Text { width: 180px; text: entry.keys; color: Theme.fg; font-size: 13px; font-weight: 600; }
+            Text { text: entry.what; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+        }
+    }
+    if root.asking == 1: TextInput { text: root.by-hand; read-only: true; color: Theme.fg; selection-background-color: #3f6d5f; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+    if root.message != "": Text { text: root.message; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 9px; alignment: end;
+        if root.asking == 0 && root.several: Action { text: "Update all"; primary: true; enabled: !root.busy; clicked => { back.focus(); root.update-all(); } }
+        if root.asking == 0: Action { text: "Keys"; clicked => { root.asking = 2; back.focus(); } }
+        back := Action { text: root.asking == 0 ? "Close" : "Back"; enabled: !root.busy; clicked => { if root.asking == 0 { root.dismiss(); } else { root.asking = 0; } } }
+    }
+}

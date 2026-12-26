@@ -1,0 +1,39 @@
+[package]
+name = "ottiri"
+version = "0.1.0-dev"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+arboard = { version = "3.7", default-features = false, features = ["image", "image-data", "wayland-data-control"] }
+base64 = "0.22"
+png = "0.18"
+wl-clipboard-rs = "0.9"
+x11rb = "0.13"
+zbus = "5.19"
+pulldown-cmark = { version = "0.13", default-features = false }
+qrcode = { version = "=0.14.1", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-software"] }
+ottiri-client = { path = "../client" }
+ottiri-hostlink = { path = "../../../crates/hostlink" }
+ottiri-protocol = { path = "../../../crates/protocol" }
+ottiri-terminal = { path = "../terminal" }
+ottiri-pair = { path = "../pair" }
+ottiri-profile = { path = "../profile" }
+uuid = { version = "1", features = ["v4"] }
+
+# They read whole programs to tell builds apart.
+[profile.dev.package.ottiri-protocol]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+
+# The window is sent to computers without internet.
+[profile.release]
+strip = true

@@ -1,0 +1,584 @@
+"""What a Host says about the real Claude Code and Codex CLIs where no hook reports it: a refused
+permission question, Enter with nothing to send, the question whether to trust a folder, replies
+that wait until Codex can take them, and replies that open a completion menu.
+
+Drives a private Host over its own socket, without a window. A model server on this machine
+answers. No account, credential or remote service is used."""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess as sp
+import tempfile
+import threading
+import time
+import uuid
+from http.server import ThreadingHTTPServer
+
+from agents import KIND_JSON, Model, configure
+from pair import stop, wait_for
+
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
+DOWN, ESC, ENTER, UP = '\x1b[B', '\x1b', '\r', '\x1b[A'
+
+
+class Host:
+    """One Host in user environment mode with its own home, and one connection to it."""
+
+    def __init__(self, tmp, daemon):
+        self.tmp, self.said, self.printed, self.answers, self.count = tmp, {}, {}, {}, 0
+        self.sessions = {}
+        for name in ('home', 'runtime'):
+            (tmp/name).mkdir(mode=0o700)
+        self.trusted, self.unknown = tmp/'riverbank', tmp/'unknown'
+        for folder in (self.trusted, self.unknown):
+            folder.mkdir()
+        sp.run(['git', 'init', '-q', str(self.unknown)], check=True)
+        self.model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+        threading.Thread(target=self.model.serve_forever, daemon=True).start()
+        self.env = env = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH') if key in os.environ}
+        env |= {'HOME': str(tmp/'home'), 'XDG_RUNTIME_DIR': str(tmp/'runtime'), 'SHELL': '/bin/sh',
+                'LANG': 'C.UTF-8', 'OTTIRI_LOCAL_RELAY': '1'}
+        env |= configure(tmp/'home', self.trusted, self.model.server_port)
+        # A name as Codex's own models have: the Host reads its composer only then.
+        config = tmp/'home/.codex/config.toml'
+        config.write_text(config.read_text().replace('model = "mock"', 'model = "mock-1"'))
+        self.log = (tmp/'host.log').open('wb')
+        shutil.copy2(daemon, tmp/'ottirid')
+        self.serve(tmp/'ottirid')
+
+    def serve(self, daemon):
+        self.process = sp.Popen([str(daemon), '--user-shell-env', '--profile', str(self.tmp/'profile'), 'serve'],
+                                env=self.env, cwd=self.tmp, stdout=self.log, stderr=self.log)
+        path = self.tmp/'profile/xdg/runtime/ottirid.sock'
+        wait_for(path.exists, 'the socket', self.process)
+        self.link = socket.socket(socket.AF_UNIX)
+        wait_for(lambda: self.link.connect_ex(str(path)) == 0, 'the Host', self.process)
+        self.send({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test', 'capabilities': []})
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def send(self, message):
+        body = json.dumps(message).encode()
+        self.link.sendall(struct.pack('>IB', len(body) + 1, KIND_JSON) + body)
+
+    def read(self):
+        stream = self.link.makefile('rb')
+        while len(head := stream.read(5)) == 5:
+            size, kind = struct.unpack('>IB', head)
+            body = stream.read(size - 1)
+            if kind != KIND_JSON:
+                self.printed.setdefault(str(uuid.UUID(bytes=body[:16])), bytearray()).extend(body[16:])
+                continue
+            message = json.loads(body)
+            if message['t'] == 'terminals':
+                for info in message['list']:
+                    self.sessions[info['terminal']] = info['spec'].get('sessionId')
+                    said = self.said.setdefault(info['terminal'], [])
+                    now = info.get('agentStatus'), info.get('permissionPrompt')
+                    if not said or said[-1] != now:
+                        said.append(now)
+            elif message['t'] == 'res':
+                self.answers[message.get('id')] = message
+
+    def ask(self, message):
+        self.count += 1
+        number = self.count
+        self.send(message | {'id': number})
+        answer = wait_for(lambda: self.answers.get(number), message['t'], self.process)
+        assert 'ok' in answer, answer
+
+    def start(self, agent, folder, size=(100, 30), **spec):
+        id = str(uuid.uuid4())
+        self.ask({'t': 'term.open', 'spec': {
+            'terminal': id, 'cwd': str(folder), 'agent': agent, 'shellMode': 'claude',
+            'cols': size[0], 'rows': size[1], 'meta': {}} | spec})
+        self.ask({'t': 'term.attach', 'terminal': id})
+        time.sleep(6)
+        return id
+
+    def keys(self, id, *keys, pause=.2):
+        for key in keys:
+            self.send({'t': 'term.input', 'terminal': id, 'data': key})
+            time.sleep(pause)
+
+    def type(self, id, text):
+        self.keys(id, *text, pause=.008)
+        # Codex takes an Enter right after fast typing for a line of pasted text.
+        time.sleep(.4)
+
+    def status(self, id):
+        return self.said[id][-1][0]
+
+    def seen(self, id):
+        return [status for status, _ in self.said[id]]
+
+    def until(self, id, wanted, what, seconds=15):
+        try:
+            return wait_for(lambda: self.status(id) == wanted, what, self.process, seconds=seconds)
+        except TimeoutError:
+            raise TimeoutError(f'{what}: {self.seen(id)}') from None
+
+    def submit(self, id, text):
+        reply = str(uuid.uuid4())
+        self.ask({'t': 'term.submit', 'terminal': id, 'reply': reply, 'text': text})
+        return reply
+
+    def reply(self, id, reply):
+        self.ask({'t': 'term.submit-status', 'terminal': id, 'replies': [reply]})
+        return self.answers[self.count]['ok'][0]['state']
+
+    def sent(self, id, text, what=None, seconds=10):
+        """Submits `text`; it is sent soon, with one Enter."""
+        reply = self.submit(id, text)
+        try:
+            wait_for(lambda: self.reply(id, reply) == 'sent', what or text, self.process, seconds=seconds)
+        except TimeoutError:
+            raise TimeoutError(f'{what or text}: {self.reply(id, reply)}') from None
+        log = (self.tmp/'host.log').read_text(errors='replace').splitlines()
+        assert sum(reply in line and 'Enter written' in line for line in log) == 1, (text, 'one Enter')
+
+    def close(self, raw=None):
+        for id, printed in list(self.printed.items()) if raw else ():
+            (raw/f'{id}.raw').write_bytes(bytes(printed))
+        for id in self.said:
+            self.send({'t': 'term.close', 'terminal': id})
+        time.sleep(1)
+        stop(self.process)
+        self.model.shutdown()
+        self.log.close()
+
+
+def refused(host, size):
+    id = host.start('claude', host.trusted, size)
+    asked = lambda: host.said[id][-1][0] == 'needs-you' and (host.said[id][-1][1] or {}).get('options')
+
+    def turn(word='touch never-made'):
+        if host.seen(id)[-1]:
+            # The model gets the refusal together with the next prompt, and only answers that.
+            host.type(id, 'go on, slow')
+            host.keys(id, ENTER)
+            host.until(id, 'working', 'the turn between')
+            host.until(id, 'finished', 'the turn between')
+        host.type(id, f'please {word}')
+        host.keys(id, ENTER)
+        host.until(id, 'working', 'the turn')
+
+    def question(*word):
+        turn(*word)
+        wait_for(asked, 'the question', host.process)
+        return host.said[id][-1][1]
+
+    def over(what):
+        host.until(id, 'finished', what)
+        # Nothing late may bring the question back.
+        time.sleep(7)
+        assert host.status(id) == 'finished', (what, host.seen(id))
+
+    prompt = question()
+    assert prompt['options'][-1]['label'].startswith('No'), prompt
+    host.keys(id, str(len(prompt['options'])))
+    over('"No" by its number')
+    question()
+    host.keys(id, *[DOWN] * (len(prompt['options']) - 1), ENTER)
+    over('"No" with the arrows')
+    prompt = question()
+    host.ask({'t': 'term.answer', 'terminal': id, 'prompt': prompt['id'], 'option': len(prompt['options']) - 1})
+    over('"No" from another window')
+    for word in 'new-file', 'web-page':
+        prompt = question(word)
+        host.keys(id, str(len(prompt['options'])))
+        over(f'"No" to {word}')
+    # Answered before Claude Code reports that it asks.
+    turn()
+    time.sleep(2)
+    host.keys(id, str(3))
+    over('a quick "No"')
+    # A new prompt at once after "No" is a new turn, whatever is still on the screen.
+    host.type(id, 'slow question')
+    host.keys(id, ENTER)
+    host.until(id, 'working', 'the next turn')
+    time.sleep(3)
+    assert host.status(id) == 'working', host.seen(id)
+    host.until(id, 'finished', 'its end')
+    # "Yes" still runs the command, and the turn goes on until Claude Code says it ended.
+    before = len(host.said[id])
+    question('touch made')
+    host.keys(id, '1')
+    host.until(id, 'finished', 'the approved command')
+    assert (host.trusted/'made').exists() and not (host.trusted/'never-made').exists()
+    assert 'working' in host.seen(id)[before + 2:], host.seen(id)
+    print(f'PASS: "No" to Claude Code ends its turn, "Yes" does not ({size[0]} columns)', flush=True)
+
+
+def refused_codex(host, size):
+    """"No" ends the turn, however it is said; "Yes" does not."""
+    id = host.start('codex', host.trusted, size)
+
+    def question(word):
+        host.type(id, f'please {word}')
+        host.keys(id, ENTER)
+        host.until(id, 'needs-you', word)
+        wait_for(lambda: (host.said[id][-1][1] or {}).get('options'), 'the choices', host.process)
+        return host.said[id][-1][1]
+
+    def over(what):
+        host.until(id, 'finished', what, seconds=5)
+        time.sleep(3)
+        assert host.status(id) == 'finished', (what, host.seen(id))
+
+    prompt = question('run-it')
+    assert [option['label'][:3] for option in prompt['options']] == ['Yes', 'Yes', 'No,'], prompt
+    host.ask({'t': 'term.answer', 'terminal': id, 'prompt': prompt['id'], 'option': 2})
+    over('"No" from another window')
+    for keys, what in (['3'], 'its number'), (['n'], 'its letter'), ([DOWN, DOWN, ENTER], 'the arrows'), ([ESC], 'Esc'):
+        question('run-it')
+        host.keys(id, *keys)
+        over(f'"No" with {what}')
+    assert not (host.trusted/'made-by-codex').exists()
+    # Refused, and the next message at once.
+    question('run-it')
+    host.keys(id, '3')
+    # The model gets the refused prompt again with this one.
+    run = Model.commands.pop('run-it')
+    host.sent(id, 'go on, slow', 'a reply after "No"')
+    host.until(id, 'working', 'the turn after "No"')
+    time.sleep(3)
+    assert host.status(id) == 'working', host.seen(id)
+    host.until(id, 'finished', 'its end')
+    Model.commands['run-it'] = run
+    for number, answer in enumerate(('button', '1', 'y')):
+        prompt = question(f'run-long-{number}')
+        before = len(host.said[id])
+        if answer == 'button':
+            host.ask({'t': 'term.answer', 'terminal': id, 'prompt': prompt['id'], 'option': 0})
+        else:
+            host.keys(id, answer)
+        made = host.trusted/f'made-long-{number}'
+        wait_for(lambda: host.status(id) == 'working', 'the approved command', host.process)
+        while not made.exists():
+            assert set(host.seen(id)[before:]) <= {'needs-you', 'working'}, (answer, host.seen(id)[before:])
+            time.sleep(.1)
+        host.until(id, 'finished', 'the approved turn')
+    print(f'PASS: "No" to Codex ends its turn, "Yes" does not ({size[0]} columns)', flush=True)
+
+
+def completions(host, size):
+    """What a completion menu could take over is sent as written, once, and the next message goes out."""
+    (host.trusted/'README.md').write_text('hello\n')
+
+    for agent in 'claude', 'codex':
+        id = host.start(agent, host.trusted, size)
+
+        def prompt(text, what=None):
+            asked = len(Model.prompts)
+            host.sent(id, text, what)
+            came(asked, text)
+            said = [said for said in Model.prompts[asked:] if text in said]
+            assert len(said) == 1, (text, Model.prompts[asked:])
+            # Nothing was added to it.
+            rest = said[0].split(text, 1)[1]
+            assert not rest or rest[0].isspace(), (text, rest[:40])
+
+        def came(asked, what):
+            wait_for(lambda: len(Model.prompts) > asked, f'{what}: at the model', host.process)
+            host.until(id, 'finished', what)
+            time.sleep(1)
+
+        def shows(words, start=0):
+            wait_for(lambda: words in host.printed[id][start:], words, host.process)
+
+        for text in ('what is in @README.md', 'read @README.md please', 'two lines\nwhat is in @README.md',
+                     'look at @README.md\n@README.md', 'look at @no-such-file', 'what is @README.md?', 'use $review'):
+            prompt(text)
+        # A long line, whose last word a narrow window wraps.
+        prompt('please look very carefully at the file that is called @README.md')
+        # One that fills its row, so that the blank after it is wrapped, and its neighbours.
+        for width in range(size[0] - 6, size[0] - 1):
+            prompt('x ' * ((width - 10) // 2) + 'y' * ((width - 10) % 2) + '@README.md', f'{width} characters')
+        # Both attach a picture whose path is all of the message, Claude Code also from a line of it.
+        picture, spaced = host.trusted/'shot.png', host.trusted/'two words.png'
+        for path in picture, spaced:
+            path.write_bytes(PNG)
+        for text in (f'{picture}', f'"{spaced}"', f'above\n{picture}\nbelow', f'{picture}\n{spaced}',
+                     f'{picture} {picture}', f'look at {picture}'):
+            asked = len(Model.prompts)
+            host.sent(id, text, seconds=15)
+            came(asked, text)
+            assert len(Model.prompts) == asked + 1, (text, Model.prompts[asked:])
+        # One of them is missing: nothing waits for it, and nobody's keys either.
+        asked, start = len(Model.prompts), len(host.printed[id])
+        reply = host.submit(id, f'{picture}\n{host.trusted}/missing.png')
+        host.keys(id, 'Z')
+        wait_for(lambda: b'Z' in host.printed[id][start:], 'a key typed meanwhile', host.process, seconds=4)
+        host.keys(id, '\x7f')
+        wait_for(lambda: host.reply(id, reply) in ('sent', 'unconfirmed'), 'the message', host.process)
+        if host.reply(id, reply) == 'sent':
+            came(asked, 'a picture that is missing')
+        else:
+            host.keys(id, '\x05', '\x15', '\x15', '\x15', pause=.4)
+        prompt('the one after the pictures')
+        if agent == 'claude':
+            assert host.sessions[id], 'the session is known'
+            before, start = host.sessions[id], len(host.printed[id])
+            host.sent(id, '/clear')
+            wait_for(lambda: host.sessions[id] not in (None, before), 'the new session', host.process)
+            prompt('the first after clear')
+            host.sent(id, '/rename river bank')
+            shows(b'river', start)
+            prompt('the one after rename')
+            host.sent(id, '/frobnicate')
+            shows(b'Unknown')
+            prompt('the one after an unknown command')
+        else:
+            seen = len(host.said[id])
+            host.sent(id, '/clear')
+            time.sleep(2)
+            assert 'working' not in host.seen(id)[seen:], ('no turn', host.seen(id)[seen:])
+            prompt('the first after clear')
+            asked = len(Model.prompts)
+            host.sent(id, '/review the names')
+            came(asked, 'the review')
+            prompt('the one after review')
+            # Codex leaves an unknown command where it was typed: nothing may be typed behind it.
+            host.sent(id, '/frobnicate')
+            time.sleep(1)
+            asked = len(Model.prompts)
+            reply = host.submit(id, 'the one after an unknown command')
+            time.sleep(3)
+            assert host.reply(id, reply) == 'queued', host.reply(id, reply)
+            host.keys(id, '\x05', '\x15')
+            wait_for(lambda: host.reply(id, reply) == 'sent', 'the reply after it', host.process)
+            came(asked, 'the reply after it')
+        # What the command shows has the keys until it is closed.
+        start = len(host.printed[id])
+        host.sent(id, '/status')
+        shows(b'Overview' if agent == 'codex' else b'Version', start)
+        asked = len(Model.prompts)
+        reply = host.submit(id, 'the one after status')
+        time.sleep(3)
+        assert host.reply(id, reply) == 'queued' and len(Model.prompts) == asked, host.reply(id, reply)
+        assert host.status(id) != 'working', host.seen(id)
+        host.keys(id, ESC)
+        wait_for(lambda: host.reply(id, reply) == 'sent', 'the one after status', host.process)
+        came(asked, 'the one after status')
+        print(f'PASS: commands and names reach {agent} as written ({size[0]} columns)', flush=True)
+
+
+def nothing_sent(host, size):
+    id = host.start('codex', host.trusted, size)
+
+    def quiet(what):
+        time.sleep(1.5)
+        assert 'working' not in host.seen(id)[start:], (what, host.seen(id))
+
+    def turn(what):
+        host.keys(id, ENTER)
+        host.until(id, 'working', what)
+        host.until(id, 'finished', what)
+
+    start = 0
+    host.keys(id, ENTER, ENTER)
+    quiet('Enter on an empty prompt')
+    host.type(id, '  ')
+    host.keys(id, ENTER)
+    quiet('Enter after blanks')
+    host.type(id, 'a draft')
+    time.sleep(.3)
+    host.keys(id, *['\x7f'] * 9, pause=.03)
+    time.sleep(1)
+    host.keys(id, ENTER)
+    quiet('Enter after a draft was deleted')
+    host.type(id, 'slow question')
+    turn('a prompt')
+    start = len(host.said[id])
+    host.keys(id, ENTER)
+    quiet('Enter on an empty prompt after a turn')
+    host.keys(id, UP)
+    turn('an earlier prompt')
+    host.keys(id, '\x1b[200~slow pasted question\x1b[201~', pause=1)
+    turn('a pasted prompt')
+    print(f'PASS: Codex works only when Enter sends something ({size[0]} columns)', flush=True)
+
+
+def trusts(host, size):
+    for agent, yes in ('claude', [DOWN, ENTER]), ('codex', [ENTER]):
+        id = host.start(agent, host.unknown, size)
+        assert host.status(id) == 'needs-you', (agent, host.seen(id))
+        prompt = host.said[id][-1][1]
+        assert prompt and not prompt['options'] and 'Trust this folder?' in prompt['text'], prompt
+        host.keys(id, *yes)
+        host.until(id, None, f'{agent} starts')
+        time.sleep(4)
+        assert host.seen(id)[-1] is None and 'working' not in host.seen(id), (agent, host.seen(id))
+        host.type(id, 'slow question')
+        host.keys(id, ENTER)
+        host.until(id, 'working', f'{agent} works')
+        host.until(id, 'finished', f'{agent} finished')
+        # The folder is known now.
+        id = host.start(agent, host.unknown, size)
+        assert host.seen(id) == [None], (agent, host.seen(id))
+        print(f'PASS: the trust question of {agent} needs attention until it is answered ({size[0]} columns)', flush=True)
+
+
+def done_alone(host, size):
+    """What Codex runs without reporting its end is over when Codex says so."""
+    id = host.start('codex', host.trusted, size)
+    host.sent(id, 'hello')
+    host.until(id, 'finished', 'a turn')
+    time.sleep(5)
+    assert host.seen(id).count('finished') == 1, host.seen(id)
+    before = len(host.said[id])
+    host.sent(id, '/compact')
+    host.until(id, 'working', 'the summary')
+    host.until(id, 'finished', 'its end')
+    host.type(id, '!echo river')
+    host.keys(id, ENTER)
+    host.until(id, 'working', 'the command')
+    host.until(id, 'finished', 'its end')
+    time.sleep(4)
+    assert host.seen(id)[before:] == ['working', 'finished'] * 2, host.seen(id)
+    # A question refused with Esc is told once.
+    host.type(id, 'please run-it')
+    host.keys(id, ENTER)
+    host.until(id, 'needs-you', 'the question')
+    before = len(host.said[id])
+    host.keys(id, ESC)
+    host.until(id, 'finished', 'the refusal')
+    time.sleep(4)
+    # Codex works for a moment before it is idle.
+    assert host.seen(id)[before:].count('finished') == 1 and host.status(id) == 'finished', host.seen(id)[before:]
+    print(f'PASS: what Codex ends without a report is finished ({size[0]} columns)', flush=True)
+
+
+def trusts_at_once(host, size):
+    """Many starts at once: Codex may draw its composer before it asks."""
+    ids = []
+    for number in range(16):
+        folder = host.tmp/f'unknown-{number}'
+        folder.mkdir()
+        sp.run(['git', 'init', '-q', str(folder)], check=True)
+        ids.append(str(uuid.uuid4()))
+        host.send({'t': 'term.open', 'id': 10**6 + number, 'spec': {
+            'terminal': ids[-1], 'cwd': str(folder), 'agent': 'codex', 'shellMode': 'claude',
+            'cols': size[0], 'rows': size[1], 'meta': {}}})
+    asks = lambda id: host.said.get(id) and host.status(id) == 'needs-you' and host.said[id][-1][1]
+    try:
+        wait_for(lambda: all(map(asks, ids)), 'every trust question', host.process, seconds=40)
+    finally:
+        missed = [id for id in ids if not asks(id)]
+        for id in ids:
+            host.send({'t': 'term.close', 'terminal': id})
+    assert not missed, missed
+    print(f'PASS: {len(ids)} trust questions at once need attention ({size[0]} columns)', flush=True)
+
+
+def shrinks(host, size):
+    """Options that do not fit any more go away for everyone, and come back when they fit."""
+    for agent, word in ('claude', 'touch shrunk'), ('codex', 'run-it'):
+        id = host.start(agent, host.trusted, size)
+        host.type(id, f'please {word}')
+        host.keys(id, ENTER)
+        options = lambda: (host.said[id][-1][1] or {}).get('options')
+        wait_for(options, 'the question', host.process)
+        for _ in range(3):
+            before = host.said[id][-1][1]
+            host.send({'t': 'term.resize', 'terminal': id, 'cols': size[0], 'rows': 4})
+            wait_for(lambda: not options(), f'{agent}: the options go', host.process)
+            time.sleep(1)
+            assert not options() and host.status(id) == 'needs-you', host.said[id]
+            host.send({'t': 'term.resize', 'terminal': id, 'cols': size[0], 'rows': size[1]})
+            wait_for(options, f'{agent}: the options come back', host.process)
+            time.sleep(1)
+            now = host.said[id][-1][1]
+            assert now['options'] == before['options'] and now['id'] > before['id'], (before, now)
+        host.ask({'t': 'term.answer', 'terminal': id, 'prompt': now['id'], 'option': len(now['options']) - 1})
+        host.until(id, 'finished', 'the refusal')
+        print(f'PASS: {agent}: the options follow the size of the terminal ({size[0]} columns)', flush=True)
+
+
+def replies(host, size):
+    """`term.submit` types only into an empty composer. Whatever else has the keys keeps the reply back."""
+    id = host.start('codex', host.trusted, size)
+
+    def submit(text):
+        return host.submit(id, text)
+
+    def state(reply):
+        return host.reply(id, reply)
+
+    def sent(reply, text, what):
+        wait_for(lambda: state(reply) == 'sent', what, host.process, seconds=10)
+        wait_for(lambda: text in Model.prompts[-1], f'{what}: at the model', host.process)
+        host.until(id, 'finished', what)
+
+    def kept(reply, what):
+        asked = len(Model.prompts)
+        time.sleep(3)
+        assert state(reply) == 'queued' and len(Model.prompts) == asked, (what, state(reply), Model.prompts[asked:])
+
+    sent(submit('first reply'), 'first reply', 'a reply to an idle Codex')
+    sent(submit('second\nreply, slow'), 'second\nreply, slow', 'a reply of two lines')
+    host.type(id, 'a draft')
+    reply = submit('not into the draft')
+    kept(reply, 'a draft')
+    host.keys(id, *['\x7f'] * 7, pause=.03)
+    sent(reply, 'not into the draft', 'the reply after the draft')
+    for keys, what in ('/', 'the commands'), ('@', 'the names'), ('?', 'the help'), ('!', 'the shell mode'):
+        host.keys(id, keys)
+        time.sleep(1)
+        reply = submit(f'not into {what}')
+        kept(reply, what)
+        # The help closes with Esc alone, and it leaves the rest of the input alone.
+        host.keys(id, ESC, *([] if keys == '?' else ['\x7f']), pause=.5)
+        sent(reply, f'not into {what}', f'the reply after {what}')
+    host.type(id, '/model')
+    host.keys(id, ENTER)
+    time.sleep(1)
+    reply = submit('not into the models')
+    kept(reply, 'the models')
+    host.keys(id, ESC)
+    sent(reply, 'not into the models', 'the reply after the models')
+    # A question of Codex: refused at once, and one that waits comes back.
+    host.type(id, 'please run-it')
+    host.keys(id, ENTER)
+    host.until(id, 'needs-you', 'the question')
+    host.count += 1
+    host.send({'t': 'term.submit', 'terminal': id, 'reply': str(uuid.uuid4()), 'text': 'y', 'id': host.count})
+    answer = wait_for(lambda: host.answers.get(host.count), 'the refusal', host.process)
+    assert 'ok' not in answer, answer
+    time.sleep(2)
+    assert not (host.trusted/'made-by-codex').exists(), 'a reply answered the question'
+    host.keys(id, ESC)
+    print(f'PASS: a reply reaches Codex only in its empty composer ({size[0]} columns)', flush=True)
+
+
+PARTS = refused, refused_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('daemon', type=Path)
+    parser.add_argument('--only', choices=[part.__name__ for part in PARTS])
+    parser.add_argument('--raw', type=Path, help='keep what the agents printed here')
+    args = parser.parse_args()
+    for size in (100, 30), (60, 40):
+        with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+            host = Host(Path(tmp), args.daemon.resolve(strict=True))
+            Model.commands = {'run-it': 'touch made-by-codex',
+                              **{f'run-long-{n}': f'sleep 6; touch made-long-{n}' for n in range(3)},
+                              'new-file': ('Write', {'file_path': str(host.trusted/'never-made'), 'content': 'x'}),
+                              'web-page': ('WebFetch', {'url': 'http://127.0.0.1:9/', 'prompt': 'x'})}
+            try:
+                for part in PARTS:
+                    if args.only in (None, part.__name__):
+                        part(host, size)
+            finally:
+                host.close(args.raw)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,87 @@
+// Agent access: what one session's agent may do with other sessions, and what it asks for.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Action, Check } from "parts.slint";
+
+export struct AccessRow {
+    // Stays with what the line is about while the list changes.
+    id: string,
+    heading: string,
+    title: string,
+    detail: string,
+    warning: string,
+    check: string,
+    on: bool,
+    first: string,
+    second: string,
+}
+
+export enum AccessPage { list, choose, confirm }
+
+export component AccessPanel inherits VerticalLayout {
+    in property <AccessPage> page;
+    in property <string> name;
+    in property <[AccessRow]> rows;
+    // A change is on its way. Nothing else can be pressed meanwhile.
+    in property <bool> busy;
+    in property <string> message;
+    in property <string> question;
+    in property <string> body;
+    in property <string> ok;
+    in property <bool> offers-answers;
+    callback press(string, int);
+    callback confirm(bool);
+    callback back();
+    callback close();
+    spacing: 12px;
+    Text { text: root.page == AccessPage.choose ? "Choose the session that “" + root.name + "” gets a Link to." : root.name; color: Theme.muted; font-size: 13px; overflow: elide; }
+    if root.page != AccessPage.confirm: ScrollView {
+        vertical-stretch: 1; min-height: 60px;
+        content-width: self.visible-width; content-height: max(self.visible-height, list.preferred-height);
+        list := VerticalLayout {
+            x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; alignment: start; spacing: 10px;
+            if root.rows.length == 0: Text { text: "No other session runs an agent."; color: Theme.muted; font-size: 13px; }
+            for row in root.rows: VerticalLayout {
+                spacing: 4px; padding-top: row.heading != "" ? 6px : 0px;
+                if row.heading != "": Text { text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+                if row.title != "": Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+                if row.check != "" && row.title == "": Check { text: row.check; warns: true; controlled: true; about: row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
+                if row.detail != "": Text { text: row.detail; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                if row.warning != "": Text { text: row.warning; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+                if (row.check != "" && row.title != "") || row.first != "" || row.second != "": HorizontalLayout {
+                    spacing: 8px;
+                    if row.check != "" && row.title != "": Check { horizontal-stretch: 1; text: row.check; warns: true; controlled: true; about: row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
+                    if row.first != "": Action { text: row.first; about: row.id; enabled: !root.busy; clicked => { root.press(row.id, 1); } }
+                    if row.second != "": Action { text: row.second; about: row.id; enabled: !root.busy; clicked => { root.press(row.id, 2); } }
+                    if row.check == "" || row.title == "": Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+    if root.page == AccessPage.confirm: VerticalLayout {
+        private property <bool> answers;
+        spacing: 12px; vertical-stretch: 1; alignment: start;
+        Text { text: root.question; color: Theme.fg; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+        Text { text: root.body; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
+        if root.offers-answers: Check {
+            text: "It may also answer permission prompts there"; warns: true; checked <=> parent.answers;
+            detail: "It can then approve commands without showing you the prompt.";
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            init => { cancel.focus(); }
+            cancel := Action { text: "Cancel"; clicked => { root.back(); } }
+            Action { text: root.ok; primary: true; enabled: !root.busy; clicked => { root.confirm(answers); } }
+        }
+    }
+    if root.message != "" || root.busy: Text { text: root.busy ? "Waiting for the Host…" : root.message; color: root.busy ? Theme.muted : Theme.amber; font-size: 12.5px; wrap: word-wrap; }
+    if root.page != AccessPage.confirm: HorizontalLayout {
+        // What had the focus may be gone after a page or a change.
+        private property <AccessPage> shown: root.page;
+        private property <bool> waits: root.busy;
+        changed shown => { done.focus(); }
+        changed waits => { done.focus(); }
+        alignment: end;
+        init => { done.focus(); }
+        done := Action { text: root.page == AccessPage.choose ? "Back" : "Close"; clicked => { if root.page == AccessPage.choose { root.back(); } else { root.close(); } } }
+    }
+}

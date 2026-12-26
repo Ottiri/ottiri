@@ -1,0 +1,22 @@
+# uniffi-bindgen-react-native, run from this directory: `npm run ffi:android` / `ffi:ios` in app/.
+rust:
+  directory: ../../../crates/ffi
+  manifestPath: Cargo.toml
+android:
+  targets:
+    - arm64-v8a
+    - x86_64
+  apiLevel: 24
+ios:
+  targets:
+    - aarch64-apple-ios
+    - aarch64-apple-ios-sim
+bindings:
+  cpp: cpp/generated
+  ts: src/generated
+noOverwrite:
+  # Edited by hand: keeps the vault's JNI entry point (see the file).
+  - android/CMakeLists.txt
+  # Not used: no web build.
+  - src/index.web.ts
+  - rust_modules/**

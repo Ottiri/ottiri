@@ -1,0 +1,169 @@
+"""Linux only: marks and desktop notifications for agents that finish or ask, in two workspace windows.
+
+The installed Claude Code CLI runs with a temporary home and a mock model server, as in agents.py. A
+private D-Bus and a notification service that only writes down its calls stand in for the desktop."""
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import threading
+import time
+
+from agents import Model, configure, reported
+from pair import stop, wait_for
+from workspace import Desk, folders
+
+
+def attention(desk, server):
+    project, = folders(desk.tmp, 'riverbank')
+    model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    log, click = desk.tmp/'notifications', desk.tmp/'click'
+    bus = sp.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE, text=True)
+    second = service = None
+    desk.env |= configure(desk.tmp/'home', project, model.server_port)
+    desk.env |= {'DBUS_SESSION_BUS_ADDRESS': bus.stdout.readline().strip(), 'LOG': str(log), 'CLICK': str(click)}
+    desk.command.insert(1, '--user-shell-env')
+    try:
+        service = sp.Popen([server], env=desk.env)
+        wait_for(log.exists, 'notification service', service)
+
+        def calls(kind='show'):
+            return [call for call in map(json.loads, log.read_text().splitlines()) if kind in call]
+
+        def session(id):
+            return next(info for info in reported(desk) if info['terminal'] == id)
+
+        def until(id, wanted):
+            wait_for(lambda: session(id).get('agentStatus') == wanted, wanted, desk.window)
+
+        def prompt(text):
+            desk.submit(text)
+            time.sleep(.3)
+            desk.xd('key', 'Return')
+
+        def row(id):
+            return 190 + 56 * [info['terminal'] for info in reported(desk)].index(id)
+
+        desk.open()
+        desk.create(project)
+        shell, = desk.listing()
+        desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
+        desk.xd('type', '--delay', 8, '--', project)
+        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        wait_for(lambda: len(reported(desk)) == 2, 'Claude', desk.window)
+        claude, = (info['terminal'] for info in reported(desk) if info['terminal'] != shell)
+        time.sleep(5)
+
+        prompt('slow question one')
+        until(claude, 'finished')
+        time.sleep(3)
+        assert not calls(), 'a notification about the session on the screen'
+        print('PASS: no notification about the session a person looks at')
+
+        prompt('slow question <b>two</b> & more')
+        desk.click(150, row(shell))
+        until(claude, 'finished')
+        wait_for(calls, 'the notification', desk.window)
+        time.sleep(1)
+        desk.shot('finished')
+        shown, = calls()
+        assert (shown['app'], shown['title'], shown['actions']) == ('Ottiri', 'Claude finished', ['default', 'Open']), shown
+        assert shown['body'].endswith('\nriverbank · This computer') and '<' not in shown['body'], shown
+        assert 'mock answer' not in shown['body'], shown
+        desk.click(150, row(claude))
+        wait_for(lambda: calls('close') == [{'close': shown['show']}], 'it goes away once the session is seen', desk.window)
+        time.sleep(.5)
+        desk.shot('seen')
+        print('PASS: a finished session is marked and announced until somebody looks at it')
+
+        # A second window of the profile. Both show other things while Claude asks.
+        before, first = desk.windows(), desk.window
+        second = sp.Popen(desk.command, env=desk.env, cwd=desk.tmp, start_new_session=True)
+        new, = wait_for(lambda: [win for win in desk.windows() if win not in before], 'second window', second)
+        desk.xd('windowsize', '--sync', new, 1440, 900, 'windowraise', new, 'windowfocus', '--sync', new)
+        time.sleep(3)
+        assert len(calls()) == 1, 'the second window announced something old'
+        desk.click(150, row(claude))
+        time.sleep(1)
+        prompt('please touch asked-for')
+        desk.click(150, row(shell))
+        until(claude, 'needs-you')
+        wait_for(lambda: len(calls()) == 2, 'the question is announced', second)
+        time.sleep(4)
+        asks = calls()[1:]
+        assert [call['title'] for call in asks] == ['Claude needs your input'], asks
+        assert 'touch' not in asks[0]['title'] and 'Bash' not in asks[0]['body'], asks
+        print('PASS: two windows announce a question once')
+
+        click.write_text(str(asks[0]['show']))
+        time.sleep(2)
+        # Either window can be the one that announced it. This display has no window manager that
+        # would bring that one to the front.
+        reply = sp.check_output(['dbus-send', '--session', '--print-reply=literal', '--dest=org.freedesktop.DBus',
+                                 '/', 'org.freedesktop.DBus.GetConnectionUnixProcessID', f"string:{asks[0]['from']}"],
+                                env=desk.env, text=True, timeout=10)
+        owner = reply.split()[-1]
+        shown, = [win for win in desk.windows() if desk.xd('getwindowpid', win) == owner]
+        desk.xd('windowraise', shown, 'windowfocus', '--sync', shown)
+        time.sleep(.5)
+        desk.shot('clicked')
+        desk.xd('key', 'Return')
+        wait_for((project/'asked-for').exists, 'the answer typed after the click', second)
+        until(claude, 'finished')
+        time.sleep(3)
+        assert len(calls()) == 2, calls()
+        print('PASS: a click on the notification opens the session, ready for the answer')
+
+        # A restarted window keeps the marks and does not repeat old news.
+        desk.click(150, row(shell))
+        stop(second)
+        stop(first)
+        seen = json.loads((desk.profile/'xdg/config/seen.json').read_text())
+        assert seen[f'local/{claude}']['seen'].startswith('done '), seen
+        desk.open()
+        time.sleep(4)
+        desk.shot('restarted')
+        assert len(calls()) == 2, 'a new window announced old news'
+        print('PASS: a restarted window remembers what was seen')
+
+        # Without a notification service everything else goes on.
+        stop(service)
+        desk.click(150, row(claude))
+        time.sleep(1)
+        prompt('slow question three')
+        desk.click(150, row(shell))
+        until(claude, 'finished')
+        time.sleep(3)
+        desk.submit('echo > still-works')
+        wait_for((project/'still-works').exists, 'the shell', desk.window)
+        desk.shot('no-service')
+        print('PASS: a desktop without notifications changes nothing else')
+    finally:
+        stop(second)
+        stop(service)
+        stop(bus)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('viewer', type=Path)
+    parser.add_argument('daemon', type=Path)
+    parser.add_argument('server', type=Path, help='the example notification_server of the desktop crate')
+    parser.add_argument('--shots', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+        desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
+        try:
+            attention(desk, args.server.resolve(strict=True))
+        except BaseException:
+            desk.shot('failed')
+            raise
+        finally:
+            desk.close()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,50 @@
+# Agent access: add a Link through the picker (confirmed), then turn on
+# Answer prompts for it (its own sheet and confirmation).
+#
+# Before: paired with the harness, in the Inbox; in the harness: `o`, `o`, `w all`.
+# Each confirmation: the fingerprint / Face ID, as in access-request.yaml.
+appId: com.ottiri.app
+---
+- launchApp:
+    stopApp: false
+# Start from the Inbox whatever screen an earlier run left open (three levels at most).
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "inbox-list"
+          commands:
+            - back
+- tapOn: "agent 2"
+# The top right of the Terminal actions button: a development build draws the Expo tools
+# button over its centre.
+- tapOn:
+    point: "95%,7%"
+- tapOn:
+    id: "access-open"
+- assertVisible: "This agent has no Links to other Terminals."
+- tapOn: "Add Link…"
+- assertVisible: "Choose a Terminal for this Link"
+- tapOn: "agent 1"
+- assertVisible: "Give this Link?"
+- tapOn:
+    id: "access-confirm-ok"
+- extendedWaitUntil:
+    visible: "Given on Mobile"
+    timeout: 30000
+- tapOn: "May answer Permission Prompts"
+# The sheet names the holder and the target.
+- assertVisible: "Let agent 2 answer Permission Prompts in agent 1?"
+- tapOn:
+    id: "access-confirm-ok"
+# The switch turns on only after the confirmation and the Host's list showing it.
+- extendedWaitUntil:
+    visible:
+      id: "access-link-answer-.*-target"
+      checked: true
+    timeout: 30000
+- assertNotVisible: "Waiting for Host confirmation…"
+- back
+- assertVisible: "Links: 1"

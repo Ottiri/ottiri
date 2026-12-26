@@ -1,0 +1,11 @@
+[package]
+name = "ottiri-buildinfo"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Build identity (commit, uncommitted-changes digest, commit time) for the build scripts of ottiri and ottiri-host."
+
+[dependencies]
+# Already in the tree (ottiri-protocol): the uncommitted-changes digest.
+sha2 = "=0.10.9"

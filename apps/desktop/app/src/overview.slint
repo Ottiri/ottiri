@@ -1,0 +1,330 @@
+// Board and Inbox: the same real sessions, grouped by what their Host reports.
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tone, Theme, Icons, Icon, Action } from "parts.slint";
+
+export struct Item {
+    host: string,
+    id: string,
+    title: string,
+    project: string,
+    path: string,
+    host-name: string,
+    // Empty for a shell.
+    agent: string,
+    state: string,
+    tone: Tone,
+    age: string,
+    // The newest message, and who wrote it.
+    said: string,
+    said-by: string,
+    prompt: string,
+    prompt-line: string,
+    prompt-id: string,
+    options: [string],
+    // Part of the prompt is missing. It cannot be answered here.
+    cut: bool,
+    online: bool,
+    // What the agent asks a person for, and why: a Link or Control.
+    request: string,
+    request-reason: string,
+}
+
+// A heading, or a session below it.
+export struct InboxRow { heading: string, item: Item, selected: bool }
+
+// What an agent asks, and the buttons to answer it.
+export component Decision inherits VerticalLayout {
+    in property <Item> item;
+    in property <bool> answerable;
+    // The height it may have. A long prompt scrolls, so that its buttons stay in view.
+    in property <length> room: 100000px;
+    in-out property <length> content-y <=> scroll.content-y;
+    // How far the prompt can scroll.
+    out property <length> beyond: max(0px, words.preferred-height - scroll.height);
+    callback answer(int);
+    spacing: 12px;
+    Rectangle {
+        height: min(words.preferred-height, max(56px, root.room - answers.preferred-height - root.spacing));
+        background: Theme.bg; border-radius: 6px; clip: true;
+        scroll := Flickable {
+            width: 100%; height: 100%; content-width: self.width; content-height: max(self.height, words.preferred-height);
+            words := VerticalLayout { width: scroll.width; padding: 12px; Text { text: root.item.prompt; color: Theme.fg; font-size: 13px; wrap: word-wrap; } }
+        }
+        if root.beyond > 0px: Rectangle {
+            x: parent.width - 6px; width: 4px; border-radius: 2px; background: Theme.muted;
+            height: max(18px, scroll.height * scroll.height / scroll.content-height);
+            y: (scroll.height - self.height) * clamp(-scroll.content-y / root.beyond, 0, 1);
+        }
+    }
+    // One of both: an explanation where there is nothing to press, or the options.
+    answers := VerticalLayout {
+        spacing: 6px;
+        if root.item.cut || root.item.options.length == 0: Text {
+            text: root.item.cut ? "The prompt is longer than shown here. Read and answer it in the terminal." : "This question can only be answered in the terminal.";
+            color: Theme.amber; font-size: 13px; wrap: word-wrap;
+        }
+        for option[i] in root.item.options: Action {
+            text: option; primary: i == 0; horizontal-stretch: 1; wraps: true; enabled: root.answerable;
+            about: root.item.host + root.item.id + root.item.prompt-id;
+            clicked => { root.answer(i); }
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <Item> item;
+    callback open();
+    callback read();
+    private property <bool> asks: root.item.prompt != "";
+    // Cards can move under a held button. Never open a session that was not pressed.
+    private property <string> pressed-item;
+    height: 118px + (root.item.said != "" && !root.asks ? 22px : 0px) + (root.asks ? 44px : 0px);
+    background: Theme.panel; border-width: 1px; border-radius: 11px;
+    border-color: body.has-hover || footer.has-hover ? #536462 : Theme.line;
+    accessible-role: button;
+    accessible-label: root.item.title + ", " + root.item.state + ", " + root.item.project + ", " + root.item.host-name;
+    accessible-action-default => { root.open(); }
+    body := TouchArea {
+        height: parent.height - 40px; mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.pressed-item = root.item.host + root.item.id; } }
+        clicked => { if root.pressed-item == root.item.host + root.item.id { root.open(); } }
+    }
+    Text { x: 14px; y: 12px; width: parent.width - 110px; text: root.item.project; color: Theme.muted; font-size: 11.5px; overflow: elide; }
+    Text { x: parent.width - 96px; y: 12px; width: 82px; text: root.item.age; color: Theme.muted; font-size: 11.5px; horizontal-alignment: right; }
+    Text { x: 14px; y: 32px; width: parent.width - 28px; text: root.item.title; color: Theme.fg; font-size: 15px; font-weight: 600; letter-spacing: -0.26px; overflow: elide; }
+    HorizontalLayout {
+        x: 14px; y: 56px; height: 18px; width: parent.width - 28px; spacing: 5px;
+        VerticalLayout { alignment: center; Icon { size: 14px; commands: root.item.agent == "" ? Icons.terminal : Icons.agent; tint: Theme.purple; } }
+        Text { text: root.item.agent == "" ? "Shell" : root.item.agent; color: Theme.purple; font-size: 12px; vertical-alignment: center; }
+        Rectangle { width: 6px; }
+        VerticalLayout { alignment: center; Icon { size: 14px; commands: Icons.laptop; } }
+        Text { text: root.item.host-name; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    if root.item.said != "" && !root.asks: Text {
+        x: 14px; y: 78px; width: parent.width - 28px; text: root.item.said-by + ": " + root.item.said;
+        color: #cad7d4; font-size: 12px; overflow: elide;
+    }
+    if root.asks: Rectangle {
+        x: 14px; y: 82px; width: parent.width - 28px; height: 32px; border-radius: 6px; background: Theme.bg; clip: true;
+        Text { x: 9px; width: parent.width - 18px; height: parent.height; text: root.item.prompt-line; color: Theme.fg; font-size: 12px; overflow: elide; vertical-alignment: center; }
+    }
+    Rectangle { y: parent.height - 40px; height: 1px; background: #2b3839; }
+    footer := TouchArea {
+        y: parent.height - 39px; height: 39px; mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.pressed-item = root.item.host + root.item.id; } }
+        clicked => { if root.pressed-item == root.item.host + root.item.id { if root.asks || root.item.request != "" { root.read(); } else { root.open(); } } }
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 14px; spacing: 6px; alignment: start;
+            VerticalLayout { alignment: center; Icon { size: 15px; commands: !root.item.online ? Icons.offline : root.asks ? Icons.question : root.item.tone == Tone.purple ? Icons.progress : root.item.tone == Tone.mint ? Icons.done : Icons.terminal; tint: Theme.tone(root.item.tone); } }
+            Text { text: root.asks ? "Answer prompt" : root.item.request != "" ? "Review request" : root.item.state; color: Theme.tone(root.item.tone); font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Icon { size: 13px; commands: Icons.arrow; tint: Theme.tone(root.item.tone); } }
+        }
+    }
+}
+
+component Lane inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <color> tint;
+    in property <[Item]> items;
+    callback open(string, string);
+    callback read(string, string);
+    HorizontalLayout {
+        x: 2px; y: 0; height: 28px; width: parent.width - 4px; spacing: 8px;
+        VerticalLayout { alignment: center; Icon { size: 17px; commands: root.icon; tint: root.tint; } }
+        Text { text: root.title; color: Theme.fg; font-size: 14px; font-weight: 600; letter-spacing: -0.2px; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: max(20px, count.preferred-width + 10px); height: 20px; border-radius: 6px; background: Theme.raised;
+                count := Text { text: root.items.length; color: Theme.muted; font-size: 12px; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.items.length == 0: Rectangle {
+        y: 40px; height: 62px; border-width: 1px; border-color: Theme.line; border-radius: 10px;
+        Text { text: "No sessions"; color: Theme.muted; font-size: 13px; }
+    }
+    ListView {
+        y: 40px; height: parent.height - self.y;
+        for item in root.items: Rectangle {
+            height: card.height + 12px;
+            card := Card { y: 0; item: item; open => { root.open(item.host, item.id); } read => { root.read(item.host, item.id); } }
+        }
+    }
+}
+
+export component Board inherits Rectangle {
+    in property <[Item]> attention;
+    in property <[Item]> running;
+    in property <[Item]> ready;
+    in property <[Item]> others;
+    callback open(string, string);
+    callback read(string, string);
+    private property <length> pad: clamp(root.width * 0.024, 16px, 48px);
+    background: Theme.bg;
+    Text { x: root.pad; y: 24px; text: "Board"; color: Theme.fg; font-size: 21px; font-weight: 700; letter-spacing: -0.65px; }
+    HorizontalLayout {
+        x: root.pad; y: 72px; width: root.width - 2 * root.pad; height: root.height - self.y; spacing: 19px;
+        Lane { horizontal-stretch: 1; min-width: 0; preferred-width: 0; title: "Attention"; icon: Icons.attention; tint: Theme.amber; items: root.attention; open(host, id) => { root.open(host, id); } read(host, id) => { root.read(host, id); } }
+        Lane { horizontal-stretch: 1; min-width: 0; preferred-width: 0; title: "In progress"; icon: Icons.progress; tint: Theme.purple; items: root.running; open(host, id) => { root.open(host, id); } read(host, id) => { root.read(host, id); } }
+        Lane { horizontal-stretch: 1; min-width: 0; preferred-width: 0; title: "Ready"; icon: Icons.done; tint: Theme.mint; items: root.ready; open(host, id) => { root.open(host, id); } read(host, id) => { root.read(host, id); } }
+        Lane { horizontal-stretch: 1; min-width: 0; preferred-width: 0; title: "Open"; icon: Icons.terminal; tint: Theme.fg; items: root.others; open(host, id) => { root.open(host, id); } read(host, id) => { root.read(host, id); } }
+    }
+}
+
+export component Inbox inherits Rectangle {
+    in property <[InboxRow]> rows;
+    // All, Attention, Ready, Running.
+    in property <[int]> counts;
+    in property <Item> item;
+    // Off for a moment after another prompt appears, so that a click meant for the one
+    // before cannot answer it, and while an answer is on its way.
+    in property <bool> answerable;
+    in-out property <int> filter;
+    callback open(string, string);
+    callback read(string, string);
+    callback answer(string, string, string, int);
+    callback review(string, string);
+    callback changes(string, string);
+    callback filtered();
+    background: Theme.bg;
+    queue := Rectangle {
+        x: 0; width: clamp(root.width * 0.35, 318px, 438px); background: Theme.panel;
+        HorizontalLayout {
+            x: 0; y: 0; width: parent.width; height: 46px; padding-left: 12px; padding-right: 12px; alignment: space-between;
+            for name[i] in ["All", "Attention", "Ready", "Running"]: Rectangle {
+                width: caption.preferred-width + 6px;
+                accessible-role: tab; accessible-label: name; accessible-checked: root.filter == i;
+                caption := HorizontalLayout {
+                    padding-left: 3px; padding-right: 3px; spacing: 5px;
+                    Text { text: name; color: root.filter == i ? Theme.mint : Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.counts[i]; color: root.filter == i ? Theme.mint : Theme.muted; font-size: 11px; vertical-alignment: center; }
+                }
+                if root.filter == i: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.mint; }
+                TouchArea { clicked => { root.filter = i; root.filtered(); } }
+            }
+        }
+        Rectangle { y: 46px; height: 1px; background: Theme.line; }
+        ListView {
+            x: 8px; y: 47px; width: parent.width - 17px; height: parent.height - self.y;
+            for row in root.rows: Rectangle {
+                height: row.heading != "" ? 40px : 84px;
+                if row.heading != "": Text { x: 9px; y: 18px; text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+                if row.heading != "": Rectangle { x: parent.width / 2; y: 25px; width: parent.width / 2; height: 1px; background: Theme.line; }
+                if row.heading == "": Rectangle {
+                    border-radius: 7px; clip: true;
+                    background: row.selected ? #21312f : line.has-hover ? Theme.raised : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.item.title + ", " + row.item.state + ", " + row.item.project + ", " + row.item.host-name;
+                    if row.selected: Rectangle { x: 0; width: 3px; background: Theme.mint; }
+                    Icon { x: 10px; y: 12px; size: 15px; commands: !row.item.online ? Icons.offline : row.item.tone == Tone.amber ? Icons.question : row.item.tone == Tone.purple ? Icons.progress : row.item.tone == Tone.mint ? Icons.done : Icons.terminal; tint: Theme.tone(row.item.tone); }
+                    Text { x: 31px; y: 11px; width: parent.width - 130px; text: row.item.state; color: Theme.tone(row.item.tone); font-size: 12px; font-weight: 600; overflow: elide; }
+                    Text { x: parent.width - 100px; y: 11px; width: 90px; text: row.item.age; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
+                    Text { x: 10px; y: 32px; width: parent.width - 20px; text: row.item.title; color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; }
+                    Text { x: 10px; y: 55px; width: parent.width - 20px; text: row.item.project + " · " + row.item.host-name + " · " + (row.item.agent == "" ? "Shell" : row.item.agent); color: Theme.muted; font-size: 12px; overflow: elide; }
+                    line := TouchArea {
+                        private property <string> pressed-row;
+                        pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.item.host + row.item.id; } }
+                        clicked => { if self.pressed-row == row.item.host + row.item.id { root.read(row.item.host, row.item.id); } }
+                        double-clicked => { if self.pressed-row == row.item.host + row.item.id { root.open(row.item.host, row.item.id); } }
+                    }
+                }
+            }
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    }
+    if root.item.id == "": Text { x: queue.width; width: root.width - self.x; text: root.rows.length == 0 ? "No sessions here" : "Select a session"; color: Theme.muted; font-size: 15px; horizontal-alignment: center; }
+    if root.item.id != "": Rectangle {
+        private property <string> shown: root.item.host + root.item.id + root.item.prompt-id;
+        changed shown => { scroll.content-y = 0; }
+        x: queue.width; width: root.width - self.x; clip: true;
+        scroll := ScrollView {
+        content-width: self.visible-width; content-height: max(self.visible-height, page.preferred-height + 56px);
+        page := VerticalLayout {
+            x: (parent.width - self.width) / 2; y: 28px; width: min(670px, root.width - queue.width - 60px); height: self.preferred-height; spacing: 12px; alignment: start;
+            HorizontalLayout {
+                Text { text: root.item.project; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                Text { text: root.item.age; color: Theme.muted; font-size: 13px; }
+            }
+            Text { text: root.item.title; color: Theme.fg; font-size: 23px; font-weight: 700; letter-spacing: -0.7px; wrap: word-wrap; max-height: 64px; overflow: elide; }
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                VerticalLayout { alignment: center; Icon { size: 14px; commands: root.item.agent == "" ? Icons.terminal : Icons.agent; tint: Theme.purple; } }
+                Text { text: root.item.agent == "" ? "Shell" : root.item.agent; color: Theme.purple; font-size: 12px; vertical-alignment: center; }
+                Rectangle { width: 8px; }
+                VerticalLayout { alignment: center; Icon { size: 14px; commands: Icons.laptop; } }
+                Text { text: root.item.host-name + "   " + root.item.path; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; }
+            }
+            Rectangle { height: 6px; }
+            Rectangle {
+                background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 9px; clip: true;
+                Rectangle { x: 0; width: 3px; background: Theme.tone(root.item.tone); }
+                VerticalLayout {
+                    padding: 16px; padding-left: 19px; spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 9px;
+                        VerticalLayout { alignment: center; Icon { commands: !root.item.online ? Icons.offline : root.item.tone == Tone.amber ? Icons.question : root.item.tone == Tone.purple ? Icons.progress : root.item.tone == Tone.mint ? Icons.done : Icons.terminal; tint: Theme.tone(root.item.tone); } }
+                        Text { text: root.item.prompt != "" ? root.item.agent + " asks for your decision" : root.item.state; color: Theme.tone(root.item.tone); font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
+                    }
+                    if root.item.prompt != "": Decision {
+                        item: root.item; answerable: root.answerable;
+                        answer(option) => { root.answer(root.item.host, root.item.id, root.item.prompt-id, option); }
+                    }
+                    if root.item.request != "": Rectangle {
+                        background: Theme.bg; border-radius: 6px;
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px;
+                            Text { text: root.item.request; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+                            Text { text: root.item.request-reason; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start; spacing: 8px;
+                        if root.item.request != "": Action { text: "Review request"; primary: root.item.prompt == ""; clicked => { root.review(root.item.host, root.item.id); } }
+                        Action { text: "Open terminal"; icon: Icons.terminal; clicked => { root.open(root.item.host, root.item.id); } }
+                        if root.item.online: Action { text: "View changes"; icon: Icons.folder; clicked => { root.changes(root.item.host, root.item.id); } }
+                    }
+                }
+            }
+            if root.item.said != "": Text { text: "LATEST MESSAGE"; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+            if root.item.said != "": VerticalLayout {
+                spacing: 4px;
+                Text { text: root.item.said-by; color: Theme.fg; font-size: 13px; font-weight: 600; }
+                Text { text: root.item.said; color: Theme.fg; font-size: 14px; wrap: word-wrap; }
+            }
+        }
+        }
+    }
+}
+
+export component Dock inherits Rectangle {
+    in property <int> view;
+    in property <int> waiting;
+    in property <int> unseen;
+    callback show(int);
+    height: 62px; background: #0b1011;
+    Rectangle { y: 0; height: 1px; background: #293535; }
+    Rectangle {
+        width: row.preferred-width; height: 44px; background: #1a2325; border-width: 1px; border-color: #364345; border-radius: 15px;
+        row := HorizontalLayout {
+            padding: 5px; spacing: 2px;
+            for entry[i] in [{ name: "Board", icon: Icons.board }, { name: "Inbox", icon: Icons.inbox }, { name: "Terminals", icon: Icons.terminal }]: Rectangle {
+                private property <bool> chosen: root.view == i;
+                width: inner.preferred-width; border-radius: 10px;
+                background: self.chosen ? #c9ecdc : over.has-hover ? #324040 : transparent;
+                accessible-role: tab; accessible-label: entry.name; accessible-checked: self.chosen;
+                accessible-action-default => { root.show(i); }
+                inner := HorizontalLayout {
+                    padding-left: 15px; padding-right: 15px; spacing: 7px;
+                    VerticalLayout { alignment: center; Icon { commands: entry.icon; tint: chosen ? #102a23 : #c0cfcb; } }
+                    Text { text: entry.name; color: chosen ? #102a23 : #c0cfcb; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    if i == 1 && root.waiting == 0 && root.unseen > 0: Text { text: root.unseen; color: chosen ? #102a23 : Theme.mint; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    if i == 1 && root.waiting > 0: Text { text: root.waiting; color: chosen ? #102a23 : Theme.amber; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                }
+                over := TouchArea { clicked => { root.show(i); } }
+            }
+        }
+    }
+}

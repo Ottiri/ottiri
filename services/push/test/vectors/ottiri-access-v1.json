@@ -1,0 +1,152 @@
+{
+  "description": "POST /v2/access of the Push Gateway (ACCESS.md). cases: the bytes a Desktop signs. message = ASCII(context) || ASCII(request), where request is the base64url string exactly as sent (requestJson, UTF-8, unpadded). sig = Ed25519(seed, message). seed is hex; signKey, request, message and sig are unpadded base64url. Ed25519 is deterministic, so sig is exact. codes: what a person types, its canonical form (null: not an access code), the b64u SHA-256 of the canonical form (what OWNER_CODE_HASH holds for an owner code) and how the gateway prints it.",
+  "context": "ottiri-access-v1\n",
+  "cases": [
+    {
+      "name": "pass",
+      "seed": "0707070707070707070707070707070707070707070707070707070707070707",
+      "signKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000000,\"op\":{\"type\":\"pass\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDAsIm9wIjp7InR5cGUiOiJwYXNzIn19",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURBc0ltOXdJanA3SW5SNWNHVWlPaUp3WVhOekluMTk",
+      "sig": "pTMzENZShVDPUNnuGsuvGS7h4qY8GDxY-lHxUhEwD5Fun_bCvL94YQKy62TAOszHiuKOvwrrZ0ejGo9GGw1gAg"
+    },
+    {
+      "name": "redeem, as typed",
+      "seed": "0707070707070707070707070707070707070707070707070707070707070707",
+      "signKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000001,\"op\":{\"type\":\"redeem\",\"code\":\"ott oi23 4567 89ab cdef\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDEsIm9wIjp7InR5cGUiOiJyZWRlZW0iLCJjb2RlIjoib3R0IG9pMjMgNDU2NyA4OWFiIGNkZWYifX0",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURFc0ltOXdJanA3SW5SNWNHVWlPaUp5WldSbFpXMGlMQ0pqYjJSbElqb2liM1IwSUc5cE1qTWdORFUyTnlBNE9XRmlJR05rWldZaWZYMA",
+      "sig": "x9Pi97l0IfUGw6DzWokP_keChOO8tzSvLtaPPFyAoyYkVHAJJgH8OjAuWT7T183Oypcz3GjkeybxJiNH26hJCQ"
+    },
+    {
+      "name": "list",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000002,\"op\":{\"type\":\"list\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDIsIm9wIjp7InR5cGUiOiJsaXN0In19",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURJc0ltOXdJanA3SW5SNWNHVWlPaUpzYVhOMEluMTk",
+      "sig": "r5N13-bNYkEsJyaefyAB-YquHF7UQaaqtcQOrSreWBJD_fdMyA71Iq-bvEgs_dgzKF5SlY2L8W34V2wShc6jAQ"
+    },
+    {
+      "name": "create for 30 days",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000003,\"op\":{\"type\":\"create\",\"id\":\"EREREREREREREREREREREQ\",\"label\":\"Jonas\",\"length\":2592000,\"code\":\"OTT-0123-4567-89AB-CDEF\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDMsIm9wIjp7InR5cGUiOiJjcmVhdGUiLCJpZCI6IkVSRVJFUkVSRVJFUkVSRVJFUkVSRVEiLCJsYWJlbCI6IkpvbmFzIiwibGVuZ3RoIjoyNTkyMDAwLCJjb2RlIjoiT1RULTAxMjMtNDU2Ny04OUFCLUNERUYifX0",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURNc0ltOXdJanA3SW5SNWNHVWlPaUpqY21WaGRHVWlMQ0pwWkNJNklrVlNSVkpGVWtWU1JWSkZVa1ZTUlZKRlVrVlNSVkVpTENKc1lXSmxiQ0k2SWtwdmJtRnpJaXdpYkdWdVozUm9Jam95TlRreU1EQXdMQ0pqYjJSbElqb2lUMVJVTFRBeE1qTXRORFUyTnkwNE9VRkNMVU5FUlVZaWZYMA",
+      "sig": "64qkgCbsB6-nk7YR1WKwz8jEJv-x15rvv7yudnYcEzX2PBzZLj5e1SjEsBzWwzCKZL5CMW4VqQMbgSiVWlw4BQ"
+    },
+    {
+      "name": "create for life, a label outside ASCII",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000004,\"op\":{\"type\":\"create\",\"id\":\"EREREREREREREREREREREQ\",\"label\":\"Jörg 😀\",\"length\":null,\"code\":\"OTT-0123-4567-89AB-CDEF\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDQsIm9wIjp7InR5cGUiOiJjcmVhdGUiLCJpZCI6IkVSRVJFUkVSRVJFUkVSRVJFUkVSRVEiLCJsYWJlbCI6IkrDtnJnIPCfmIAiLCJsZW5ndGgiOm51bGwsImNvZGUiOiJPVFQtMDEyMy00NTY3LTg5QUItQ0RFRiJ9fQ",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURRc0ltOXdJanA3SW5SNWNHVWlPaUpqY21WaGRHVWlMQ0pwWkNJNklrVlNSVkpGVWtWU1JWSkZVa1ZTUlZKRlVrVlNSVkVpTENKc1lXSmxiQ0k2SWtyRHRuSm5JUENmbUlBaUxDSnNaVzVuZEdnaU9tNTFiR3dzSW1OdlpHVWlPaUpQVkZRdE1ERXlNeTAwTlRZM0xUZzVRVUl0UTBSRlJpSjlmUQ",
+      "sig": "Tx_zrwM53hD6WK8A5XkwP60zs1AbBoZ8_omX5Qc-OF3eNC39BNK87kRmbzEcbf8xxyrmZOOeVs11C_t2w7jWAQ"
+    },
+    {
+      "name": "set label and end",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000005,\"op\":{\"type\":\"set\",\"id\":\"EREREREREREREREREREREQ\",\"label\":\"Jonas B.\",\"endsAt\":1798761600}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDUsIm9wIjp7InR5cGUiOiJzZXQiLCJpZCI6IkVSRVJFUkVSRVJFUkVSRVJFUkVSRVEiLCJsYWJlbCI6IkpvbmFzIEIuIiwiZW5kc0F0IjoxNzk4NzYxNjAwfX0",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURVc0ltOXdJanA3SW5SNWNHVWlPaUp6WlhRaUxDSnBaQ0k2SWtWU1JWSkZVa1ZTUlZKRlVrVlNSVkpGVWtWU1JWRWlMQ0pzWVdKbGJDSTZJa3B2Ym1GeklFSXVJaXdpWlc1a2MwRjBJam94TnprNE56WXhOakF3Zlgw",
+      "sig": "hjhaB1Hj2b_7eyQOFzCs8u0p6qV2n9zSO78NPGomhATF9tlLgOuU9AJUeP48aGcQPaV6o2D7x_NZIHXuVVKTCQ"
+    },
+    {
+      "name": "revoke",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000006,\"op\":{\"type\":\"revoke\",\"id\":\"EREREREREREREREREREREQ\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDYsIm9wIjp7InR5cGUiOiJyZXZva2UiLCJpZCI6IkVSRVJFUkVSRVJFUkVSRVJFUkVSRVEifX0",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURZc0ltOXdJanA3SW5SNWNHVWlPaUp5WlhadmEyVWlMQ0pwWkNJNklrVlNSVkpGVWtWU1JWSkZVa1ZTUlZKRlVrVlNSVkVpZlgw",
+      "sig": "y7BvnzQZiQfbweKp0HJzGFM0Yd43saTTNODYj_ESLsTq3cfTw3u3a3_B_EB4ygtEg4e0gY0kyvd6fcg1KX-sBQ"
+    },
+    {
+      "name": "delete",
+      "seed": "0909090909090909090909090909090909090909090909090909090909090909",
+      "signKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+      "requestJson": "{\"v\":1,\"ringId\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU\",\"at\":1796000007,\"op\":{\"type\":\"delete\",\"id\":\"EREREREREREREREREREREQ\"}}",
+      "request": "eyJ2IjoxLCJyaW5nSWQiOiJwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFVIiwiYXQiOjE3OTYwMDAwMDcsIm9wIjp7InR5cGUiOiJkZWxldGUiLCJpZCI6IkVSRVJFUkVSRVJFUkVSRVJFUkVSRVEifX0",
+      "message": "b3R0aXJpLWFjY2Vzcy12MQpleUoySWpveExDSnlhVzVuU1dRaU9pSndZVmRzY0dGWGJIQmhWMnh3WVZkc2NHRlhiSEJoVjJ4d1lWZHNjR0ZYYkhCaFYyeHdZVmRzY0dGVklpd2lZWFFpT2pFM09UWXdNREF3TURjc0ltOXdJanA3SW5SNWNHVWlPaUprWld4bGRHVWlMQ0pwWkNJNklrVlNSVkpGVWtWU1JWSkZVa1ZTUlZKRlVrVlNSVkVpZlgw",
+      "sig": "E085S0jZuHt40DH-PqO-z3anHGnnsjCRJerB3ma_nIjrfpD9NJVfnioIWwbXjb7Eg7COXiUNFnKF8KHzhP-5Cg"
+    }
+  ],
+  "codes": [
+    {
+      "typed": "OTT-0123-4567-89AB-CDEF",
+      "canonical": "OTT0123456789ABCDEF",
+      "hash": "bKH_kPKxZd0zk5GrHQnSBiipN_xBiuWvogRNid84XTQ",
+      "display": "OTT-0123-4567-89AB-CDEF"
+    },
+    {
+      "typed": "ott-ghjk-mnpq-rstv-wxyz",
+      "canonical": "OTTGHJKMNPQRSTVWXYZ",
+      "hash": "y1hvhJgQPu-CvdfIc6rWUfPot_M6tp1dB6wGiZRJvHc",
+      "display": "OTT-GHJK-MNPQ-RSTV-WXYZ"
+    },
+    {
+      "typed": "  OTT0123 4567 89ab-CDEF\n",
+      "canonical": "OTT0123456789ABCDEF",
+      "hash": "bKH_kPKxZd0zk5GrHQnSBiipN_xBiuWvogRNid84XTQ",
+      "display": "OTT-0123-4567-89AB-CDEF"
+    },
+    {
+      "typed": "0tt-Oo00-IiLl-1111-ZZZZ",
+      "canonical": "OTT000011111111ZZZZ",
+      "hash": "6law_4BmHtphbA2FZlbvmi724m5tSURki8Fk5IiVZTA",
+      "display": "OTT-0000-1111-1111-ZZZZ"
+    },
+    {
+      "typed": "",
+      "canonical": null
+    },
+    {
+      "typed": "OTT",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-0123-4567-89AB-CDE",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-0123-4567-89AB-CDEF0",
+      "canonical": null
+    },
+    {
+      "typed": "0123-4567-89AB-CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "XTT-0123-4567-89AB-CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-U123-4567-89AB-CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT_0123_4567_89AB_CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT–0123–4567–89AB–CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-ı123-4567-89AB-CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-ſ123-4567-89AB-CDEF",
+      "canonical": null
+    },
+    {
+      "typed": "OTT-0123-4567-89AB-CDE*",
+      "canonical": null
+    }
+  ]
+}

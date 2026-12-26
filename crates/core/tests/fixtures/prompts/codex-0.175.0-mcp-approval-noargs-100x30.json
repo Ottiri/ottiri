@@ -1,0 +1,23 @@
+{
+  "agent": "codex",
+  "version": "0.175.0",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": true,
+  "source": "rebuilt row by row from a screenshot of codex-cli 0.175.0 calling ottiri_whoami in an Ottiri Terminal; not a PTY recording: Codex's approval of an MCP tool call WITHOUT arguments, where the options follow the question at once (no argument rows, no blank row)",
+  "expect": {
+    "textContains": [
+      "Field 1/1",
+      "Allow the ottiri MCP server to run tool \"ottiri_whoami\"?"
+    ],
+    "options": [
+      "Allow",
+      "Allow for this session",
+      "Always allow",
+      "Cancel"
+    ]
+  },
+  "composer": false,
+  "images": null,
+  "input": ""
+}

@@ -1,0 +1,738 @@
+"""Linux only: several real terminals in one workspace window, on its own Xvfb server.
+
+`daily` covers keys, hidden output, reopening and End. `faults` covers a Host that dies under
+an open window, mouse use, the project filter, many sessions and sustained output. `remote`
+covers two Hosts of other accounts behind a fake `ssh` that only changes accounts."""
+import argparse
+import contextlib
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess as sp
+import tempfile
+import time
+import zlib
+
+from pair import display_number, state_of, stop, wait_for
+
+
+def png(framebuffer, target):
+    """Save Xvfb's own 24-bit XWD framebuffer without an image tool."""
+    data = framebuffer.read_bytes()
+    head = struct.unpack('>25I', data[:100])
+    size, width, height, stride, colors = head[0], head[4], head[5], head[12], head[19]
+    pixels = data[size + colors * 12:]
+    rows = bytearray()
+    for y in range(height):
+        line = pixels[y * stride:y * stride + width * 4]
+        row = bytearray(width * 3)
+        row[0::3], row[1::3], row[2::3] = line[2::4], line[1::4], line[0::4]
+        rows += b'\0' + row
+
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    target.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 2, 0, 0, 0))
+                       + chunk(b'IDAT', zlib.compress(bytes(rows))) + chunk(b'IEND', b''))
+
+
+class Desk:
+    """One window, its own Host and its own display. Everything lives below `tmp`."""
+
+    def __init__(self, tmp, viewer, daemon, shots):
+        home, runtime, self.screen, pair = (tmp/name for name in ('home', 'runtime', 'screen', 'pair'))
+        self.tmp, self.shots, self.window, self.hosts = tmp, shots, None, []
+        for path in (home, runtime, self.screen, pair):
+            path.mkdir(mode=0o700)
+        for source in (viewer, daemon):
+            shutil.copy2(source, pair/source.name)
+        self.daemon = pair/daemon.name
+        env = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH') if key in os.environ}
+        self.env = env | {'HOME': str(home), 'XDG_RUNTIME_DIR': str(runtime), 'SHELL': '/bin/sh',
+                          'LANG': 'C.UTF-8', 'OTTIRI_LOCAL_RELAY': '1'}
+        self.profile = tmp/'profile'
+        self.command = [str(pair/viewer.name), '--profile', str(self.profile)]
+        read, write = os.pipe()
+        self.display_log = tmp/'display.log'
+        self.xvfb = sp.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '1440x900x24', '-fbdir',
+                              str(self.screen), '-nolisten', 'tcp'], pass_fds=[write],
+                             stderr=self.display_log.open('wb'))
+        os.close(write)
+        self.env['DISPLAY'] = ':' + display_number(read)
+        os.close(read)
+
+    def close(self):
+        if self.xvfb.poll() is not None:
+            print('Xvfb ended early:', self.xvfb.returncode, self.display_log.read_text(errors='replace')[-2000:])
+        stop(self.window)
+        # The window may have started a Host that the test never asked for.
+        with contextlib.suppress(OSError, ValueError, IndexError, AssertionError):
+            self.host_pid()
+        for number, wait in ((signal.SIGTERM, 3), (signal.SIGKILL, 3)):
+            for host in self.hosts:
+                with contextlib.suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(host, number)
+            for host in self.hosts:
+                select.select([host], [], [], wait)
+        for host in self.hosts:
+            os.close(host)
+        stop(self.xvfb)
+
+    def host_pid(self):
+        """The Host of this profile. It is remembered so that close() stops it."""
+        pid = int((state_of(self.profile/'home')/'run/daemon.endpoint').read_bytes().splitlines()[0])
+        assert Path(f'/proc/{pid}/exe').samefile(self.daemon)
+        self.hosts.append(os.pidfd_open(pid))
+        return pid
+
+    def xd(self, *args):
+        return sp.check_output(['xdotool', *map(str, args)], env=self.env, text=True, timeout=15).strip()
+
+    def listing(self):
+        lines = sp.check_output(self.command + ['list'], env=self.env, timeout=10, text=True).splitlines()
+        return [line.split('\t')[0] for line in lines]
+
+    def windows(self):
+        found = sp.run(['xdotool', 'search', '--onlyvisible', '--name', 'Ottiri'], env=self.env, text=True,
+                       capture_output=True, timeout=10)
+        return found.stdout.split()
+
+    def open(self):
+        self.window = sp.Popen(self.command, env=self.env, cwd=self.tmp)
+        win = wait_for(self.windows, 'workspace window', self.window)[0]
+        self.host_pid()
+        self.xd('windowsize', '--sync', win, 1440, 900)
+        self.xd('windowfocus', '--sync', win)
+        time.sleep(.4)
+
+    def submit(self, text):
+        self.xd('type', '--delay', 8, '--', text)
+        self.xd('key', 'Return')
+
+    def click(self, x, y):
+        self.xd('mousemove', x, y, 'sleep', '.05', 'click', 1)
+        time.sleep(.3)
+
+    def shot(self, name):
+        if self.shots:
+            time.sleep(.4)
+            png(self.screen/'Xvfb_screen0', self.shots/f'{name}.png')
+
+    def ink(self, x, y, width, height):
+        """How many bright pixels an area of the window has."""
+        data = (self.screen/'Xvfb_screen0').read_bytes()
+        head = struct.unpack('>25I', data[:100])
+        start = head[0] + head[19] * 12
+        line = lambda at: data[start + at * head[12] + x * 4:start + at * head[12] + (x + width) * 4]
+        return sum(value > 150 for at in range(y, y + height) for value in line(at)[1::4])
+
+    def says(self, text):
+        """Wait for a text that this window has not shown before, in its memory."""
+        def find():
+            with open(f'/proc/{self.window.pid}/maps') as maps, open(f'/proc/{self.window.pid}/mem', 'rb', 0) as memory:
+                for line in maps:
+                    span, rights = line.split()[:2]
+                    if rights.startswith('rw') and '[v' not in line:
+                        first, last = (int(part, 16) for part in span.split('-'))
+                        with contextlib.suppress(OSError, ValueError, OverflowError):
+                            memory.seek(first)
+                            if text.encode() in memory.read(last - first):
+                                return True
+            return False
+        wait_for(find, f'"{text}" in the window', self.window)
+
+    def create(self, project):
+        before = len(self.listing())
+        self.xd('key', 'ctrl+shift+t')
+        time.sleep(.3)
+        self.xd('key', 'ctrl+a')
+        self.xd('type', '--delay', 8, '--', project)
+        # Folder, Claude, Codex, Pi, Shell. The window remembers the last choice.
+        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        if before == 0:
+            self.shot('new-session')
+        self.xd('key', 'Return')
+        wait_for(lambda: len(self.listing()) == before + 1, 'new session', self.window)
+        time.sleep(.5)
+
+    def create_on(self, back, folder):
+        """Choose the Host `back` Tab stops before the folder, then type the project."""
+        self.xd('key', 'ctrl+shift+t')
+        time.sleep(.4)
+        self.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.2')
+        self.xd('key', 'ctrl+a')
+        self.xd('type', '--delay', 8, '--', folder)
+        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        self.shot('new-on-host')
+        self.xd('key', 'Return')
+        time.sleep(1.5)
+        where, pid = self.shell()
+        assert where == folder, f'{where} instead of {folder}'
+        return pid
+
+    def shell(self):
+        """(folder, PID) of the shell that receives what is typed now."""
+        receipt = self.tmp/'receipt'
+        self.submit(f'echo $PWD $$ > {receipt}.tmp; mv {receipt}.tmp {receipt}')
+        wait_for(receipt.exists, 'shell in the visible terminal', self.window)
+        folder, pid = receipt.read_text().split()
+        receipt.unlink()
+        return Path(folder), int(pid)
+
+
+def folders(tmp, *names):
+    for name in names:
+        (tmp/name).mkdir(mode=0o700)
+    return [tmp/name for name in names]
+
+
+def daily(desk):
+    first, second = folders(desk.tmp, 'riverbank', 'beacon')
+    desk.open()
+    desk.shot('empty')
+    desk.create(first)
+    a = desk.shell()
+    desk.create(second)
+    b = desk.shell()
+    assert (a[0], b[0]) == (first, second) and a[1] != b[1]
+    assert len(desk.windows()) == 1, 'a terminal opened its own window'
+    print('PASS: two projects, two shells, one window')
+
+    # Leave output running in a hidden terminal, then come back to it.
+    desk.submit('i=0; while [ $i -lt 20000 ]; do i=$((i+1)); echo "line $i"; done; touch burst')
+    desk.xd('key', 'ctrl+Page_Down')
+    assert desk.shell() == a
+    wait_for((second/'burst').exists, 'hidden output', desk.window)
+    desk.submit('echo visible again')
+    desk.shot('first')
+    desk.xd('key', 'ctrl+Page_Up')
+    assert desk.shell() == b
+    desk.submit('stty size > size')
+    wait_for(lambda: (second/'size').exists() and (second/'size').read_text(), 'PTY size', desk.window)
+    rows, cols = map(int, (second/'size').read_text().split())
+    assert rows > 30 and cols > 90, f'the PTY does not fill the pane: {cols}x{rows}'
+    desk.shot('second')
+    print(f'PASS: hidden output, switching both ways, {cols}x{rows} cells')
+
+    desk.submit('clear; echo copied-from-pane')
+    time.sleep(.4)
+    # First cell of the pane: right of the sidebar, below heading and strip.
+    desk.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 420, 205, 'mousemove', 492, 205, 'mouseup', 1)
+    desk.xd('key', 'ctrl+c')
+    copied = sp.check_output(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5)
+    assert copied == b'copied-from-pane', copied
+    sp.run(['xclip', '-selection', 'clipboard', '-i'], input=b'touch pasted', env=desk.env, check=True, timeout=5)
+    desk.xd('key', 'ctrl+v', 'Return')
+    wait_for((second/'pasted').exists, 'paste', desk.window)
+    desk.xd('windowsize', '--sync', desk.windows()[0], 1000, 600)
+    time.sleep(.5)
+    desk.submit('stty size > smaller')
+    wait_for(lambda: (second/'smaller').exists() and (second/'smaller').read_text(), 'new PTY size', desk.window)
+    small = tuple(map(int, (second/'smaller').read_text().split()))
+    assert small[0] < rows and small[1] < cols, f'{small} after shrinking from {(rows, cols)}'
+    desk.shot('small')
+    print(f'PASS: copy, paste, resize to {small[1]}x{small[0]} cells')
+
+    stop(desk.window)
+    desk.open()
+    reopened = set()
+    for _ in range(2):
+        desk.xd('key', 'ctrl+Page_Down')
+        time.sleep(.6)
+        reopened.add(desk.shell())
+    assert reopened == {a, b}, 'reopening the window replaced a shell'
+    print('PASS: a new window shows the same two processes')
+
+    desk.xd('key', 'ctrl+shift+w')
+    time.sleep(.3)
+    desk.shot('end')
+    assert len(desk.listing()) == 2, 'End must ask first'
+    desk.xd('key', 'Escape')
+    time.sleep(.2)
+    assert len(desk.listing()) == 2, 'Escape must not end anything'
+    desk.xd('key', 'ctrl+shift+w', 'Tab', 'Return')
+    wait_for(lambda: len(desk.listing()) == 1, 'confirmed End', desk.window)
+    print('PASS: End asks first and ends exactly one session')
+
+
+def cpu(pid, seconds):
+    """CPU use of a process: total, then its busiest threads as text."""
+    def sample():
+        used = {}
+        for task in Path(f'/proc/{pid}/task').iterdir():
+            name, fields = (task/'stat').read_text().split('(', 1)[1].rsplit(')', 1)
+            fields = fields.split()
+            used[task.name, name] = (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+        return used
+    before, start = sample(), time.monotonic()
+    time.sleep(seconds)
+    after, elapsed = sample(), time.monotonic() - start
+    load = {task: (value - before.get(task, 0)) / elapsed for task, value in after.items()}
+    busiest = sorted(load.items(), key=lambda item: -item[1])[:3]
+    return sum(load.values()), ', '.join(f'{name} {value:.0%}' for (_, name), value in busiest)
+
+
+OPENER = '''#!/bin/sh
+printf '%s\\n' "$#" "$@" >> "$TEST_LINKS"
+'''
+
+
+def links(desk, tmp):
+    """Replace the desktop's opener with one that only writes down what it gets."""
+    tools, = folders(tmp, 'opener')
+    (tools/'xdg-open').write_text(OPENER)
+    (tools/'xdg-open').chmod(0o700)
+    log = tmp/'links'
+    log.touch()
+    desk.env |= {'PATH': f'{tools}:{desk.env["PATH"]}', 'TEST_LINKS': str(log)}
+    return lambda: log.read_text().splitlines()
+
+
+def cell(column, row):
+    """The middle of a cell of the terminal, at the usual text size."""
+    return 352 + 9 * column, 205 + 18 * row
+
+
+def picture(desk, name, side=None):
+    """Put an image into the clipboard, as a screenshot tool does. `side`: a large one that
+    does not compress."""
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    width, height = (side, side) if side else (40, 30)
+    rows = b''.join(b'\0' + (os.urandom(3 * side) if side else bytes([row, 80, 160]) * 40) for row in range(height))
+    file = desk.tmp/name
+    file.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 2, 0, 0, 0))
+                     + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    sp.run(['xclip', '-selection', 'clipboard', '-t', 'image/png', '-i', str(file)], env=desk.env, check=True, timeout=5,
+           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+def is_picture(file):
+    data = file.read_bytes()
+    return data.startswith(b'\x89PNG') and struct.unpack('>2I', data[16:24]) == (40, 30)
+
+
+def mouse(desk):
+    project, = folders(desk.tmp, 'riverbank')
+    opened = links(desk, desk.tmp)
+    desk.open()
+    desk.create(project)
+
+    # The program gets clicks and drags, and Shift keeps them for the window.
+    desk.submit("clear; stty raw -echo min 0 time 40; printf '\\033[?1002h\\033[?1006h'; cat > got.part; "
+                "printf '\\033[?1002l\\033[?1006l'; stty sane; mv got.part got")
+    time.sleep(.7)
+    desk.xd('mousemove', *cell(4, 2), 'click', 1, 'mousemove', *cell(6, 3), 'mousedown', 3, 'mousemove', *cell(9, 3),
+            'mouseup', 3)
+    desk.xd('keydown', 'shift', 'mousemove', *cell(1, 5), 'mousedown', 1, 'mousemove', *cell(8, 5), 'mouseup', 1,
+            'keyup', 'shift')
+    wait_for((project/'got').exists, 'mouse reports', desk.window)
+    got = (project/'got').read_bytes().decode()
+    assert got.startswith('\x1b[<0;5;3M\x1b[<0;5;3m\x1b[<2;7;4M') and got.endswith('\x1b[<2;10;4m'), repr(got)
+    assert '\x1b[<34;10;4M' in got and ';6M' not in got, repr(got)
+    print('PASS: a program gets clicks and drags; Shift keeps them for the window')
+
+    desk.submit('clear; echo "first (made/by-mouse.txt) last"')
+    time.sleep(.5)
+    desk.xd('mousemove', *cell(12, 0), 'click', '--repeat', 2, '--delay', 60, 1)
+    desk.shot('word')
+    wait_for(lambda: sp.run(['xclip', '-selection', 'primary', '-o'], env=desk.env, timeout=5, capture_output=True).stdout
+             == b'made/by-mouse.txt', 'the selected word', desk.window)
+    desk.xd('type', '--delay', 8, '--', 'mkdir -p made; touch ')
+    desk.xd('mousemove', *cell(40, 10), 'click', 2, 'sleep', '.5', 'key', 'Return')
+    wait_for((project/'made/by-mouse.txt').exists, 'the word pasted with the middle button', desk.window)
+    desk.submit('clear; echo touch by-line')
+    time.sleep(.5)
+    desk.xd('mousemove', *cell(3, 0), 'click', '--repeat', 3, '--delay', 60, 1, 'key', 'ctrl+c', 'sleep', '.3')
+    desk.xd('mousemove', *cell(40, 10), 'click', 3, 'sleep', '.5', 'key', 'Return')
+    wait_for((project/'by-line').exists, 'the line pasted with the right button', desk.window)
+    print('PASS: double click takes a word, triple click a line; both paste with the mouse')
+
+    # A selection keeps its text while output moves it.
+    clip = lambda: sp.run(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5, capture_output=True).stdout
+    desk.submit('clear; echo rm safe-words; (sleep 2; seq 60) &')
+    time.sleep(.6)
+    desk.xd('mousemove', *cell(4, 0), 'click', '--repeat', 2, '--delay', 60, 1, 'sleep', '2.5')
+    desk.shot('moved')
+    desk.xd('key', 'ctrl+c', 'sleep', '.4')
+    assert clip() == b'safe-words', clip()
+    # Typing ends a selection: Ctrl+C interrupts again.
+    desk.submit('clear; echo rm other-words')
+    time.sleep(.5)
+    desk.xd('mousemove', *cell(4, 0), 'click', '--repeat', 2, '--delay', 60, 1)
+    desk.submit('sleep 100')
+    desk.xd('sleep', '.4', 'key', 'ctrl+c')
+    desk.submit('touch interrupted')
+    wait_for((project/'interrupted').exists, 'the interrupt after typing', desk.window)
+    assert clip() == b'safe-words', clip()
+    print('PASS: a selection stays with its text, and typing ends it')
+
+    # A program without bracketed paste gets several lines only after a decision.
+    sp.run(['xclip', '-selection', 'clipboard', '-i'], input=b'one\ntwo\n', env=desk.env, check=True, timeout=5)
+    desk.submit('cat > lines')
+    time.sleep(.5)
+    desk.xd('key', 'ctrl+v', 'sleep', '.6')
+    desk.shot('paste-question')
+    desk.xd('key', 'Return', 'sleep', '.4')  # Cancel has the focus.
+    assert (project/'lines').read_bytes() == b''
+    desk.xd('key', 'ctrl+v', 'sleep', '.6', 'key', 'Tab', 'key', 'Return', 'sleep', '.4')
+    desk.shot('paste-done')
+    desk.xd('key', 'ctrl+d')
+    wait_for(lambda: (project/'lines').read_bytes() == b'one\ntwo\n', 'the pasted lines', desk.window)
+    print('PASS: several lines are pasted into a plain program only after a decision')
+
+    # The wheel in a full-screen program without the mouse, and its copy to the clipboard.
+    desk.submit("clear; stty raw -echo min 0 time 30; printf '\\033[?1049h\\033]52;c;ZnJvbS1hLXByb2dyYW0=\\007'; "
+                "cat > wheel.part; printf '\\033[?1049l'; stty sane; mv wheel.part wheel")
+    time.sleep(.7)
+    desk.xd('mousemove', *cell(5, 5), 'click', 4)
+    wait_for((project/'wheel').exists, 'the wheel', desk.window)
+    keys = (project/'wheel').read_bytes()
+    assert keys and not keys.replace(b'\x1b[A', b''), keys
+    assert clip() == b'from-a-program', clip()
+    print('PASS: the wheel moves a full-screen program, and a program can copy')
+
+    desk.submit("clear; echo 'see https://e.test/a?b=1&c=$(touch bad), ok'; "
+                "printf '\\033]8;;https://e.test/hidden\\033\\\\name\\033]8;;\\033\\\\ "
+                "\\033]8;;file:///etc/passwd\\033\\\\file\\033]8;;\\033\\\\\\n'")
+    time.sleep(.7)
+    desk.click(*cell(8, 0))
+    assert not opened(), 'a click without Ctrl opened a link'
+    for at in ((8, 0), (1, 1), (6, 1)):
+        desk.xd('keydown', 'ctrl', 'mousemove', *cell(*at), 'click', 1, 'keyup', 'ctrl', 'sleep', '.5')
+    desk.shot('links')
+    assert opened() == ['1', 'https://e.test/a?b=1&c=$(touch', '1', 'https://e.test/hidden'], opened()
+    assert not (project/'bad').exists()
+    desk.submit('"$BROWSER" https://e.test/from-a-program; "$BROWSER" file:///etc/passwd; echo $? > refused')
+    wait_for((project/'refused').exists, 'the second link refused', desk.window)
+    wait_for(lambda: opened()[4:] == ['1', 'https://e.test/from-a-program'], 'the link of a program', desk.window)
+    assert (project/'refused').read_text() != '0\n'
+    print('PASS: Ctrl+click and programs open web links, as one argument; nothing else opens')
+
+    picture(desk, 'shot.png')
+    desk.xd('type', '--delay', 8, '--', 'cp ')
+    desk.xd('key', 'ctrl+v', 'sleep', '1.5')
+    desk.shot('image')
+    desk.submit('pasted.png')
+    wait_for((project/'pasted.png').exists, 'the pasted image', desk.window)
+    assert is_picture(project/'pasted.png')
+    print('PASS: an image in the clipboard is pasted as a file')
+
+    # Another format goes as it is.
+    jpeg = desk.tmp/'photo.jpg'
+    jpeg.write_bytes(b'\xff\xd8\xff\xe0\0\x10JFIF\0' + bytes(range(256)) + b'\xff\xd9')
+    sp.run(['xclip', '-selection', 'clipboard', '-t', 'image/jpeg', '-i', str(jpeg)], env=desk.env, check=True, timeout=5,
+           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    desk.xd('type', '--delay', 8, '--', 'cp ')
+    desk.xd('key', 'ctrl+v')
+    desk.submit('pasted.jpg')
+    wait_for((project/'pasted.jpg').exists, 'the pasted JPEG', desk.window)
+    time.sleep(.3)
+    assert (project/'pasted.jpg').read_bytes() == jpeg.read_bytes()
+
+    # xclip sends more than about 1 MB in parts, as many programs do.
+    picture(desk, 'large.png', 1500)
+    desk.xd('type', '--delay', 8, '--', 'cp ')
+    # No pause: what is typed right after it must wait for the image.
+    desk.xd('key', 'ctrl+v')
+    desk.submit('pasted-large.png')
+    desk.xd('sleep', '2')
+    desk.shot('large-image')
+    wait_for((project/'pasted-large.png').exists, 'the pasted large image', desk.window)
+    time.sleep(.5)
+    large = (desk.tmp/'large.png').read_bytes()
+    assert len(large) > 6_000_000 and (project/'pasted-large.png').read_bytes() == large
+    again = sp.run(['xclip', '-selection', 'clipboard', '-t', 'image/png', '-o'], env=desk.env, timeout=10, capture_output=True)
+    assert again.stdout == large, 'the clipboard is broken for other programs'
+    print(f'PASS: an image of {len(large) / 1e6:.1f} MB is pasted unchanged')
+
+    def size(name):
+        desk.submit(f'stty size > {name}.part; mv {name}.part {name}')
+        wait_for((project/name).exists, name, desk.window)
+        return [int(number) for number in (project/name).read_text().split()]
+    time.sleep(6)  # The hint about the refused link takes rows until it goes away.
+    usual = size('usual')
+    assert usual[0] == 35, 'the hint stayed'
+    desk.xd('key', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'sleep', '.5')
+    larger = size('larger')
+    desk.shot('larger')
+    assert larger[0] < usual[0] and larger[1] < usual[1], (usual, larger)
+    stop(desk.window)
+    desk.open()
+    time.sleep(1)
+    desk.click(150, 190)
+    time.sleep(1)
+    again = size('again')
+    assert again == larger, f'the text size was forgotten: {usual}, {larger}, {again}'
+    desk.xd('key', 'ctrl+0', 'sleep', '.5')
+    assert size('back') == usual
+    print(f'PASS: text size {usual} to {larger}, kept for the next window, and back')
+
+
+def faults(desk):
+    first, second = folders(desk.tmp, 'riverbank', 'beacon')
+    desk.open()
+    desk.create(first)
+    desk.create(second)
+    b = desk.shell()
+    assert b[0] == second
+
+    # Tree rows by mouse. New sessions may sort either way, so find each project's row.
+    rows = {}
+    for y in (190, 246):
+        desk.click(150, y)
+        rows[desk.shell()[0]] = y
+    assert set(rows) == {first, second}, 'two rows must reach two shells'
+    # Project menu: "All projects", then the projects by path.
+    desk.click(235, 34)
+    desk.shot('projects')
+    desk.click(235, 182)
+    desk.shot('filtered')
+    desk.click(150, 190)
+    assert desk.shell()[0] == max(first, second), 'the filter shows the wrong project'
+    desk.click(235, 34)
+    desk.click(235, 86)
+    print('PASS: rows and project filter by mouse')
+
+    for number in range(18):
+        sp.run(desk.command + ['new', str(first), '/bin/sh'], env=dict(desk.env, DISPLAY=''), timeout=20,
+               stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    count = len(desk.listing())
+    seen = set()
+    for _ in range(count):
+        desk.xd('key', 'ctrl+Page_Down')
+        time.sleep(.25)
+        seen.add(desk.shell()[1])
+    assert len(seen) == count, f'{len(seen)} of {count} sessions reached'
+    desk.shot('many')
+    time.sleep(1)
+    idle, _ = cpu(desk.window.pid, 4)
+    assert idle < .03, f'an idle window uses {idle:.1%} CPU'
+    print(f'PASS: {count} sessions, each reached once; idle window {idle:.1%} CPU')
+
+    desk.submit('yes "sustained output 0123456789"')
+    time.sleep(1)
+    load, threads = cpu(desk.window.pid, 5)
+    desk.shot('sustained')
+    start = time.monotonic()
+    desk.xd('key', 'ctrl+c')
+    desk.shell()
+    print(f'PASS: interrupted sustained output in {time.monotonic() - start:.1f} s; window {load:.0%} CPU ({threads})')
+
+    pid = desk.host_pid()
+    host = desk.hosts[-1]
+    signal.pidfd_send_signal(host, signal.SIGKILL)
+    wait_for(lambda: not Path(f'/proc/{pid}').exists() or 'Z' in Path(f'/proc/{pid}/stat').read_text(), 'Host death')
+    time.sleep(1)
+    desk.xd('type', '--delay', 8, '--', 'must-not-arrive')
+    desk.shot('offline')
+    assert desk.window.poll() is None, 'the window must survive its Host'
+    again = sp.Popen([str(desk.daemon), *desk.command[1:], 'serve'], env=desk.env, cwd=desk.tmp,
+                     stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    desk.hosts.append(os.pidfd_open(again.pid))
+    try:
+        time.sleep(6)
+        desk.shot('returned')
+        folder, _ = desk.shell()
+        assert folder in (first, second)
+        desk.submit('fc -l 2>/dev/null; echo still usable')
+        desk.shot('usable')
+        print('PASS: the window outlives its Host and works again after it returns')
+    finally:
+        stop(again)
+
+
+SSH = '''#!/bin/sh
+# Stands in for ssh and sshd: run the command as another account of this test.
+while [ "$1" != -- ]; do shift; done
+[ ! -e "$TEST_ROOT/cut-$2" ] || { echo "ssh: connect to host $2: No route to host" >&2; exit 255; }
+echo $$ >> "$TEST_ROOT/links-$2"
+printf %s "$3" > "$TEST_ROOT/command-$2"
+exec env -i PATH="$TEST_ROOT/$2/bin:/usr/bin:/bin" HOME="$TEST_ROOT/$2" SHELL=/bin/sh LANG=C.UTF-8 \\
+  LD_LIBRARY_PATH="$LD_LIBRARY_PATH" /bin/sh -c "$3"
+'''
+
+
+def second_host(desk, account, tools, *options, env=()):
+    """An Ottiri Host of another account, reached as `tower` over the fake `ssh`."""
+    (tools/'ssh').write_text(SSH)
+    (tools/'ssh').chmod(0o700)
+    desk.env |= {'PATH': f'{tools}:{desk.env["PATH"]}', 'TEST_ROOT': str(desk.tmp)}
+    (account/'bin').mkdir()
+    # Not a copy of the local Host's file: the bridge accepts only its own executable.
+    shutil.copy2(desk.daemon, account/'bin/ottirid')
+    host = sp.Popen([account/'bin/ottirid', *options, '--profile', account/'.ottiri-local', 'serve'], cwd=account,
+                    env={'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'HOME': str(account),
+                         'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', ''),
+                         'OTTIRI_LOCAL_RELAY': '1'} | dict(env),
+                    stdout=(desk.tmp/'second-host.log').open('wb'), stderr=sp.STDOUT)
+    try:
+        wait_for((account/'.ottiri-local/xdg/state/host.running').exists, 'the other Host', host)
+    except BaseException:
+        stop(host)
+        raise
+    return host
+
+
+def add_host(desk, target):
+    desk.click(1210, 34)
+    desk.click(590, 645)
+    desk.submit(target)
+    wait_for((desk.tmp/f'links-{target}').exists, f'link to {target}', desk.window)
+    time.sleep(1.5)
+    desk.xd('key', 'Escape')
+
+
+def daemons_of(home):
+    """Processes that serve this account, whatever their executable is."""
+    found = []
+    for process in Path('/proc').glob('[0-9]*'):
+        try:
+            if b'serve' in (process/'cmdline').read_bytes().split(b'\0') and \
+                    f'HOME={home}'.encode() in (process/'environ').read_bytes().split(b'\0'):
+                found.append(int(process.name))
+        except OSError:
+            pass
+    return found
+
+
+def remote(desk):
+    tower, barn = folders(desk.tmp, 'tower', 'barn')
+    tools, = folders(desk.tmp, 'tools')
+    (tools/'ssh').write_text(SSH)
+    (tools/'ssh').chmod(0o700)
+    for account in (tower, barn):
+        (account/'bin').mkdir()
+        (account/'work').mkdir()
+        # Not a copy of the local Host's file: the bridge accepts only its own executable.
+        shutil.copy2(desk.daemon, account/'bin/ottirid')
+    base = {'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8',
+            'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', '')}
+    hosts = {}
+
+    def start(name):
+        account = desk.tmp/name
+        command = [account/'bin/ottirid', '--profile', account/'.ottiri-local', 'serve']
+        log = open(desk.tmp/f'{name}.log', 'ab')
+        hosts[name] = sp.Popen(command, env=base | {'HOME': str(account)}, cwd=account, stdout=log, stderr=log)
+
+    def add(target):
+        links = desk.tmp/f'links-{target}'
+        desk.click(1210, 34)
+        desk.click(590, 645)
+        desk.submit(target)
+        wait_for(links.exists, f'link to {target}', desk.window)
+        time.sleep(1.5)
+        desk.shot(f'hosts-{target}')
+        desk.xd('key', 'Escape')
+
+    def cut(name):
+        """Lose the network: the link dies and new ones fail."""
+        (desk.tmp/f'cut-{name}').touch()
+        link = (desk.tmp/f'links-{name}').read_text().split()[-1]
+        # The remote command can be a child of that shell. It holds the same pipes.
+        children = sp.run(['pgrep', '-P', link], capture_output=True, text=True).stdout.split()
+        for pid in (link, *children):
+            os.kill(int(pid), signal.SIGKILL)
+
+    desk.env |= {'PATH': f'{tools}:{desk.env["PATH"]}', 'TEST_ROOT': str(desk.tmp)}
+    try:
+        start('tower')
+        start('barn')
+        for name, host in hosts.items():
+            wait_for((desk.tmp/name/'.ottiri-local/xdg/state/host.running').exists, name, host)
+        desk.open()
+        add('tower')
+        add('barn')
+        # Both are still there after the window and this computer's Host start again.
+        stop(desk.window)
+        desk.host_pid()
+        signal.pidfd_send_signal(desk.hosts[-1], signal.SIGTERM)
+        wait_for(lambda: select.select([desk.hosts[-1]], [], [], 0)[0], 'Host stop', desk.xvfb)
+        before = {name: (desk.tmp/f'links-{name}').read_text() for name in ('tower', 'barn')}
+        desk.open()
+        for name, links in before.items():
+            wait_for(lambda: (desk.tmp/f'links-{name}').read_text() != links, f'{name} after a restart', desk.window)
+        time.sleep(1.5)
+        print('PASS: saved Hosts survive a restart of the window and the Host')
+        shells = {'tower': desk.create_on(2, tower/'work'), 'barn': desk.create_on(1, barn/'work')}
+        desk.shot('remote')
+        print('PASS: added two Hosts, one new shell on each')
+
+        # A program asks where the cursor is. Exactly one answer may arrive, whoever gives it.
+        for name in ('barn', 'tower'):
+            out = desk.tmp/name/'work/answer'
+            desk.submit("stty raw -echo; printf '\\033[6n'; sleep 1; dd"
+                        " bs=100 count=1 iflag=nonblock 2>/dev/null > answer; stty sane; touch done")
+            wait_for((out.parent/'done').exists, f'query on {name}', desk.window)
+            answer = out.read_bytes()
+            assert answer.count(b'R') == 1 and answer.startswith(b'\x1b['), (name, answer)
+            desk.xd('key', 'ctrl+Page_Up')
+            time.sleep(.5)
+        print('PASS: terminal queries get one answer from either Host')
+
+        # Lose each link during output, with input typed while it is gone.
+        for name in ('tower', 'barn'):
+            work = desk.tmp/name/'work'
+            for _ in range(3):
+                if desk.shell()[0] == work:
+                    break
+                desk.xd('key', 'ctrl+Page_Down')
+                time.sleep(.5)
+            desk.submit('echo once >> writes; i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo tick $i; sleep .1; done')
+            time.sleep(.5)
+            cut(name)
+            time.sleep(1)
+            desk.submit('echo lost >> writes')
+            desk.shot(f'cut-{name}')
+            # The first line of the last output is still there: its letters are on the screen.
+            assert desk.ink(360, 245, 200, 14) > 40, f'the last output of {name} is gone'
+            time.sleep(4)
+            (desk.tmp/f'cut-{name}').unlink()
+            links = (desk.tmp/f'links-{name}').read_text()
+            until = time.monotonic() + 40
+            while (desk.tmp/f'links-{name}').read_text() == links:
+                assert time.monotonic() < until, f'no reconnect to {name}'
+                time.sleep(.2)
+            time.sleep(1.5)
+            assert desk.shell() == (work, shells[name]), 'another shell after reconnect'
+            assert (work/'writes').read_text() == 'once\n', (work/'writes').read_text()
+            desk.shot(f'back-{name}')
+        print('PASS: both links lost during output; same shells back, nothing typed twice or late')
+
+        stop(hosts['barn'])
+        before = len((desk.tmp/'links-barn').read_text().split())
+        wait_for(lambda: len((desk.tmp/'links-barn').read_text().split()) > before, 'a retry', desk.window)
+        time.sleep(1)
+        assert daemons_of(barn) == [], 'the window started a Host'
+        desk.shot('barn-stopped')
+        print('PASS: a stopped Host stays stopped')
+    finally:
+        for process in hosts.values():
+            stop(process)
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Enable assertions')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('viewer', type=Path)
+    parser.add_argument('daemon', type=Path)
+    parser.add_argument('part', choices=('daily', 'mouse', 'faults', 'remote'))
+    parser.add_argument('--shots', type=Path, help='existing directory for screenshots')
+    args = parser.parse_args()
+    for tool in ('Xvfb', 'xdotool', 'xclip'):
+        if not shutil.which(tool):
+            raise SystemExit(f'Missing {tool}')
+    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp') as tmp:
+        desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
+        try:
+            if args.part == 'remote':
+                remote(desk)
+            else:
+                {'daily': daily, 'mouse': mouse, 'faults': faults}[args.part](desk)
+        finally:
+            desk.close()

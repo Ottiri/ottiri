@@ -1,0 +1,54 @@
+{
+  "description": "Entitlement token v1 test vectors (push/core/entitlement.ts). sig = Ed25519(sk, ASCII(signingContext) || ASCII(payloadPart)); kid = b64u(SHA-256(publicKey)[0..8]).",
+  "signingContext": "ottiri-entitlement-v1\n",
+  "privateKeyJwk": {
+    "kty": "OKP",
+    "crv": "Ed25519",
+    "d": "nIKSlRlkhDhfmCPPBEuHXSq_TKPpDDkPgY2b8hZEBcw",
+    "x": "4Ae2wmWhlYz8pccppqgcMG4giX6Ow68A_ts-wCfHrlw"
+  },
+  "publicKeyB64u": "4Ae2wmWhlYz8pccppqgcMG4giX6Ow68A_ts-wCfHrlw",
+  "kid": "RiRBLckj9-g",
+  "vectors": [
+    {
+      "name": "hosted, valid between issuedAt and expiresAt",
+      "claims": {
+        "v": 1,
+        "kid": "RiRBLckj9-g",
+        "ringId": "ring_0123456789abcdefXYZ",
+        "tier": "hosted",
+        "purchaseRef": "ios:2000000123456789",
+        "issuedAt": 1791108000,
+        "expiresAt": 1791712800
+      },
+      "payloadJson": "{\"v\":1,\"kid\":\"RiRBLckj9-g\",\"ringId\":\"ring_0123456789abcdefXYZ\",\"tier\":\"hosted\",\"purchaseRef\":\"ios:2000000123456789\",\"issuedAt\":1791108000,\"expiresAt\":1791712800}",
+      "payloadPart": "eyJ2IjoxLCJraWQiOiJSaVJCTGNrajktZyIsInJpbmdJZCI6InJpbmdfMDEyMzQ1Njc4OWFiY2RlZlhZWiIsInRpZXIiOiJob3N0ZWQiLCJwdXJjaGFzZVJlZiI6ImlvczoyMDAwMDAwMTIzNDU2Nzg5IiwiaXNzdWVkQXQiOjE3OTExMDgwMDAsImV4cGlyZXNBdCI6MTc5MTcxMjgwMH0",
+      "token": "oet1.eyJ2IjoxLCJraWQiOiJSaVJCTGNrajktZyIsInJpbmdJZCI6InJpbmdfMDEyMzQ1Njc4OWFiY2RlZlhZWiIsInRpZXIiOiJob3N0ZWQiLCJwdXJjaGFzZVJlZiI6ImlvczoyMDAwMDAwMTIzNDU2Nzg5IiwiaXNzdWVkQXQiOjE3OTExMDgwMDAsImV4cGlyZXNBdCI6MTc5MTcxMjgwMH0.eYBlCKTqPSvh3vEHPaNR1ccd4fh85jOUs6Yp58JJeIGHw_iqFtjWpfAd50czfBTWul_2bXm0AYK8HYP7H3CTDA",
+      "verify": [
+        {
+          "ringId": "ring_0123456789abcdefXYZ",
+          "nowMs": 1791108000000,
+          "ok": true
+        },
+        {
+          "ringId": "ring_0123456789abcdefXYZ",
+          "nowMs": 1791712799999,
+          "tier": "hosted",
+          "ok": true
+        },
+        {
+          "ringId": "ring_0123456789abcdefXYZ",
+          "nowMs": 1791712800000,
+          "ok": false,
+          "code": "expired"
+        },
+        {
+          "ringId": "ring_other_0123456789",
+          "nowMs": 1791108000000,
+          "ok": false,
+          "code": "ring_mismatch"
+        }
+      ]
+    }
+  ]
+}

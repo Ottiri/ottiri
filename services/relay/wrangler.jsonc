@@ -1,0 +1,23 @@
+// The Relay Worker, self-hosted on Cloudflare.
+// Variables (all optional): see README.md. Deploy: npx wrangler deploy
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ottiri-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  // RINGS: one object per Ring. PAIRS: one per pairing slot. PAIR_LIMITS: the pairing pipe's
+  // rate limit (one per client address) and slot cap (one per Relay).
+  "durable_objects": {
+    "bindings": [
+      { "name": "RINGS", "class_name": "Ring" },
+      { "name": "PAIRS", "class_name": "PairSlot" },
+      { "name": "PAIR_LIMITS", "class_name": "PairLimits" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ring", "PairSlot", "PairLimits"] }],
+  // PUSH_GATEWAY_URL: the Push Gateway to forward pushes to (https). Empty: no push cap.
+  "vars": { "RELAY_ORIGIN": "", "PUSH_GATEWAY_URL": "" },
+  // Invocation logs off: every WebSocket message to a Ring is an invocation, and logging each
+  // one uses up the account's daily log allowance. console.error and console.log still arrive.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

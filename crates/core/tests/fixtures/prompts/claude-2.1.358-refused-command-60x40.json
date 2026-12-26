@@ -1,0 +1,13 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 60,
+  "rows": 40,
+  "synthetic": false,
+  "source": "recorded 2026-12-25: what ottirid sent a window from a Terminal of this size, with a temporary home and a model server on loopback; a command refused with the last option (\"No\")",
+  "expect": null,
+  "composer": true,
+  "images": 0,
+  "says": "refused",
+  "input": ""
+}

@@ -1,0 +1,35 @@
+{
+  "name": "@ottiri/push",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Push Gateway (ADR-0010): web-standard core with Cloudflare Workers and Deno Deploy adapters",
+  "exports": {
+    "./entitlement": "./core/entitlement.ts"
+  },
+  "scripts": {
+    "test:unit": "vitest run test/unit",
+    "test:memory": "TARGET=memory vitest run test/http",
+    "test:workers": "TARGET=workers vitest run test/http",
+    "test:deno": "TARGET=deno vitest run test/http && deno test --unstable-kv --allow-read adapters/deno/",
+    "test": "npm run test:unit && npm run test:memory && npm run test:workers && npm run test:deno",
+    "test:relay": "npm --prefix ../relay run build && vitest run test/e2e",
+    "typecheck": "tsc -p . && tsc -p adapters/workers && deno check --unstable-kv --unstable-cron adapters/deno/main.ts adapters/deno/test-main.ts adapters/deno/kv_store_test.ts",
+    "dev:workers": "wrangler dev --local -c adapters/workers/wrangler.local.jsonc",
+    "dev:deno": "deno run --unstable-kv --unstable-cron -A adapters/deno/main.ts",
+    "dev:fake": "node --experimental-transform-types --no-warnings=ExperimentalWarning scripts/dev-fake-gateway.ts",
+    "dev:access": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/dev-access.ts",
+    "keys": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/generate-keys.ts",
+    "owner-code": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/generate-owner-code.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260924.1",
+    "@peculiar/x509": "2.1.0",
+    "@types/node": "22.20.4",
+    "deno": "2.9.6",
+    "reflect-metadata": "0.2.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.11",
+    "wrangler": "4.136.3"
+  }
+}

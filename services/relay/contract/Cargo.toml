@@ -1,0 +1,23 @@
+[package]
+name = "ottiri-relay-contract"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Runs ottiri-protocol's Relay contract scenarios against the Relay Worker on workerd."
+
+# Keep the contract runner independent of the Desktop workspace.
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+# Run the same protocol scenarios as the Desktop in this checkout.
+ottiri-protocol = { path = "../../../crates/protocol", default-features = false, features = ["test-relay"] }
+libtest-mimic = "=0.8.2"
+serde_json = "=1.0.149"
+
+[[test]]
+name = "worker"
+path = "tests/worker.rs"
+harness = false

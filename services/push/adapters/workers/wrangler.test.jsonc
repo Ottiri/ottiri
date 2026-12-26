@@ -1,0 +1,20 @@
+// TEST ONLY: the black-box HTTP suite runs this under local workerd. Never deploy it.
+{
+  "name": "ottiri-push-test",
+  "main": "test-entry.ts",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "STATE", "class_name": "GatewayState" },
+      // The owed Play acknowledgements and their retry alarm (adapters/workers/ack-do.ts).
+      { "name": "ACKS", "class_name": "AckQueue" },
+      // One object per Ring id: the newest verified Roster head (adapters/workers/pin-do.ts).
+      { "name": "PINS", "class_name": "RingPin" },
+      // The grant book: one object (adapters/workers/access-do.ts).
+      { "name": "ACCESS", "class_name": "AccessBook" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GatewayState", "AckQueue", "RingPin", "AccessBook"] }],
+  // Requests per client address and minute, on /v2/register and /v2/access together.
+  "ratelimits": [{ "name": "CLIENTS", "namespace_id": "1", "simple": { "limit": 60, "period": 60 } }]
+}

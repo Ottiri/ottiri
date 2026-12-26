@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["OttiriPushModule"],
+    "appDelegateSubscribers": ["PushAppDelegateSubscriber"]
+  },
+  "android": {
+    "modules": ["com.ottiri.app.push.OttiriPushModule"]
+  }
+}

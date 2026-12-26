@@ -1,0 +1,9 @@
+{
+  "name": "ottiri-push",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Push notifications: the OS permission, the device token, taps; decryption runs natively in Rust (the Android push service, the iOS Notification Service Extension).",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "license": "AGPL-3.0-only"
+}

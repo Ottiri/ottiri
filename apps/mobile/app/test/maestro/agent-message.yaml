@@ -1,0 +1,30 @@
+# Agent access: a message one agent sends another shows who sent it, in the
+# Chat View and in the Inbox, never as "You".
+#
+# Before: paired with the harness; agent 2 holds Control (access-request.yaml); in the
+# harness: `R` (a reply-ready Terminal, "reply 3": a plain `o` Terminal has no reply composer,
+# so the Host would refuse to type into it), then `M 1 2 3 please run the tests`.
+appId: com.ottiri.app
+---
+- launchApp:
+    stopApp: false
+# Start from the Inbox whatever screen an earlier run left open (three levels at most).
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "inbox-list"
+          commands:
+            - back
+- extendedWaitUntil:
+    visible: "agent 2: please run the tests"
+    timeout: 15000
+- tapOn: "reply 3"
+- extendedWaitUntil:
+    visible: "please run the tests"
+    timeout: 15000
+- assertVisible: "agent 2 · Claude Code · .*"
+# The sender line the Host typed first is hidden; the header above says who sent it.
+- assertNotVisible: ".*From ottiri Terminal \"agent 2\".*"

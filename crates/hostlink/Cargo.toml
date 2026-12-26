@@ -1,0 +1,23 @@
+[package]
+name = "ottiri-hostlink"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "The Desktop's client side of Remote Hosts: transport, link, install and supervision"
+
+[dependencies]
+base64 = "=0.22.1"
+sha2 = "=0.10.9"
+ottiri-core = { path = "../core" }
+ottiri-protocol = { path = "../protocol", features = ["relay-client"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+# Wipes the serialized Ring keys after writing them (already in the tree via ottiri-protocol).
+zeroize = "=1.8.2"
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+ottiri-protocol = { path = "../protocol", features = ["test-relay"] }
