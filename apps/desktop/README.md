@@ -110,13 +110,15 @@ If systemd runs the Host, set `KillMode=process`. Otherwise systemd also stops t
 
 ### Your own update server
 
-A build asks an update server only when it was built with a public key in `OTTIRI_UPDATE_PUBKEY`. The address is `BASE` in `pair/src/feed.rs`. Build both programs with the key, then lay out the files of the server:
+A build asks an update server only when it was built with public keys in `OTTIRI_UPDATE_PUBKEY`, separated by spaces. Use two: the key that you sign with and a reserve. The address is `BASE` in `pair/src/feed.rs`. Build both programs with the keys, then lay out the files of the server:
 
 ```sh
-tools/ottiri feed "$pair" OUTPUT --public KEY.pub --sign SIGN_COMMAND SECRET_KEY
+tools/ottiri feed "$pair" OUTPUT --public KEY.pub RESERVE.pub --sign SIGN_COMMAND SECRET_KEY
 ```
 
 The sign command gets a file as its last argument and writes the signature to `FILE.sig`. Upload the programs first and `latest.json` last.
+
+To change the key, build the next version with the reserve and a new key, and give `--sign` twice: first with the old key, then with the reserve. Go on signing with every earlier key, the oldest first, in later versions too: a computer that was off for a year still trusts only that one, and newer builds ignore it. Builds up to 0.3.2 read only the first signature.
 
 ## Tests
 

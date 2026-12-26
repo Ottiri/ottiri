@@ -6,17 +6,19 @@
 //! again, but only a build with a later commit is ever installed.
 use crate::{PLATFORM, PROGRAMS, place};
 use ottiri_protocol::build::BuildId;
+use ottiri_release::SigError;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, sync::OnceLock, time::Duration};
 
-/// Tests only: `http://127.0.0.1:PORT KEYFILE`, with the public key in a file. Release builds
+/// Tests only: `http://127.0.0.1:PORT KEYFILE`, with the public keys in a file. Release builds
 /// have this too, so the candidate itself is tested. Only a server on this machine counts.
 pub const LOCAL_FEED_ENV: &str = "OTTIRI_LOCAL_UPDATES";
 const LOCAL_RELAY_ENV: &str = "OTTIRI_LOCAL_RELAY";
 
 const BASE: &str = "https://get.ottiri.com";
-/// The public half of the key that signs releases, set when a release is built.
-const KEY: Option<&str> = option_env!("OTTIRI_UPDATE_PUBKEY");
+/// The public halves of the keys that may sign releases, separated by spaces, set when a
+/// release is built. Usually two: the one in use and a reserve.
+const KEYS: Option<&str> = option_env!("OTTIRI_UPDATE_PUBKEY");
 const LATEST_MAX: u64 = 16 * 1024;
 /// More than any program has; the description names the exact size.
 pub const PROGRAM_MAX: u64 = 256 * 1024 * 1024;
@@ -40,11 +42,33 @@ pub struct Release {
     pub programs: Vec<Program>,
 }
 
-/// What the server sends: the text of a [`Release`] and the signature over that text.
+/// What the server sends: the text of a [`Release`] and the signatures over that text. While
+/// the key changes there is more than one, so that builds from before and after accept it.
+/// Builds up to 0.3.2 read only `signature`.
 #[derive(Serialize, Deserialize)]
 struct Signed {
     release: String,
     signature: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    signatures: Vec<String>,
+}
+
+impl Signed {
+    /// One signature by one of `keys` is enough.
+    fn check(&self, keys: &str) -> Result<(), String> {
+        let mut problem = None;
+        for key in keys.split_whitespace() {
+            for signature in std::iter::once(&self.signature).chain(&self.signatures) {
+                match ottiri_release::verify(key, self.release.as_bytes(), signature) {
+                    Ok(()) => return Ok(()),
+                    // Another key is normal here; any other problem says more.
+                    Err(SigError::WrongKey) => problem = problem.or(Some(SigError::WrongKey)),
+                    Err(error) => problem = Some(error),
+                }
+            }
+        }
+        Err(problem.map_or("this Ottiri has no release key".into(), |it| it.to_string()))
+    }
 }
 
 impl Release {
@@ -57,12 +81,11 @@ impl Release {
     }
 }
 
-/// The description in `text`, when `key` signed it and this program can use it.
-pub fn read(key: &str, text: &str) -> Result<Release, String> {
+/// The description in `text`, when one of `keys` signed it and this program can use it.
+pub fn read(keys: &str, text: &str) -> Result<Release, String> {
     let signed: Signed =
         serde_json::from_str(text).map_err(|_| "the answer is not a description of a build")?;
-    ottiri_release::verify(key, signed.release.as_bytes(), &signed.signature)
-        .map_err(|error| error.to_string())?;
+    signed.check(keys)?;
     let release: Release = serde_json::from_str(&signed.release)
         .map_err(|_| "this Ottiri cannot read the description of the new build")?;
     if release.product != "ottiri" || release.platform != PLATFORM {
@@ -80,7 +103,7 @@ pub fn read(key: &str, text: &str) -> Result<Release, String> {
 
 pub struct Feed {
     base: String,
-    key: String,
+    keys: String,
     local: bool,
 }
 
@@ -125,11 +148,13 @@ impl Feed {
         match setting.as_deref() {
             Some("") => Ok(None),
             Some(setting) => Self::local(setting).map(Some),
-            None => Ok(KEY.filter(|key| !key.is_empty()).map(|key| Self {
-                base: BASE.into(),
-                key: key.into(),
-                local: false,
-            })),
+            None => Ok(KEYS
+                .filter(|keys| !keys.trim().is_empty())
+                .map(|keys| Self {
+                    base: BASE.into(),
+                    keys: keys.into(),
+                    local: false,
+                })),
         }
     }
 
@@ -138,10 +163,10 @@ impl Feed {
         let (base, file) = setting.split_once(' ').ok_or_else(wrong)?;
         let port = base.strip_prefix("http://127.0.0.1:").ok_or_else(wrong)?;
         port.parse::<u16>().map_err(|_| wrong())?;
-        let key = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
+        let keys = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
         Ok(Self {
             base: base.into(),
-            key: key.trim().into(),
+            keys,
             local: true,
         })
     }
@@ -170,7 +195,7 @@ impl Feed {
         reader
             .read_to_string(&mut text)
             .map_err(|error| format!("{} cannot be read: {error}", self.name()))?;
-        read(&self.key, &text)
+        read(&self.keys, &text)
     }
 
     /// Fetch the programs in `names` of `release` into `place`. `progress` gets the bytes so
@@ -231,7 +256,12 @@ mod tests {
         let sent = |release: &Release, signer: &ottiri_release::test_sign::SecretKey| {
             let release = serde_json::to_string(release).unwrap();
             let signature = signer.sign(release.as_bytes(), "latest");
-            serde_json::to_string(&Signed { release, signature }).unwrap()
+            serde_json::to_string(&Signed {
+                release,
+                signature,
+                signatures: vec![],
+            })
+            .unwrap()
         };
         let public = key.public_b64();
         assert_eq!(read(&public, &sent(&good, &key)).unwrap(), good);
@@ -256,6 +286,41 @@ mod tests {
             change(&mut release);
             assert!(read(&public, &sent(&release, &key)).is_err(), "case {at}");
         }
+    }
+
+    #[test]
+    fn the_key_can_change_without_leaving_a_build_behind() {
+        let (first, reserve, third, foreign) = (keygen(), keygen(), keygen(), keygen());
+        let release = "the description";
+        let signed = |by: &[&ottiri_release::test_sign::SecretKey]| {
+            let mut all = by.iter().map(|key| key.sign(release.as_bytes(), "latest"));
+            Signed {
+                release: release.into(),
+                signature: all.next().unwrap(),
+                signatures: all.collect(),
+            }
+        };
+        let old = first.public_b64();
+        let now = format!("{} {}\n", first.public_b64(), reserve.public_b64());
+        let next = format!("{} {}", reserve.public_b64(), third.public_b64());
+
+        assert_eq!(signed(&[&first]).check(&now), Ok(()));
+        assert_eq!(signed(&[&reserve]).check(&now), Ok(()), "the reserve");
+        // The change: every build accepts the same description.
+        for keys in [&old, &now, &next] {
+            assert_eq!(signed(&[&first, &reserve]).check(keys), Ok(()));
+        }
+        // After it the first key counts for nothing.
+        assert!(signed(&[&first]).check(&next).is_err());
+        assert!(signed(&[&foreign, &third]).check(&now).is_err());
+        assert!(signed(&[&first]).check(" ").is_err(), "no key");
+        let mut changed = signed(&[&first, &reserve]);
+        changed.release.push('.');
+        for keys in [&old, &now, &next] {
+            assert!(changed.check(keys).is_err());
+        }
+        // A key that cannot be read does not take the other one with it.
+        assert_eq!(signed(&[&first]).check(&format!("broken {old}")), Ok(()));
     }
 
     #[test]

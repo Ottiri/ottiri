@@ -38,6 +38,11 @@ class Server:
         self.root.mkdir()
         sp.run([SIGN, 'keygen', tmp/'key'], check=True, stdout=sp.DEVNULL)
         self.key = tmp/'key/update.key'
+        # Like a release, the programs trust a second key too.
+        sp.run([SIGN, 'keygen', tmp/'reserve'], check=True, stdout=sp.DEVNULL)
+        self.reserve = tmp/'reserve/update.key'
+        public = Path(f'{self.key}.pub')
+        public.write_text(f"{public.read_text()} {Path(f'{self.reserve}.pub').read_text()}\n")
         server = self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -52,9 +57,10 @@ class Server:
         self.setting = f'http://127.0.0.1:{self.http.server_port} {self.key}.pub'
         self.dead = f'http://127.0.0.1:9 {self.key}.pub'
 
-    def publish(self, pair, key=None):
+    def publish(self, pair, *keys):
+        signers = [word for key in keys or [self.key] for word in ('--sign', SIGN, key)]
         sp.run([sys.executable, TOOL, 'feed', pair, self.root, '--public', f'{self.key}.pub', '--unkeyed',
-                '--sign', SIGN, key or self.key], check=True, stdout=sp.DEVNULL)
+                *signers], check=True, stdout=sp.DEVNULL)
 
     def programs(self):
         """The programs somebody downloaded since the last question."""
@@ -138,7 +144,8 @@ def ring(tmp, viewer, daemon, shots):
         shutil.rmtree(server.root/'v1')
         print('PASS: a build with a foreign signature is not offered')
 
-        server.publish(first)
+        # A key that these programs do not know signed it too, as while the key changes.
+        server.publish(first, tmp/'foreign/update.key', server.key)
         old = two.host_pid()
         look(one, 'u2-offered')
         press(one, 1, 'u3')
@@ -151,6 +158,7 @@ def ring(tmp, viewer, daemon, shots):
         assert (two.tmp/'pair/ottirid').is_file() and host_program(one) == source/'ottirid'
         assert one.members() == two.members() == 4
         print('PASS: a Ring Host downloads the new version itself and goes on as the same process, in the Ring')
+        print('PASS: one known signature among several is enough')
 
         # Update all. The other computer has no internet: this window sends it the build, and
         # updates this computer only after that.
@@ -162,7 +170,7 @@ def ring(tmp, viewer, daemon, shots):
         wait_for(lambda: window_program(two) == two.tmp/'1111111111aa/ottiri', 'the new window', two.window)
         second = build(source, builds/'second', b'2222222222aa', 10000)
         shutil.rmtree(server.root/'v1')
-        server.publish(second)
+        server.publish(second, server.reserve)
         time.sleep(3)
         look(one, 'u5-second')
         window = one.window.pid
@@ -182,6 +190,7 @@ def ring(tmp, viewer, daemon, shots):
         reaches(one, two, two.tmp/'2222222222aa', work, 'its session from the new window')
         assert server.programs() == ['ottiri', 'ottirid'], 'one download, here'
         print('PASS: Update all: a Host without internet gets the new version from here, then this computer updates')
+        print('PASS: the reserve key alone is enough')
 
         # Nobody has internet: a folder put beside this build is the new version, everywhere.
         third = build(source, one.tmp/'by-hand', b'3333333333aa', 15000)

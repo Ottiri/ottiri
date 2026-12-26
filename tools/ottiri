@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build one part of Ottiri, or lay out the files that the update server serves. Never deploys."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -57,8 +58,13 @@ def build(name):
 STAMP = re.compile(rb'@@OTTIRI-BUILD-V1:([0-9a-f]{12})(\+d\.[0-9a-f]{12})?:(\d{10})@@')
 
 
-def feed(pair, dest, public, unkeyed, sign):
-    """Lay out what get.ottiri.com serves for one verified pair. `sign FILE` writes FILE.sig."""
+def key_id(text):
+    """Which key a public key or a signature belongs to. Both are base64 of minisign text."""
+    return base64.b64decode(base64.b64decode(text).split(b'\n')[1])[2:10]
+
+
+def feed(pair, dest, public, unkeyed, signers):
+    """Lay out what get.ottiri.com serves for one verified pair. Each signer FILE writes FILE.sig."""
     programs = {name: (pair/name).read_bytes() for name in ('ottirid', 'ottiri')}
     found = {(match[1], match[2], match[3]) for match in STAMP.finditer(programs['ottirid'])}
     if len(found) != 1:
@@ -66,15 +72,11 @@ def feed(pair, dest, public, unkeyed, sign):
     commit, dirty, moment = found.pop()
     if dirty:
         raise SystemExit('Refusing to publish a build with uncommitted changes')
-    # A build without the key would be the last one that its users get by themselves.
-    key = public.read_text().strip()
-    if not unkeyed and not all(key.encode() in body for body in programs.values()):
-        raise SystemExit('Build both programs with OTTIRI_UPDATE_PUBKEY set to this key')
+    # A build without the keys would be the last one that its users get by themselves.
+    keys = [key for file in public for key in file.read_text().split()]
+    if not unkeyed and not all(key.encode() in body for key in keys for body in programs.values()):
+        raise SystemExit('Build both programs with OTTIRI_UPDATE_PUBKEY set to these keys')
     commit, target = commit.decode(), dest/'v1/linux-x86_64'
-    folder = target/commit
-    folder.mkdir(parents=True)
-    for name, body in programs.items():
-        (folder/name).write_bytes(body)
     release = json.dumps(dict(
         product='ottiri', platform='linux-x86_64', commit=commit, time=int(moment),
         programs=[dict(name=name, size=len(body), sha256=hashlib.sha256(body).hexdigest())
@@ -82,11 +84,23 @@ def feed(pair, dest, public, unkeyed, sign):
     with tempfile.TemporaryDirectory(prefix='ottiri-sign-') as tmp:
         file = Path(tmp)/'release.json'
         file.write_text(release)
-        sp.run([*sign, str(file)], check=True, stdout=sys.stderr)
-        signature = Path(f'{file}.sig').read_text().strip()
+        signatures = []
+        for sign in signers:
+            sp.run([*sign, str(file)], check=True, stdout=sys.stderr)
+            signatures.append(Path(f'{file}.sig').read_text().strip())
+            Path(f'{file}.sig').unlink()
+    if not unkeyed and not {key_id(it) for it in signatures} & {key_id(it) for it in keys}:
+        raise SystemExit('This build would not accept its own signature')
+    folder = target/commit
+    folder.mkdir(parents=True)
+    for name, body in programs.items():
+        (folder/name).write_bytes(body)
+    signed = dict(release=release, signature=signatures[0])
+    if signatures[1:]:
+        signed['signatures'] = signatures[1:]
     # Last, and in one step: whoever reads it finds the programs.
     part = target/'latest.json.part'
-    part.write_text(json.dumps(dict(release=release, signature=signature)))
+    part.write_text(json.dumps(signed))
     part.replace(target/'latest.json')
     print(target/'latest.json')
 
@@ -99,9 +113,11 @@ if __name__ == '__main__':
     item = cmd.add_parser('feed', help='lay out the files of the update server for one pair')
     item.add_argument('pair', type=Path)
     item.add_argument('directory', type=Path)
-    item.add_argument('--public', type=Path, required=True, help='the public key that the pair was built with')
+    item.add_argument('--public', type=Path, nargs='+', required=True,
+                      help='the public keys that the pair was built with')
     item.add_argument('--unkeyed', action='store_true', help='for tests: the pair has another key or none')
-    item.add_argument('--sign', nargs='+', required=True, help='a command that writes FILE.sig for a FILE')
+    item.add_argument('--sign', nargs='+', required=True, action='append',
+                      help='a command that writes FILE.sig for a FILE; once per key that an installed build trusts, the oldest first')
     args = parser.parse_args()
     if args.operation == 'feed':
         feed(args.pair, args.directory, args.public, args.unkeyed, args.sign)
