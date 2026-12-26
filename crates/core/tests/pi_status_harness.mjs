@@ -16,9 +16,11 @@ mkdirSync(project, { recursive: true });
 mkdirSync(other, { recursive: true });
 
 function fakePi() {
-  const handlers = {}, appended = [];
+  const handlers = {}, appended = [], servers = {}, said = [];
   return {
-    handlers, appended,
+    handlers, appended, servers, said,
+    registerMcpServer(name, config) { servers[name] = config; },
+    sendUserMessage(text, options) { said.push([text, options]); },
     on(name, fn) { handlers[name] = fn; },
     appendEntry(type, data) { appended.push([type, data]); },
   };
@@ -41,6 +43,8 @@ const clear = () => writeFileSync(log, "");
 
 // Without the event executable nothing is registered.
 delete process.env.OTTIRI_EVENT_EXE;
+// The tests can run inside a Terminal of Ottiri.
+delete process.env.OTTIRI_TERMINAL_KEY;
 const none = fakePi();
 ext(none);
 assert.deepEqual(Object.keys(none.handlers), []);
@@ -70,6 +74,43 @@ await new Promise(r => setTimeout(r, 50));
 assert.deepEqual(reports(), [`event --strict --session 01a24af8-fork --incarnation ${inc} --seq ${seq} --reason fork - working`]);
 await pi.handlers.agent_settled();
 pi.handlers.session_shutdown();
+
+// The Ottiri tools, and a message from the user: given to Pi as plain text, then confirmed.
+assert.deepEqual(pi.servers.ottiri.args, ["mcp", "--terminal-only", "--socket", join(dir, "sock")]);
+assert.equal(pi.servers.ottiri.env.OTTIRI_TERMINAL_ID, process.env.OTTIRI_TERMINAL_ID);
+{
+  const box = join(dir, "fake-inbox"), got = join(dir, "confirmed");
+  writeFileSync(box, `#!/bin/sh
+[ "$1" = inbox ] || exit 0
+echo '{"reply":"r1","text":"/quit is text"}'
+read a; echo "$a" > '${got}'
+read b
+`, { mode: 0o755 });
+  process.env.OTTIRI_EVENT_EXE = box;
+  process.env.OTTIRI_TERMINAL_KEY = "k";
+  for (const [idle, options] of [[true, { expandPromptTemplates: false }], [false, { expandPromptTemplates: false, deliverAs: "steer" }]]) {
+    const p = fakePi(); ext(p);
+    writeFileSync(got, "");
+    await p.handlers.session_start({ reason: "startup" }, { ...ctx(sm()), isIdle: () => idle });
+    for (let n = 0; n < 200 && !p.said.length; n++) await new Promise(r => setTimeout(r, 20));
+    // Taken without a word is not received: Pi says so itself.
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal(readFileSync(got, "utf8"), "");
+    const text = "/quit is text";
+    p.handlers.input({ text, source: "extension", streamingBehavior: idle ? undefined : "steer" });
+    if (idle) {
+      await new Promise(r => setTimeout(r, 100));
+      assert.equal(readFileSync(got, "utf8"), "");
+      void p.handlers.before_agent_start({ prompt: text });
+    }
+    for (let n = 0; n < 200 && !readFileSync(got, "utf8"); n++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(p.said, [["/quit is text", options]]);
+    assert.equal(readFileSync(got, "utf8"), "r1\n");
+    p.handlers.session_shutdown();
+  }
+  delete process.env.OTTIRI_TERMINAL_KEY;
+  process.env.OTTIRI_EVENT_EXE = exe;
+}
 
 // An invalid id sends no session; an unknown reason no reason.
 for (const bad of ["--x", "../a", "a".repeat(201), 7, undefined]) {

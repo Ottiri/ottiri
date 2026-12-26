@@ -1104,6 +1104,13 @@ pub struct TerminalInfo {
         deserialize_with = "crate::agent_control::lenient_rights"
     )]
     pub rights: Option<crate::agent_control::TerminalRights>,
+    /// The Artifacts of its agent session (capability `artifact`), the last changed first.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::artifact::lenient_list"
+    )]
+    pub artifacts: Vec<crate::artifact::ArtifactInfo>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -1727,6 +1734,7 @@ mod tests {
                 agent_status: None,
                 status_at_ms: None,
                 last_line: None,
+                artifacts: Vec::new(),
                 permission_prompt: None,
             }],
         };
@@ -1865,6 +1873,7 @@ mod tests {
                 agent_status: None,
                 status_at_ms: None,
                 last_line: None,
+                artifacts: Vec::new(),
                 permission_prompt: None,
             }],
         };
@@ -1889,6 +1898,7 @@ mod tests {
                 agent_status: None,
                 status_at_ms: None,
                 last_line: None,
+                artifacts: Vec::new(),
                 permission_prompt: None,
             }],
         };
@@ -1993,6 +2003,7 @@ mod tests {
             agent_status: status,
             status_at_ms: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         }
     }

@@ -22,6 +22,7 @@ use ottiri_hostlink::{
 };
 use ottiri_pair::startup;
 use ottiri_protocol::{
+    artifact::ArtifactInfo,
     build::BuildId,
     msg::{
         OpenReply, OpenSpec, ReplyState, ReplyStatusEntry, SessionPage, SubmitAccepted,
@@ -427,6 +428,80 @@ impl Reader {
     }
 }
 
+/// One Artifact on its Host, for the page that shows it.
+pub struct Artifact {
+    manager: Arc<Manager>,
+    host: String,
+    id: Uuid,
+}
+
+/// How long a page waits for its Host's word about a message.
+const WORD: Duration = Duration::from_secs(20);
+
+impl Artifact {
+    fn host(&self) -> Result<HostAccess, String> {
+        access(&self.manager, &self.host).map_err(|error| error.message)
+    }
+
+    /// The session that has it now, which can be another Terminal than before.
+    fn session(&self) -> Result<(Uuid, ArtifactInfo), String> {
+        let hosts = self.manager.snapshot();
+        let host = hosts.iter().find(|host| host.status.host == self.host);
+        let host = host.filter(|host| host.status.usable());
+        let host = host.ok_or("its Host is offline")?;
+        let sessions = host.terminals.iter().flatten();
+        // A session that ended here and goes on in another Terminal is in both.
+        let found = sessions.filter_map(|info| {
+            let one = info.artifacts.iter().find(|one| one.id == self.id)?;
+            Some((info.exit_code.is_some(), info.terminal, one.clone()))
+        });
+        let found = found.min_by_key(|one| one.0);
+        let found = found.map(|(_, terminal, one)| (terminal, one));
+        found.ok_or_else(|| "its session is closed, or it was deleted".into())
+    }
+}
+
+impl ottiri_artifact_view::Source for Artifact {
+    fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let answer = Reader(self.host()?).command(method, params);
+        answer.map_err(|error| match error.code {
+            HostErrorCode::Offline | HostErrorCode::Timeout => "its Host is offline".into(),
+            _ => error.message,
+        })
+    }
+
+    fn now(&self) -> Result<ArtifactInfo, String> {
+        self.session().map(|(_, info)| info)
+    }
+
+    fn send(&self, reply: Uuid, text: String) -> Result<ReplyState, String> {
+        let (session, _) = self.session()?;
+        let (sender, answer) = std::sync::mpsc::channel();
+        let done = move |got: Result<SubmitAccepted, HostError>| drop(sender.send(got));
+        let host = self.host()?;
+        host.reply_submit(session, reply, text, None, typed(done));
+        match answer.recv_timeout(WORD) {
+            Ok(Ok(it)) => Ok(it.state),
+            Ok(Err(error)) if error.code != HostErrorCode::Indeterminate => Err(error.message),
+            // It may have arrived: the page asks what became of it.
+            _ => Ok(ReplyState::Queued),
+        }
+    }
+
+    fn state(&self, reply: Uuid) -> Result<ReplyState, String> {
+        let (session, _) = self.session()?;
+        let (sender, answer) = std::sync::mpsc::channel();
+        let done = move |got: Result<Vec<ReplyStatusEntry>, HostError>| drop(sender.send(got));
+        self.host()?.reply_status(session, vec![reply], typed(done));
+        let states = answer
+            .recv_timeout(WORD)
+            .map_err(|error| error.to_string())?;
+        let states = states.map_err(|error| error.message)?;
+        let state = states.into_iter().find(|one| one.reply == reply);
+        Ok(state.map_or(ReplyState::Unknown, |one| one.state))
+    }
+}
+
 impl Hosts {
     /// Connect to the Host of the profile at `root`; [`Hosts::load`] adds the saved ones.
     /// `changed` may be called from any thread.
@@ -599,6 +674,22 @@ impl Hosts {
     /// window's thread.
     pub fn reader(&self, id: &str) -> Result<Reader, String> {
         Ok(Reader(self.host(id).map_err(|error| error.message)?))
+    }
+
+    pub fn artifact(&self, host: &str, id: Uuid) -> Result<Arc<Artifact>, String> {
+        let hosts = self.snapshot();
+        let status = hosts.iter().map(|host| &host.status);
+        let status = status.into_iter().find(|status| status.host == host);
+        let status = status.filter(|status| status.usable());
+        let can = &status.ok_or("its Host is offline")?.daemon_capabilities;
+        if !can.iter().any(|one| one == ottiri_protocol::cap::ARTIFACT) {
+            return Err("its Host runs an older Ottiri".into());
+        }
+        Ok(Arc::new(Artifact {
+            manager: self.manager.clone(),
+            host: host.into(),
+            id,
+        }))
     }
 
     pub fn host(&self, id: &str) -> Result<HostAccess, HostError> {

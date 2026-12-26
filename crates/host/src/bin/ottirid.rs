@@ -64,7 +64,7 @@ fn is_terminal_helper(args: &[OsString], in_terminal: bool) -> bool {
         return false;
     };
     let options = args[1..].iter().take_while(|arg| *arg != "--");
-    matches!(command, "event" | "mcp" | "open-url")
+    matches!(command, "event" | "inbox" | "mcp" | "open-url")
         && (in_terminal || options.clone().any(|arg| arg == "--socket"))
 }
 

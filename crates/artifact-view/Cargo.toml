@@ -1,0 +1,13 @@
+[package]
+name = "ottiri-artifact-view"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Shows an Artifact on this device: a private loopback server with the Ottiri bar around the sandboxed page"
+
+[dependencies]
+ottiri-protocol = { path = "../protocol", default-features = false }
+base64 = "=0.22.1"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

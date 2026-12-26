@@ -57,6 +57,8 @@ webpki-roots = { version = "=1.0.9", optional = true }
 # copy, no feature change in the graph).
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
 libc = { version = "=0.2.185", optional = true }
+# One Artifact is sent and kept as one compressed file.
+flate2 = "1"
 
 [dev-dependencies]
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }

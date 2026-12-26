@@ -521,6 +521,28 @@ impl Conn {
         self.with_listed(id, Arc::clone)
     }
 
+    /// A `term.submit` to Pi, which takes it through its extension (`super::inbox`).
+    fn to_pi(
+        &self,
+        t: &Terminal,
+        rid: Uuid,
+        text: &str,
+        files: &[String],
+    ) -> Result<Value, String> {
+        let text = submit_reply(text, files.len()).map_err(|e| e.to_string())?;
+        let text = text.filter(|_| files.is_empty());
+        let text = text.ok_or("Pi takes no files this way")?;
+        if t.is_exited() {
+            return Err("terminal has exited".into());
+        }
+        let state = self
+            .d
+            .inbox
+            .submit(t.id, t.run, rid, text, Instant::now())?;
+        self.d.agent_ops.waits.notify();
+        serde_json::to_value(SubmitAccepted { state }).map_err(|e| e.to_string())
+    }
+
     /// Whether this connection may ask about the replies to Terminal `id`: `Ok(true)` when
     /// it sees the Terminal listed under it, `Ok(false)` when none is listed (every reply
     /// is then `unknown`, whatever the queue still remembers).
@@ -941,6 +963,9 @@ impl Conn {
                     Ok(t) => t,
                     Err(e) => return reply(&self.ob, id, Err(e)),
                 };
+                if t.spec().direct_agent() == Some("pi") {
+                    return reply(&self.ob, id, self.to_pi(&t, rid, &text, &files));
+                }
                 // Checked after the dedup lookup: a known id is answered whatever it carries.
                 let check = || -> Result<replies::Payload, String> {
                     let text = submit_reply(&text, files.len()).map_err(|e| e.to_string())?;
@@ -982,7 +1007,14 @@ impl Conn {
                 } else {
                     self.reply_queue(&terminal).and_then(|listed| {
                         let states = if listed {
-                            d.replies.status(terminal, &replies)
+                            let mut states = d.replies.status(terminal, &replies);
+                            let now = Instant::now();
+                            for one in &mut states {
+                                if let Some(state) = d.inbox.state(terminal, one.reply, now) {
+                                    one.state = state;
+                                }
+                            }
+                            states
                         } else {
                             replies
                                 .iter()
@@ -1004,7 +1036,8 @@ impl Conn {
             } => {
                 let r = self.reply_queue(&terminal).and_then(|listed| {
                     let state = if listed {
-                        d.replies.cancel(terminal, rid)
+                        let pi = d.inbox.cancel(terminal, rid);
+                        pi.unwrap_or_else(|| d.replies.cancel(terminal, rid))
                     } else {
                         ReplyState::Unknown
                     };
@@ -1319,6 +1352,7 @@ pub(super) fn close_listed(
                 d.touch_idle(reg);
                 d.broadcast_terminals(reg);
                 d.replies.closed(terminal);
+                d.inbox.closed(terminal);
                 d.attribution.forget(terminal);
                 close_saved(terminal, r)
             }

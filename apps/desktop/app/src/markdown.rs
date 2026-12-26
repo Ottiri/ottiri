@@ -1,6 +1,7 @@
 //! A safe subset of Markdown for what an agent wrote. The text is untrusted: HTML stays text,
 //! nothing is loaded, and a link shows where it leads. What comes out is again Markdown, with
 //! everything escaped except the few marks that Slint's styled text knows.
+use ottiri_protocol::artifact::{LINK_PREFIX, parse_link};
 use ottiri_terminal::link;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use slint::StyledText;
@@ -131,6 +132,24 @@ impl Inline {
     }
     /// The same, and paths in it become links.
     fn linked(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some(at) = rest.find(LINK_PREFIX) {
+            let end = at + LINK_PREFIX.len() + 36;
+            let Some(url) = rest.get(at..end).filter(|url| parse_link(url).is_some()) else {
+                let (odd, more) = rest.split_at(at + LINK_PREFIX.len());
+                self.paths(odd);
+                rest = more;
+                continue;
+            };
+            self.paths(&rest[..at]);
+            self.begin_file();
+            self.text(url);
+            self.marked.push_str(&format!("](<{url}>)"));
+            rest = &rest[end..];
+        }
+        self.paths(rest);
+    }
+    fn paths(&mut self, text: &str) {
         let mut at = 0;
         for (Range { start, end }, path) in link::paths_in(text) {
             self.text(&text[at..start]);
@@ -443,6 +462,7 @@ impl Reader {
             return self.open.push(String::new());
         }
         let opens = ottiri_protocol::link::checked_url(target).ok();
+        let opens = opens.or_else(|| parse_link(target).map(|_| target));
         let opens = opens.filter(|url| url.chars().all(shown));
         let opens = opens.map(str::to_owned);
         let file = || target_file(target).filter(|path| path.chars().all(shown));
@@ -480,6 +500,10 @@ impl Reader {
                         path.chars().take(200).collect::<String>()
                     ));
                 }
+                return;
+            }
+            // It opens nothing but an Artifact of this Host.
+            if parse_link(&url).is_some() {
                 return;
             }
             let rest = url.split_once("://").map_or("", |(_, rest)| rest);
@@ -620,6 +644,11 @@ impl Reader {
                 None if self.link.is_some() => self.line.text(&text),
                 None => self.line.linked(&text),
             },
+            Event::Code(text) if self.link.is_none() && parse_link(&text).is_some() => {
+                self.line.begin_file();
+                self.line.code(&text);
+                self.line.marked.push_str(&format!("](<{text}>)"));
+            }
             Event::Code(text) => {
                 let named = link::paths_in(&text).into_iter().next();
                 let named = named.filter(|(range, _)| *range == (0..text.len()));
@@ -783,6 +812,25 @@ mod tests {
         }
         assert!(format!("{:?}", one("![alt](https://e.test/i.png)")).contains("alt"));
         one("[![alt](https://e.test/i.png)](https://e.test/)");
+    }
+
+    #[test]
+    fn an_artifact_is_a_link() {
+        let url = "ottiri://artifact/00000000-0000-0000-0000-000000000007";
+        for text in [
+            format!("Here: {url}."),
+            format!("`{url}`"),
+            format!("[Report]({url})"),
+            format!("<{url}>"),
+        ] {
+            let seen = format!("{:?}", read(&text).remove(0).text);
+            assert!(seen.contains(&format!("{url}\"")), "{seen}");
+            assert!(!seen.contains(" ("), "{seen}");
+        }
+        for text in ["ottiri://artifact/7", "[x](ottiri://pair/1)"] {
+            let seen = format!("{:?}", read(text).remove(0).text);
+            assert!(seen.contains("links: []"), "{seen}");
+        }
     }
 
     #[test]

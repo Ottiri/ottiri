@@ -905,6 +905,7 @@ pub(crate) mod tests {
             status_at_ms: None,
             completion_attention: None,
             last_line: None,
+            artifacts: Vec::new(),
             unread: false,
             exit_code: None,
             created_at_ms: 0,

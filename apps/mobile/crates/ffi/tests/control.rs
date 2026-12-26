@@ -586,6 +586,7 @@ fn terminal_view_skip_and_session_fields() {
         status_at_ms: None,
         completion_attention: None,
         last_line: None,
+        artifacts: Vec::new(),
         permission_prompt: None,
     };
     let v = |skip, sid| TerminalView::from(&info(skip, sid));

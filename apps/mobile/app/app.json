@@ -10,6 +10,12 @@
     "ios": {
       "bundleIdentifier": "com.ottiri.app",
       "supportsTablet": false,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
+        }
+      },
       "config": {
         "usesNonExemptEncryption": false
       },
@@ -153,6 +159,7 @@
           }
         }
       ],
+      "./plugins/withLoopbackPages",
       "./plugins/withAndroidRelease"
     ],
     "experiments": {

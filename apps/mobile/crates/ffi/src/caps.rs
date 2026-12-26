@@ -50,6 +50,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_CUSTOM_TITLE_MOBILE,
     cap::TERM_RIGHTS_MOBILE,
     cap::PUSH_ASKS_ACCESS,
+    cap::ARTIFACT,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -99,6 +100,9 @@ pub struct HostFeatures {
     /// Changing rights from this phone (`term.rights.mobile`). Without it
     /// Agent access is read-only and says to update Ottiri; nothing is sent.
     pub rights_edit: bool,
+    /// Artifacts (`artifact`): pages the agents made, listed with their Terminal
+    /// (`TerminalView::artifacts`). Without it there are none, and a link says to update Ottiri.
+    pub artifacts: bool,
 }
 
 impl HostFeatures {
@@ -123,6 +127,7 @@ impl HostFeatures {
             rights: has(cap::AGENT_CONTROL),
             // Rights the phone cannot read cannot be changed from it.
             rights_edit: has(cap::AGENT_CONTROL) && has(cap::TERM_RIGHTS_MOBILE),
+            artifacts: has(cap::ARTIFACT),
         }
     }
 
@@ -145,6 +150,7 @@ impl HostFeatures {
             cap::TERM_CUSTOM_TITLE_MOBILE => self.rename,
             cap::AGENT_CONTROL => self.rights,
             cap::TERM_RIGHTS_MOBILE => self.rights_edit,
+            cap::ARTIFACT => self.artifacts,
             _ => false,
         }
     }
@@ -193,8 +199,15 @@ mod tests {
     #[test]
     fn features_follow_capabilities() {
         let none = HostFeatures::default();
-        let table: [(&[&str], HostFeatures); 18] = [
+        let table: [(&[&str], HostFeatures); 19] = [
             (&[], none),
+            (
+                &[cap::ARTIFACT],
+                HostFeatures {
+                    artifacts: true,
+                    ..none
+                },
+            ),
             (
                 &[cap::AGENT_CONTROL],
                 HostFeatures {
@@ -395,6 +408,8 @@ mod tests {
             }
             // The push status `asks-access` opens and formats (push/open.rs).
             cap::PUSH_ASKS_ACCESS => Consumer::Reads(crate::push::open::formats_asks_access),
+            // The pages agents made (artifact.rs).
+            cap::ARTIFACT => Consumer::Feature(|f| f.artifacts),
             // Project lists for a new chat.
             cap::CALL => Consumer::Requests(vec![ClientMsg::Call {
                 method: "list_claude_projects".into(),
@@ -438,6 +453,7 @@ mod tests {
             status_at_ms: None,
             completion_attention: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         }
     }

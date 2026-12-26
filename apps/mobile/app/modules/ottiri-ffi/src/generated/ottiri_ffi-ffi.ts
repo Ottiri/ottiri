@@ -118,6 +118,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_clear_push_enrollment(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_close_terminal(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_connect(uniffiSelf: bigint): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_delete_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_disconnect(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dismiss_outcome(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_dispose(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
@@ -129,6 +130,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_list_projects(uniffiSelf: bigint, hostSignKey: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_mark_read(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, statusAtMs: bigint, completionId: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_note_own_entitlement(uniffiSelf: bigint, ringId: Uint8Array, signKey: Uint8Array, entitlement: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_chat(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_live(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_pair(uniffiSelf: bigint, offer: Uint8Array, deviceName: Uint8Array): bigint;
@@ -188,6 +190,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_clear_push_enrollment(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_close_terminal(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_connect(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dismiss_outcome(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_dispose(): number;
@@ -199,6 +202,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_list_projects(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_mark_read(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_chat(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_live(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_pair(): number;

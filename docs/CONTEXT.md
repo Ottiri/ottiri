@@ -76,6 +76,10 @@ The raw rendering of a **Terminal**'s screen.
 The rendering of an agent **Terminal** as the conversation read from the agent's session. The **Desktop** labels it Conversation. A reply that the agent cannot take yet waits in the **Daemon**'s queue and is typed once the agent shows its input box, never into a question or a menu.
 _Avoid_: transcript view
 
+**Artifact**:
+An interactive HTML page that an agent makes to present something to the user, opened from any **Desktop** or **Mobile** of the **Ring**. It is never shared outside the **Ring**. The user can send choices made in it back to the agent as a message; the page never sends by itself.
+_Avoid_: report, preview, attachment, file link (which opens a file that already exists)
+
 **Inbox**:
 The view of all agent **Terminals** that puts those that need you first.
 _Avoid_: dashboard, feed
@@ -173,6 +177,13 @@ _Avoid_: repo, workspace, folder
 - An agent reaches Ottiri through its own **Host**'s **Daemon**, normally as the MCP server `ottiri` that the **Daemon** adds to its launch. A **Terminal** has no rights until a person gives it a **Link** or **Control** (ADR-0012). It may ask for one, which shows as needs you.
 - A message to another **Terminal** is typed as soon as that one shows its input box, headed by the sender's name and **Host**. The answer is not delivered back: the sender waits and reads it.
 - A **Daemon** believes that a **Terminal** on another **Host** holds **Control** only when a person says so, never a **Peer**.
+
+### Artifacts
+
+- An **Artifact** lives only on the **Host** of the **Terminal** that made it. The **Daemon** keeps its own copy from the moment it is published, so it does not depend on the agent's files. Other devices fetch it when it is opened and keep no copy: while its **Host** is offline, it cannot be opened.
+- An **Artifact** belongs to the agent session that made it and is listed beside that session. Resuming the session shows its **Artifacts** again. A changed **Artifact** keeps its link, and only the newest version is kept.
+- An **Artifact** that nobody opened or changed for 30 days is deleted.
+- An **Artifact** may load libraries, fonts and pictures from the web. Without internet those parts are missing. It cannot reach Ottiri, the user's files or another **Artifact**.
 
 ### Versions
 

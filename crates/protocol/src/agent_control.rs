@@ -807,6 +807,31 @@ pub enum AgentOp {
         holder: Option<TerminalArg>,
         target: TerminalArg,
     },
+    /// Make an Artifact of the page at `path` (an HTML file or a folder), or the next version of
+    /// the caller's own `artifact`.
+    ArtifactPublish {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artifact: Option<Uuid>,
+    },
+    /// The Artifacts of the caller's own session.
+    ArtifactList,
+    /// Pi's extension waits for the user's messages to its own Terminal: [`InboxMessages`].
+    /// `taken`: those of its last answer that Pi accepted.
+    #[serde(rename_all = "camelCase")]
+    Inbox {
+        #[serde(default)]
+        taken: Vec<Uuid>,
+        /// The first look of this process: what waited for the one before is not for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_s: Option<u64>,
+    },
+    /// Delete one of them.
+    ArtifactDelete { artifact: Uuid },
     /// The Ring as the Desktop on this Host sees it:
     /// [`crate::ring_admin::RingStatusView`].
     RingStatus,
@@ -876,6 +901,20 @@ pub struct Held {
     pub removal: bool,
 }
 
+/// The longest one [`AgentOp::Inbox`] waits.
+pub const INBOX_WAIT_MAX_S: u64 = 50;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct InboxMessage {
+    pub reply: Uuid,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct InboxMessages {
+    pub messages: Vec<InboxMessage>,
+}
+
 impl AgentOp {
     /// The operation's wire name (`op`), for logs.
     pub fn name(&self) -> &'static str {
@@ -899,6 +938,10 @@ impl AgentOp {
             AgentOp::Answer { .. } => "answer",
             AgentOp::LinkAdd { .. } => "link-add",
             AgentOp::LinkRemove { .. } => "link-remove",
+            AgentOp::ArtifactPublish { .. } => "artifact-publish",
+            AgentOp::ArtifactList => "artifact-list",
+            AgentOp::Inbox { .. } => "inbox",
+            AgentOp::ArtifactDelete { .. } => "artifact-delete",
             AgentOp::RingStatus => "ring-status",
             AgentOp::RingApprove { .. } => "ring-approve",
             AgentOp::RingRemove { .. } => "ring-remove",

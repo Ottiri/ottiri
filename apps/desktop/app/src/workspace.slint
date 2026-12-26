@@ -139,6 +139,7 @@ export component Workspace inherits Window {
     in property <[FileRow]> files-rows;
     in property <[FileLine]> files-lines;
     in property <int> files-changed;
+    in property <int> artifacts;
     in property <string> files-branch;
     in property <string> files-empty;
     in-out property <string> files-query;
@@ -158,6 +159,7 @@ export component Workspace inherits Window {
     callback choose-files-tab();
     callback search-files(string);
     callback press-file(string);
+    callback remove-file(string);
     callback files-back();
     callback step-change(int);
     callback open-file();
@@ -811,13 +813,14 @@ export component Workspace inherits Window {
                 x: pane.width - self.width; y: alert.y + alert.height; height: pane.height - self.y;
               files := FilesPanel {
                 visible: root.side-open && !root.access-docked;
-                tab <=> root.files-tab; rows: root.files-rows; lines: root.files-lines; changed: root.files-changed;
+                tab <=> root.files-tab; rows: root.files-rows; lines: root.files-lines; changed: root.files-changed; artifacts: root.artifacts;
                 branch: root.files-branch; empty: root.files-empty; query <=> root.files-query; at <=> root.files-at; page: root.files-page;
                 place: root.files-place; name: root.files-name; folder: root.files-folder; added: root.files-added;
                 removed: root.files-removed; can-open: root.files-can-open; note: root.files-old != "" ? root.files-old : root.files-note; is-old: root.files-old != ""; mono-face: root.mono-face;
                 chosen => { root.choose-files-tab(); }
                 searched(text) => { root.search-files(text); }
                 press(id) => { root.press-file(id); }
+                remove(id) => { root.remove-file(id); }
                 back => { root.files-back(); }
                 step(by) => { root.step-change(by); }
                 open => { root.open-file(); }
@@ -874,11 +877,12 @@ export component Workspace inherits Window {
             x: root.width - self.width; y: topbar.height; width: root.has-session ? 48px : 0px; height: root.height - self.y;
             visible: root.view == 2 && root.has-session;
             agent: root.session-is-agent; offline: root.offline; changed-files: root.files-changed; asks: root.session-asks; holds: root.session-holds;
-            changes-on: root.files-open && root.files-tab == 0; files-on: root.files-open && root.files-tab == 1;
+            changes-on: root.files-open && root.files-tab == 0; files-on: root.files-open && root.files-tab == 1; artifacts-on: root.files-open && root.files-tab == 2; artifacts: root.artifacts;
             options-on: root.changing; access-on: root.access-docked;
             more => { root.show-title-menu(); }
             changes => { root.toggle-panel(0); }
             files => { root.toggle-panel(1); }
+            artifacts-pressed => { root.toggle-panel(2); }
             options => { root.start-options(root.session-host-id, root.session-id); }
             access => { root.toggle-access(); }
             leave => { root.focus-terminal(); }

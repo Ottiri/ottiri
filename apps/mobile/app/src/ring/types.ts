@@ -168,6 +168,8 @@ export interface PermissionPrompt {
 }
 
 export interface Terminal {
+  /** The pages its agent made, the newest change first. */
+  artifacts?: Artifact[];
   id: string;
   /** The agent the Terminal runs directly; absent for shells. */
   agent?: string;
@@ -249,6 +251,16 @@ export interface HostFeatures {
   rights?: boolean;
   /** Rights can be changed from this phone (`term.rights.mobile`). */
   rightsEdit?: boolean;
+  /** Pages the agents made can be opened (`artifact`). */
+  artifacts?: boolean;
+}
+
+/** A page an agent made, in its Terminal's list. */
+export interface Artifact {
+  id: string;
+  title: string;
+  version: number;
+  changedAtMs: number;
 }
 
 /** This phone's push registration with one Host. */
@@ -1057,6 +1069,13 @@ export interface RingClient {
     replyId: string,
     onProgress?: (p: ReplyProgress) => void,
   ): Promise<void>;
+  /**
+   * Gets an Artifact from its computer and answers the address on this phone that shows it.
+   * The address works once. Throws a RingError (`daemon` when it is gone, `host-offline`, …).
+   */
+  openArtifact(hostKey: string, artifact: string): Promise<string>;
+  /** Deletes an Artifact, for every device. Throws a RingError. */
+  deleteArtifact(hostKey: string, artifact: string): Promise<void>;
   /** A new id for one attempt to send a reply (a random UUID). */
   newReplyId(): string;
   /**

@@ -283,6 +283,7 @@ impl Core {
         self.chats.revoke_all();
         self.lives.revoke_all();
         self.replies.fail_all();
+        self.artifacts.forget();
         drop(self.enqueue(move |core| {
             if !core.removal_fenced(&key, &evidence) {
                 return;

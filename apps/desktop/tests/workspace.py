@@ -40,7 +40,7 @@ def png(framebuffer, target):
 
 
 # The bar beside the terminal, in a window of 1440 x 900.
-CHANGES, FILES, OPTIONS, ACCESS = ((1416, y) for y in (96, 138, 180, 222))
+CHANGES, FILES, ARTIFACTS, OPTIONS, ACCESS = ((1416, y) for y in (96, 138, 180, 222, 264))
 
 
 class Desk:

@@ -21,7 +21,7 @@ pub struct Opts {
     pub profile: Option<PathBuf>,
 }
 
-/// Run `event`, `open-url` or `mcp` with `args`; `None` for any other command. They
+/// Run `event`, `inbox`, `open-url` or `mcp` with `args`; `None` for any other command. They
 /// need no login environment and write no log.
 pub fn terminal_command(command: &str, args: &[OsString]) -> Option<i32> {
     let env = |name: &str| std::env::var_os(name);
@@ -29,6 +29,7 @@ pub fn terminal_command(command: &str, args: &[OsString]) -> Option<i32> {
         "event" => ottiri_core::agent_status::event_main(args, &env),
         "open-url" => ottiri_core::open_url::open_url_cli(args, &env),
         "mcp" => crate::mcp::mcp_cli(args),
+        "inbox" => crate::inbox::inbox_cli(args),
         _ => return None,
     })
 }

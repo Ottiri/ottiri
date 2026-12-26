@@ -42,6 +42,8 @@ export component Tools inherits Rectangle {
     in property <bool> offline;
     in property <bool> changes-on;
     in property <bool> files-on;
+    in property <bool> artifacts-on;
+    in property <int> artifacts;
     in property <bool> options-on;
     in property <bool> access-on;
     in property <int> changed-files;
@@ -53,18 +55,20 @@ export component Tools inherits Rectangle {
     callback more();
     callback changes();
     callback files();
+    callback artifacts-pressed();
     callback options();
     callback access();
     callback leave();
     private property <int> at: 1;
-    public function take-keys() { root.at = root.files-on ? 2 : root.access-on ? 4 : 1; keys.focus(); }
-    function move(by: int) { let stops = root.agent ? 5 : 3; root.at = mod(root.at + by + stops, stops); }
+    public function take-keys() { root.at = root.files-on ? 2 : root.artifacts-on && root.agent ? 3 : root.access-on ? 5 : 1; keys.focus(); }
+    function move(by: int) { let stops = root.agent ? 6 : 3; root.at = mod(root.at + by + stops, stops); }
     function press() {
         if root.at == 0 { root.more(); }
         if root.at == 1 { root.changes(); }
         if root.at == 2 { root.files(); }
-        if root.at == 3 && root.agent && !root.offline { root.options(); }
-        if root.at == 4 && root.agent && !root.offline { root.access(); }
+        if root.at == 3 && root.agent { root.artifacts-pressed(); }
+        if root.at == 4 && root.agent && !root.offline { root.options(); }
+        if root.at == 5 && root.agent && !root.offline { root.access(); }
     }
     background: #141d1e;
     Rectangle { x: 0; width: 1px; background: Theme.line; }
@@ -84,9 +88,10 @@ export component Tools inherits Rectangle {
             x: 6px; y: 10px; width: 36px; height: self.preferred-height; spacing: 6px; alignment: start;
             Tool { name: "Changes"; icon: Icons.changes; on: root.changes-on; focused: keys.has-focus && root.at == 1; count: root.changed-files > 99 ? "99+" : root.changed-files > 0 ? root.changed-files : ""; clicked => { root.changes(); } }
             Tool { name: "Files"; icon: Icons.folder; on: root.files-on; focused: keys.has-focus && root.at == 2; clicked => { root.files(); } }
-            if root.agent: Tool { name: "Options"; icon: Icons.options; on: root.options-on; enabled: !root.offline; focused: keys.has-focus && root.at == 3; clicked => { root.options(); } }
+            if root.agent: Tool { name: "Artifacts"; icon: Icons.artifact; on: root.artifacts-on; focused: keys.has-focus && root.at == 3; count: root.artifacts > 0 ? root.artifacts : ""; clicked => { root.artifacts-pressed(); } }
+            if root.agent: Tool { name: "Options"; icon: Icons.options; on: root.options-on; enabled: !root.offline; focused: keys.has-focus && root.at == 4; clicked => { root.options(); } }
             if root.agent: Tool {
-                name: "Access"; icon: Icons.link; on: root.access-on; enabled: !root.offline; focused: keys.has-focus && root.at == 4;
+                name: "Access"; icon: Icons.link; on: root.access-on; enabled: !root.offline; focused: keys.has-focus && root.at == 5;
                 remark: root.asks ? "asks for a right" : root.holds ? "has rights" : ""; dot: root.asks ? Theme.amber : Theme.mint;
                 clicked => { root.access(); }
             }

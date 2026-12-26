@@ -2965,6 +2965,7 @@ impl Terminal {
             reg.terminals.remove(&self.id);
             d.touch_idle(reg);
             d.replies.closed(self.id);
+            d.inbox.closed(self.id);
             // Who typed its messages goes with it (`super::attribution`).
             d.attribution.forget(self.id);
         } else {
@@ -3820,6 +3821,8 @@ impl Terminal {
             status_at_ms,
             last_line: self.last_line.lock().unwrap().clone(),
             permission_prompt: self.prompt.lock().unwrap().listed(),
+            // Filled in where the list is made.
+            artifacts: Vec::new(),
         }
     }
 
@@ -4431,6 +4434,7 @@ mod status_tests {
             agent_status: None,
             status_at_ms: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         };
         let size = |i: &TerminalInfo| serde_json::to_vec(i).unwrap().len();

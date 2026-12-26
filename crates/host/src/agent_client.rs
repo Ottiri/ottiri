@@ -46,6 +46,9 @@ pub fn call_timeout(op: &AgentOp) -> Duration {
         // Longer than the Daemon waits for its Desktop (approve 45 s, remove 45 s).
         AgentOp::RingApprove { .. } | AgentOp::RingStatus => Duration::from_secs(60),
         AgentOp::RingRemove { .. } => Duration::from_secs(30),
+        AgentOp::Inbox { .. } => {
+            Duration::from_secs(ottiri_protocol::agent_control::INBOX_WAIT_MAX_S + 10)
+        }
         AgentOp::Held {
             after: Some(_),
             timeout_s,

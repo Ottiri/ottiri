@@ -1,6 +1,8 @@
 // The messages between the app and the terminal page in the WebView (page.js), and how
 // they cross: the page posts JSON strings, the app injects a call to `window.ottiriRecv`.
 
+import { isArtifactId } from '../ui/artifacts';
+
 export type DisplayOptions = { fontSize: 13 | 16 | 19; fitWidth: boolean };
 export type TerminalHistory = { older: boolean; newer: boolean; alternate: boolean };
 export type HistoryAction = 'older' | 'newer' | 'live';
@@ -12,7 +14,9 @@ export type PageMsg =
   | { t: 'fit'; cols: number; rows: number; request?: number }
   | { t: 'modes'; appCursor: boolean }
   /** The user tapped the terminal (the app focuses its compose field). */
-  | { t: 'tap' };
+  | { t: 'tap' }
+  /** The user tapped the link of an Artifact. */
+  | { t: 'artifact'; id: string };
 
 /** App to page. */
 export type HostMsg =
@@ -56,6 +60,8 @@ export function decodePageMsg(raw: string): PageMsg | null {
         ? { t: 'fit', cols: m.cols, rows: m.rows, request: m.request } : null;
     case 'tap':
       return { t: 'tap' };
+    case 'artifact':
+      return typeof m.id === 'string' && isArtifactId(m.id) ? { t: 'artifact', id: m.id } : null;
     case 'modes':
       return typeof m.appCursor === 'boolean' ? { t: 'modes', appCursor: m.appCursor } : null;
     default:

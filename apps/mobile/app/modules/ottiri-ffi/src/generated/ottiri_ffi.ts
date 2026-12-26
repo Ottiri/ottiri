@@ -730,6 +730,60 @@ const FfiConverterTypeApprovedView = (() => {
 })();
 
 /**
+ * An Artifact in a Terminal's list.
+ */
+export type ArtifactView = {
+    id: string,
+    title: string,
+    version: number,
+    changedAtMs: bigint
+}
+
+/**
+ * Generated factory for {@link ArtifactView} record objects.
+ */
+export const ArtifactView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ArtifactView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ArtifactView>,
+    });
+})();
+
+const FfiConverterTypeArtifactView = (() => {
+    type TypeName = ArtifactView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                title: FfiConverterString.readFromCursor(c), 
+                version: FfiConverterUInt32.readFromCursor(c), 
+                changedAtMs: FfiConverterUInt64.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.title, c);
+            FfiConverterUInt32.writeIntoCursor(value.version, c);
+            FfiConverterUInt64.writeIntoCursor(value.changedAtMs, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.title) +
+             FfiConverterUInt32.allocationSize(value.version) +
+             FfiConverterUInt64.allocationSize(value.changedAtMs);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
  * Why this phone is no longer in a Ring by itself.
  */
 export enum AsideReason {
@@ -1764,7 +1818,12 @@ export type HostFeatures = {
      * Changing rights from this phone (`term.rights.mobile`). Without it
      * Agent access is read-only and says to update Ottiri; nothing is sent.
      */
-    rightsEdit: boolean
+    rightsEdit: boolean,
+    /**
+     * Artifacts (`artifact`): pages the agents made, listed with their Terminal
+     * (`TerminalView::artifacts`). Without it there are none, and a link says to update Ottiri.
+     */
+    artifacts: boolean
 }
 
 /**
@@ -1801,7 +1860,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 completionAttention: FfiConverterBool.readFromCursor(c), 
                 rename: FfiConverterBool.readFromCursor(c), 
                 rights: FfiConverterBool.readFromCursor(c), 
-                rightsEdit: FfiConverterBool.readFromCursor(c)
+                rightsEdit: FfiConverterBool.readFromCursor(c), 
+                artifacts: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -1819,6 +1879,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.rename, c);
             FfiConverterBool.writeIntoCursor(value.rights, c);
             FfiConverterBool.writeIntoCursor(value.rightsEdit, c);
+            FfiConverterBool.writeIntoCursor(value.artifacts, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -1834,7 +1895,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.completionAttention) +
              FfiConverterBool.allocationSize(value.rename) +
              FfiConverterBool.allocationSize(value.rights) +
-             FfiConverterBool.allocationSize(value.rightsEdit);
+             FfiConverterBool.allocationSize(value.rightsEdit) +
+             FfiConverterBool.allocationSize(value.artifacts);
             
         }
     };
@@ -3288,7 +3350,11 @@ export type TerminalView = {
      * The Terminal's rights (capability `agent.control`), as projected for this phone;
      * `None`: it has none (or the Daemon does not keep them).
      */
-    rights?: RightsView
+    rights?: RightsView,
+    /**
+     * The pages its agent made (capability `artifact`), the newest change first.
+     */
+    artifacts: Array<ArtifactView>
 }
 
 /**
@@ -3330,7 +3396,8 @@ const FfiConverterTypeTerminalView = (() => {
                 startupParameters: FfiConverterSequenceString.readFromCursor(c), 
                 prompt: FfiConverterOptionalTypePromptView.readFromCursor(c), 
                 sessionId: FfiConverterOptionalString.readFromCursor(c), 
-                rights: FfiConverterOptionalTypeRightsView.readFromCursor(c)
+                rights: FfiConverterOptionalTypeRightsView.readFromCursor(c), 
+                artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -3353,6 +3420,7 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalTypePromptView.writeIntoCursor(value.prompt, c);
             FfiConverterOptionalString.writeIntoCursor(value.sessionId, c);
             FfiConverterOptionalTypeRightsView.writeIntoCursor(value.rights, c);
+            FfiConverterSequenceTypeArtifactView.writeIntoCursor(value.artifacts, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.id) +
@@ -3373,7 +3441,8 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterSequenceString.allocationSize(value.startupParameters) +
              FfiConverterOptionalTypePromptView.allocationSize(value.prompt) +
              FfiConverterOptionalString.allocationSize(value.sessionId) +
-             FfiConverterOptionalTypeRightsView.allocationSize(value.rights);
+             FfiConverterOptionalTypeRightsView.allocationSize(value.rights) +
+             FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts);
             
         }
     };
@@ -10236,6 +10305,10 @@ export interface RingHandleLike {
  */
     connect(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
+ * Deletes Artifact `id` on Host `host_sign_key`, for every device.
+ */
+    deleteArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
  * Says goodbye to the Relay and drops the keys from memory (the app went to the
  * background).
  */
@@ -10299,6 +10372,12 @@ export interface RingHandleLike {
  * they are still this phone's identity and Ring; `NotPaired` without a Ring.
  */
     noteOwnEntitlement(ringId: string, signKey: string, entitlement: OwnEntitlement | undefined, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
+ * Fetches Artifact `id` of Host `host_sign_key` and answers the address that shows it: on
+ * this phone, for the WebView only, and it works once. Needs the Host's `artifact`. A
+ * deleted Artifact, or one of a session that is closed, answers `Daemon`.
+ */
+    openArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
 /**
  * Opens the conversation of agent Terminal `terminal_id` of Host `host_sign_key` (the
  * Chat View). Never blocks: the listener gets its state and, once the Host's session is
@@ -11038,6 +11117,36 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * Deletes Artifact `id` on Host `host_sign_key`, for every device.
+ */
+    async deleteArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_delete_artifact(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(id, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
  * Says goodbye to the Relay and drops the keys from memory (the app went to the
  * background).
  */
@@ -11345,6 +11454,52 @@ private constructor(pointer: UniffiHandle) {
             /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
             /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
             /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
+ * Fetches Artifact `id` of Host `host_sign_key` and answers the address that shows it: on
+ * this phone, for the WebView only, and it works once. Needs the Host's `artifact`. A
+ * deleted Artifact, or one of a session that is closed, answers `Daemon`.
+ */
+    async openArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }): Promise<string> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(id, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // FFI symbol returns the future handle (u64), and the user-level
+            // RustBuffer comes back via the shared `rust_future_complete_*`
+            // export. The bytes the runtime hands back must be deserialized
+            // here using the per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterString.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
             /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
@@ -12410,6 +12565,9 @@ const FfiConverterSequenceTypeAnsweredView = new FfiConverterArray(FfiConverterT
 // FfiConverter for RightsView | undefined
 const FfiConverterOptionalTypeRightsView = new FfiConverterOptional(FfiConverterTypeRightsView);
 
+// FfiConverter for Array<ArtifactView>
+const FfiConverterSequenceTypeArtifactView = new FfiConverterArray(FfiConverterTypeArtifactView);
+
 // FfiConverter for Array<TerminalView>
 const FfiConverterSequenceTypeTerminalView = new FfiConverterArray(FfiConverterTypeTerminalView);
 
@@ -12594,6 +12752,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_connect() !== 63028) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_connect");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact() !== 19198) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect() !== 55228) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect");
     }
@@ -12626,6 +12787,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement() !== 28446) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact() !== 62319) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_chat() !== 16246) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_open_chat");
@@ -12717,6 +12881,7 @@ export default Object.freeze({
     FfiConverterTypeAnsweredView,
     FfiConverterTypeApnsEnvironment,
     FfiConverterTypeApprovedView,
+    FfiConverterTypeArtifactView,
     FfiConverterTypeAsideNotice,
     FfiConverterTypeAsideReason,
     FfiConverterTypeChatEntryView,

@@ -5,8 +5,10 @@ use super::*;
 use crate::{
     hosts::{FileStat, Reader},
     project::{self, Change, Folders, Kind as LineKind, Page, Status},
+    sessions,
 };
 use ottiri_hostlink::HostErrorCode;
+use ottiri_protocol::artifact::ArtifactInfo;
 use std::{
     collections::BTreeSet,
     fs,
@@ -21,7 +23,7 @@ const AGAIN: Duration = Duration::from_secs(3);
 /// And while only the number of changes is on the screen.
 const COUNT: Duration = Duration::from_secs(20);
 /// Opening a file that takes longer says so.
-const SLOW: Duration = Duration::from_millis(400);
+pub(super) const SLOW: Duration = Duration::from_millis(400);
 /// More of a file is not shown.
 const TEXT: u64 = 1024 * 1024;
 /// A larger file on another computer is not copied here.
@@ -30,6 +32,8 @@ const COPY: u64 = 100 * 1024 * 1024;
 const COPIES: &str = "xdg/cache/opened";
 
 pub(super) const CHANGES: i32 = 0;
+const FILES: i32 = 1;
+const ARTIFACTS: i32 = 2;
 
 /// What one page shows.
 #[derive(Clone, PartialEq)]
@@ -61,6 +65,7 @@ pub(super) struct Panel {
     query: String,
     found: Option<Result<Vec<project::Entry>, String>>,
     page: Option<Shown>,
+    artifacts: Vec<ArtifactInfo>,
     /// The latest look. An older one stops.
     turn: Arc<AtomicU64>,
 }
@@ -247,9 +252,9 @@ impl App {
             let host = hosts.iter().find(|host| host.status.host == key.0)?;
             let mut list = host.terminals.iter().flatten();
             let info = list.find(|info| info.terminal == key.1)?;
-            Some(info.spec.cwd.clone())
+            Some((info.spec.cwd.clone(), info.artifacts.clone()))
         });
-        let Some(cwd) = cwd else {
+        let Some((cwd, artifacts)) = cwd else {
             // Nothing is asked while nobody sees it. What it showed is kept.
             panel.turn.fetch_add(1, Ordering::Relaxed);
             panel.key = None;
@@ -258,7 +263,14 @@ impl App {
             }
             return;
         };
+        ui.set_artifacts(artifacts.len() as i32);
+        let new = panel.artifacts != artifacts;
+        panel.artifacts = artifacts;
         if panel.key == active {
+            drop(panel);
+            if new && ui.get_files_tab() == ARTIFACTS {
+                self.show_files();
+            }
             return;
         }
         panel.key = active;
@@ -272,6 +284,7 @@ impl App {
                 host,
                 cwd,
                 turn: panel.turn.clone(),
+                artifacts: std::mem::take(&mut panel.artifacts),
                 ..Default::default()
             };
         }
@@ -293,7 +306,7 @@ impl App {
         let counts = self.state.borrow().attended.present(Instant::now());
         let page = panel.page.as_ref().filter(|_| open);
         let page = page.map(|page| (page.of.clone(), page.stat));
-        let files = open && self.ui.get_files_tab() != CHANGES && page.is_none();
+        let files = open && self.ui.get_files_tab() == FILES && page.is_none();
         let query = panel.query.clone();
         let folders: Vec<_> = match files && query.is_empty() {
             true => std::iter::once(cwd.clone())
@@ -458,6 +471,9 @@ impl App {
                     ..Default::default()
                 });
             }
+        } else if ui.get_files_tab() == ARTIFACTS {
+            empty = "This session has no Artifacts. An agent makes one when you ask for a page.";
+            rows = presenting::rows(&panel.artifacts, sessions::now());
         } else if panel.query.is_empty() {
             let tree = project::tree(&panel.cwd, &panel.folders);
             if tree.is_empty() {
@@ -645,6 +661,13 @@ impl App {
             };
             if let Some(change) = change {
                 self.turn_page(Some(Of::Change(change)));
+            }
+            return;
+        }
+        if self.ui.get_files_tab() == ARTIFACTS {
+            let host = self.panel.borrow().key.as_ref().map(|key| key.0.clone());
+            if let (Some(host), Ok(id)) = (host, id.parse()) {
+                self.open_artifact(&host, id);
             }
             return;
         }

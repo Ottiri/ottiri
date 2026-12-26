@@ -388,6 +388,9 @@ function terminal(t: TerminalView): Terminal {
     prompt: t.prompt ? permissionPrompt(t.prompt) : undefined,
     sessionId: t.sessionId,
     ...(t.rights ? { rights: rights(t.rights) } : {}),
+    ...(t.artifacts?.length
+      ? { artifacts: t.artifacts.map((a) => ({ id: a.id, title: a.title, version: Number(a.version), changedAtMs: Number(a.changedAtMs) })) }
+      : {}),
   };
 }
 
@@ -1137,6 +1140,8 @@ export function createNativeRingClient(): RingClient {
         const r = await h().resumeSession(req.hostKey, req.cwd, req.agent, req.sessionId, req.title, req.projectName);
         return { terminal: r.terminal, existing: r.existing };
       }),
+    openArtifact: (hostKey, artifact) => guarded(() => h().openArtifact(hostKey, artifact)),
+    deleteArtifact: (hostKey, artifact) => guarded(() => h().deleteArtifact(hostKey, artifact)),
     readUsage: (hostKey, read, signal) =>
       guarded(() => h().readUsage(hostKey, usageRead(read), signal ? { signal } : undefined)),
     favourites: () => guardedSync(() => h().favourites().map(favourite)),

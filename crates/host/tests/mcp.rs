@@ -534,7 +534,16 @@ fn mcp_child_process_full_session() {
     assert_eq!(m.answer(i)["result"]["serverInfo"]["name"], "ottiri");
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     // No rights yet: only what works for everyone.
-    assert_eq!(m.tools(), ["ottiri_whoami", "ottiri_request"]);
+    assert_eq!(
+        m.tools(),
+        [
+            "ottiri_whoami",
+            "ottiri_request",
+            "ottiri_artifact_publish",
+            "ottiri_artifact_list",
+            "ottiri_artifact_delete"
+        ]
+    );
 
     // Bound by the claim: the process is no child of A's shell.
     let who = m.call("ottiri_whoami", json!({}));
@@ -572,7 +581,7 @@ fn mcp_child_process_full_session() {
     let p = m.req("ping", json!({}));
     assert_eq!(m.answer(p)["result"], json!({}));
     let l = m.req("tools/list", json!({}));
-    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 10);
     w.status(&b, AgentStatus::Working);
     std::thread::sleep(ms(100));
     w.status(&b, AgentStatus::Finished);
@@ -632,7 +641,13 @@ fn mcp_tools_follow_the_terminals_rights() {
     let init = m.answer(i);
     assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    let two = ["ottiri_whoami", "ottiri_request"];
+    let two = [
+        "ottiri_whoami",
+        "ottiri_request",
+        "ottiri_artifact_publish",
+        "ottiri_artifact_list",
+        "ottiri_artifact_delete",
+    ];
     assert_eq!(m.tools(), two);
     m.quiet(ms(500));
 
@@ -656,6 +671,9 @@ fn mcp_tools_follow_the_terminals_rights() {
         "ottiri_read",
         "ottiri_wait",
         "ottiri_link_remove",
+        "ottiri_artifact_publish",
+        "ottiri_artifact_list",
+        "ottiri_artifact_delete",
     ];
     assert_eq!(m.tools(), with_link);
     let who = m.call("ottiri_whoami", json!({}));
@@ -687,7 +705,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     // Control on: everything.
     set(&mut w, RightsChange::Control { on: true });
     m.list_changed();
-    assert_eq!(m.tools().len(), 19);
+    assert_eq!(m.tools().len(), 22);
 
     // All taken back: the tools go.
     set(&mut w, RightsChange::Control { on: false });

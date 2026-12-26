@@ -77,6 +77,10 @@ android() {
              Java_com_ottiri_app_push_PushBridge_postIfCurrent; do
       grep -q "$f\$" <<<"$syms" || { echo "missing $f ($abi)"; rm -rf "$d"; return 1; }
     done
+    # android/sdallocx.cpp: never React Native's variable of that name.
+    if "$nm" -D "$d/lib/$abi/libottiri-ffi.so" | grep -q ' sdallocx$'; then
+      echo "sdallocx is not our own ($abi)"; rm -rf "$d"; return 1
+    fi
   done
   rm -rf "$d"
   echo "APK: $root/app/android/app/build/outputs/apk/debug/app-debug.apk"
@@ -102,7 +106,7 @@ ios() {
     cd ios && ws=$(ls -d *.xcworkspace | head -1)
     xcodebuild -workspace "$ws" -scheme "${ws%.xcworkspace}" -configuration Debug \
       -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
-      CODE_SIGNING_ALLOWED=NO build | tail -n 5'
+      -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -n 5'
 }
 
 for p in "${parts[@]}"; do

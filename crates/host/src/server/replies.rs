@@ -1843,6 +1843,30 @@ impl DaemonHost {
     }
 }
 
+/// Tell every Mobile about `reply`'s state.
+pub(crate) fn tell(d: &Daemon, terminal: Uuid, reply: Uuid, state: &ReplyState) {
+    // A message the agent surface typed carries its sender, as a Mobile is shown it, and
+    // says when its text waits in the input box (ADR-0012).
+    let sender = d.agent_ops.sender_of(reply);
+    let reg = d.reg.lock().unwrap();
+    let from = sender.map(|s| super::rights_mobile::Shown::of(&reg).sender(&s));
+    let left_in_input = from.is_some() && *state == ReplyState::Unconfirmed;
+    let Some(f) = super::registry::frame(&ottiri_protocol::msg::ServerMsg::TermSubmitState {
+        terminal,
+        reply,
+        state: state.clone(),
+        from,
+        left_in_input,
+    }) else {
+        return;
+    };
+    for p in reg.conns.values() {
+        if p.role == super::Role::Mobile {
+            p.ob.push_control(f.clone());
+        }
+    }
+}
+
 impl Host for DaemonHost {
     fn look(&self, terminal: Uuid) -> Option<Look> {
         let (d, t) = self.listed(terminal)?;
@@ -1863,31 +1887,8 @@ impl Host for DaemonHost {
     }
 
     fn emit(&self, terminal: Uuid, reply: Uuid, state: &ReplyState, mobile: bool) {
-        let Some(d) = self.0.upgrade() else {
-            return;
-        };
-        if !mobile {
-            return;
-        }
-        // A message the agent surface typed carries its sender, as a Mobile is shown it, and
-        // says when its text waits in the input box (ADR-0012).
-        let sender = d.agent_ops.sender_of(reply);
-        let reg = d.reg.lock().unwrap();
-        let from = sender.map(|s| super::rights_mobile::Shown::of(&reg).sender(&s));
-        let left_in_input = from.is_some() && *state == ReplyState::Unconfirmed;
-        let Some(f) = super::registry::frame(&ottiri_protocol::msg::ServerMsg::TermSubmitState {
-            terminal,
-            reply,
-            state: state.clone(),
-            from,
-            left_in_input,
-        }) else {
-            return;
-        };
-        for p in reg.conns.values() {
-            if p.role == super::Role::Mobile {
-                p.ob.push_control(f.clone());
-            }
+        if let Some(d) = self.0.upgrade().filter(|_| mobile) {
+            tell(&d, terminal, reply, state);
         }
     }
 

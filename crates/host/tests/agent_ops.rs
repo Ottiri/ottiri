@@ -2061,7 +2061,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ("user", None),
     ];
     // tool → the answer per caller, in the order above; `*` marks a listed tool.
-    let want: [(&str, [&str; 5]); 19] = [
+    let want: [(&str, [&str; 5]); 22] = [
         ("ottiri_whoami", ["*ok", "*ok", "*ok", "*ok", "*ok"]),
         (
             "ottiri_rights",
@@ -2127,6 +2127,30 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         (
             "ottiri_link_remove",
             ["not_found", "*ok", "*ok", "*ok", "*ok"],
+        ),
+        (
+            "ottiri_artifact_publish",
+            [
+                "*bad_request",
+                "*bad_request",
+                "*bad_request",
+                "*bad_request",
+                "not_a_terminal",
+            ],
+        ),
+        (
+            "ottiri_artifact_list",
+            ["*ok", "*ok", "*ok", "*ok", "not_a_terminal"],
+        ),
+        (
+            "ottiri_artifact_delete",
+            [
+                "*not_found",
+                "*not_found",
+                "*not_found",
+                "*not_found",
+                "not_a_terminal",
+            ],
         ),
         (
             "ottiri_ring_status",
@@ -2197,6 +2221,8 @@ fn listed_tools_are_the_ones_enforcement_allows() {
                     json!({"holder": id(&spare), "target": id(&spare2)})
                 }
                 ("ottiri_link_remove", _) => json!({"target": t}),
+                ("ottiri_artifact_publish", _) => json!({"path": not_a_dir, "title": "t"}),
+                ("ottiri_artifact_delete", _) => json!({"artifact": Uuid::new_v4()}),
                 ("ottiri_ring_approve", _) => json!({"code": "abacus"}),
                 ("ottiri_ring_remove", _) => json!({"member": "Zk3q9x2LmN"}),
                 ("ottiri_ring_removal", _) => {
@@ -2460,4 +2486,159 @@ fn link_remove_takes_only_local_links() {
     };
     assert!(!ottiri_host::mcp::listed_tool_names(&remote_only).contains(&"ottiri_link_remove"));
     assert!(ottiri_host::mcp::listed_tool_names(&h).contains(&"ottiri_link_remove"));
+}
+
+// ── Artifacts ────────────────────────────────────────────────────────────
+
+fn call(c: &mut Client, method: &str, params: Value) -> Result<Value, String> {
+    c.request(&ClientMsg::Call {
+        method: method.into(),
+        params,
+    })
+}
+
+fn publish(path: &Path, title: Option<&str>, artifact: Option<Uuid>) -> AgentOp {
+    AgentOp::ArtifactPublish {
+        path: path.to_string_lossy().into_owned(),
+        title: title.map(Into::into),
+        artifact,
+    }
+}
+
+/// The page as a device gets it.
+fn fetched(c: &mut Client, id: Uuid) -> Result<String, String> {
+    use base64::Engine;
+    let info = call(c, "artifact_open", json!({"artifact": id}))?;
+    let args = json!({"artifact": id, "version": info["version"], "offset": 0});
+    let part = call(c, "artifact_read", args)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(part["bytesBase64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(part["size"], bytes.len());
+    let bundle = ottiri_protocol::artifact::Bundle::unpack(&bytes).unwrap();
+    Ok(String::from_utf8(bundle.file("index.html").unwrap().to_vec()).unwrap())
+}
+
+/// An agent makes, changes and lists its page; a Desktop and a phone are told, read it and
+/// delete it; another session has nothing of it; it survives a restart of the Host.
+#[test]
+fn an_artifact_goes_from_the_agent_to_every_device() {
+    let mut e = env();
+    let (a, b, shell) = (e.open("claude"), e.open("claude"), e.shell());
+    let page = a.cwd.join("page.html");
+    fs::write(&page, "<h1>one</h1>").unwrap();
+    let made = e
+        .op(Some(&a), publish(&page, Some("Report"), None))
+        .unwrap();
+    let id: Uuid = made["artifact"].as_str().unwrap().parse().unwrap();
+    assert_eq!(made["link"], format!("ottiri://artifact/{id}"));
+    assert_eq!(e.info(&a).artifacts.len(), 1);
+    assert_eq!(e.info(&a).artifacts[0].title, "Report");
+    assert!(e.info(&b).artifacts.is_empty());
+
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    assert_eq!(fetched(&mut phone, id).unwrap(), "<h1>one</h1>");
+    assert_eq!(fetched(&mut e.desk, id).unwrap(), "<h1>one</h1>");
+
+    // A change: the same id, and the version a device had is no longer read.
+    fs::write(&page, "<h1>two</h1>").unwrap();
+    let next = e.op(Some(&a), publish(&page, None, Some(id))).unwrap();
+    assert_eq!(
+        (&next["version"], &next["title"]),
+        (&json!(2), &json!("Report"))
+    );
+    let old = json!({"artifact": id, "version": 1, "offset": 0});
+    assert!(call(&mut phone, "artifact_read", old)
+        .unwrap_err()
+        .contains("changed"));
+    assert_eq!(fetched(&mut phone, id).unwrap(), "<h1>two</h1>");
+
+    // Another session, a shell and the user.
+    for (who, code_) in [
+        (Some(&b), "bad_request"),
+        (Some(&shell), "not_agent"),
+        (None, "not_a_terminal"),
+    ] {
+        if who.is_some_and(|t| t.id == shell.id) {
+            continue; // Its claim needs the fake agent; `owner` refuses shells (unit test).
+        }
+        let refused = e.op(who, publish(&page, None, Some(id))).unwrap_err();
+        assert_eq!(code(&refused), code_, "{refused}");
+    }
+    let other = e.op(Some(&b), AgentOp::ArtifactDelete { artifact: id });
+    assert_eq!(code(&other.unwrap_err()), "not_found");
+    let list = e.op(Some(&b), AgentOp::ArtifactList).unwrap();
+    assert_eq!(list["artifacts"], json!([]));
+
+    // A phone deletes it: gone for everyone, with words a person can read.
+    call(&mut phone, "artifact_delete", json!({"artifact": id})).unwrap();
+    assert!(e.info(&a).artifacts.is_empty());
+    let gone = fetched(&mut e.desk, id).unwrap_err();
+    assert_eq!(gone, "this Artifact was deleted");
+}
+
+/// Closing the Terminal takes it out of a phone's reach; resuming the session brings it back.
+#[test]
+fn an_artifact_returns_with_its_session() {
+    let mut e = env();
+    let a = e.open("claude");
+    let page = a.cwd.join("page.html");
+    fs::write(&page, "<p>").unwrap();
+    let made = e
+        .op(Some(&a), publish(&page, Some("Report"), None))
+        .unwrap();
+    let id: Uuid = made["artifact"].as_str().unwrap().parse().unwrap();
+    let sid = e.info(&a).spec.session_id.clone();
+    e.desk
+        .request(&ClientMsg::TermClose { terminal: a.id })
+        .unwrap();
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    let deadline = Instant::now() + T;
+    while fetched(&mut phone, id).is_ok() {
+        assert!(Instant::now() < deadline, "still listed");
+        std::thread::sleep(ms(20));
+    }
+    let again = e.open_with("claude", |spec| spec.session_id = sid);
+    assert_eq!(e.info(&again).artifacts.len(), 1);
+    assert_eq!(fetched(&mut phone, id).unwrap(), "<p>");
+}
+
+/// Pi gets the user's messages through its extension, each one once.
+#[test]
+fn a_message_reaches_pi_through_its_inbox() {
+    let mut e = env();
+    let (pi, claude) = (e.open("pi"), e.open("claude"));
+    let look = |taken: Vec<Uuid>, timeout_s| AgentOp::Inbox {
+        fresh: false,
+        taken,
+        timeout_s: Some(timeout_s),
+    };
+    let refused = e.op(Some(&claude), look(vec![], 0)).unwrap_err();
+    assert_eq!(code(&refused), "not_agent");
+    let none = e.op(Some(&pi), look(vec![], 0)).unwrap();
+    assert_eq!(none, json!({"messages": []}));
+
+    let reply = Uuid::new_v4();
+    let submit = ClientMsg::TermSubmit {
+        terminal: pi.id,
+        reply,
+        text: "from a page\nsecond line".into(),
+        files: vec![],
+        handled_completion_id: None,
+    };
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    let said = phone.request(&submit).unwrap();
+    assert_eq!(said, json!({"state": "queued"}));
+    let got = e.op(Some(&pi), look(vec![], 5)).unwrap();
+    assert_eq!(
+        got,
+        json!({"messages": [{"reply": reply, "text": "from a page\nsecond line"}]})
+    );
+    let again = e.op(Some(&pi), look(vec![reply], 0)).unwrap();
+    assert_eq!(again, json!({"messages": []}));
+    // The same message sent again is only told its state, on every device.
+    for device in [&mut phone, &mut e.desk] {
+        assert_eq!(device.request(&submit).unwrap(), json!({"state": "sent"}));
+    }
+    assert!(pi.input().is_empty(), "nothing is typed");
 }

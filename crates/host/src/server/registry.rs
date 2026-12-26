@@ -77,6 +77,10 @@ pub(crate) struct Daemon {
     pub session_streams: super::session_stream::SessionStreams,
     /// The dropped files replies hold, kept out of the sweep.
     pub drops: Arc<super::drops::Drops>,
+    /// The Artifacts that agents of this Host made.
+    pub artifacts: ottiri_core::artifacts::Store,
+    /// The user's messages to Pi Terminals.
+    pub inbox: super::inbox::Inbox,
     /// The Chat View replies waiting for their Terminals, and their worker.
     pub replies: super::replies::Replies,
     /// The Daemon's reply write fence, `true` while the registry is frozen for an update or
@@ -247,6 +251,7 @@ impl Daemon {
                 {
                     info.completion_attention = None;
                 }
+                info.artifacts = super::artifacts::list(self, t);
                 info
             })
             .collect()
@@ -417,6 +422,9 @@ impl Daemon {
         }
         t.set_record(spec, meta);
         if relinked {
+            if let Some(owner) = super::artifacts::owner(t) {
+                self.artifacts.follow(&owner);
+            }
             t.set_last_line(None);
             self.last_lines.request(t.id);
             self.session_streams.wake(t.id);
@@ -921,6 +929,9 @@ impl Daemon {
                 std::time::SystemTime::now(),
             );
             ottiri_core::transfer::sweep_idle(Instant::now());
+            if self.artifacts.sweep(now_ms()) {
+                super::artifacts::changed(&self);
+            }
             {
                 let reg = self.reg.lock().unwrap();
                 super::rights::sweep_requests(&self, &reg);

@@ -30,6 +30,9 @@ pub(crate) fn spawn_call(
         .take(24)
         .collect();
     let (ctx, ob2, inflight2) = (d.ctx.clone(), ob.clone(), inflight.clone());
+    let artifacts = super::artifacts::CALLS
+        .contains(&method.as_str())
+        .then(|| d.clone());
     let native = (role == Role::Desktop && super::host_update::is(&method)).then(|| d.clone());
     // A Mobile's results: every first prompt and message preview with the sender lines it
     // may not see replaced, before core clips them (ADR-0012).
@@ -43,6 +46,9 @@ pub(crate) fn spawn_call(
             let res = catch_unwind(AssertUnwindSafe(|| {
                 if let Some(d) = &native {
                     return super::host_update::call(d, who, &method, params);
+                }
+                if let Some(d) = &artifacts {
+                    return super::artifacts::call(d, role, &method, params);
                 }
                 role::authorize_call(role, &ctx, &method, &params)?;
                 match shown {

@@ -78,6 +78,7 @@ export function useLiveTerminal(
   id: string,
   enabled: boolean,
   onTap?: () => void,
+  onArtifact?: (id: string) => void,
 ): LiveView {
   const { client } = useRing();
   const action = useTerminalAction(hostKey, id);
@@ -333,6 +334,8 @@ export function useLiveTerminal(
 
   const tap = useRef(onTap);
   tap.current = onTap;
+  const openArtifact = useRef(onArtifact);
+  openArtifact.current = onArtifact;
 
   const onMessage = useCallback(
     (e: WebViewMessageEvent) => {
@@ -375,6 +378,9 @@ export function useLiveTerminal(
           sendFit(a);
           break;
         }
+        case 'artifact':
+          if (!isLocked()) openArtifact.current?.(m.id);
+          break;
         case 'tap':
           if (attachment.current && !isLocked()) tap.current?.();
           break;

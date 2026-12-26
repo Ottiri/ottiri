@@ -5,6 +5,7 @@ pub mod agent_status;
 pub mod agent_surface;
 pub mod agents;
 pub mod antigravity;
+pub mod artifacts;
 pub mod chat;
 pub mod claude;
 pub mod codex;

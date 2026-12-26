@@ -10,6 +10,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod artifact;
 mod attention;
 mod caps;
 mod channel;
@@ -683,6 +684,22 @@ impl RingHandle {
         before: Option<PastSessionsCursorView>,
     ) -> Result<PastSessionsPageView, FfiError> {
         history::list_past_sessions(self.core.clone(), host_sign_key, cwd, before).await
+    }
+
+    /// Fetches Artifact `id` of Host `host_sign_key` and answers the address that shows it: on
+    /// this phone, for the WebView only, and it works once. Needs the Host's `artifact`. A
+    /// deleted Artifact, or one of a session that is closed, answers `Daemon`.
+    pub async fn open_artifact(
+        &self,
+        host_sign_key: String,
+        id: String,
+    ) -> Result<String, FfiError> {
+        artifact::open(self.core.clone(), host_sign_key, id).await
+    }
+
+    /// Deletes Artifact `id` on Host `host_sign_key`, for every device.
+    pub async fn delete_artifact(&self, host_sign_key: String, id: String) -> Result<(), FfiError> {
+        artifact::delete(self.core.clone(), host_sign_key, id).await
     }
 
     /// What Host `host_sign_key`'s Daemon reads about agent-subscription usage (`read`), as

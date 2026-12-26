@@ -367,6 +367,10 @@ fn mobile_drop_name(name: &str) -> bool {
 /// becomes a path must stay inside the agent's session storage or name a known Project.
 fn check_call(ctx: &HostCtx, method: &str, params: &Value) -> Result<(), String> {
     let refuse = || forbidden(format!("call {method}"));
+    // Which Artifacts it may use is decided on them (`artifacts::call`).
+    if super::artifacts::CALLS.contains(&method) {
+        return Ok(());
+    }
     if !MOBILE_CALLS.contains(&method) {
         return Err(refuse());
     }
@@ -1316,6 +1320,8 @@ pub(crate) mod tests {
             mobile_list: Default::default(),
             cfg: Config::new(dir.into(), paths),
             ctx: Arc::new(HostCtx::with_home(dir, dir)),
+            artifacts: ottiri_core::artifacts::Store::open(dir.join("artifacts")),
+            inbox: Default::default(),
             drops: crate::server::drops::Drops::new(std::time::Duration::from_secs(600)),
             replies: crate::server::replies::Replies::new(crate::server::replies::Bounds {
                 wait: std::time::Duration::from_secs(60),

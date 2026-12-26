@@ -701,6 +701,23 @@ export const strings = {
   /**
    * Agent access. `{name}`-style fields are function arguments.
    */
+  artifacts: {
+    title: 'Artifacts',
+    one: 'Artifact',
+    count: (n: number) => (n === 1 ? '1 page' : `${n} pages`),
+    empty: 'Ask the agent for an Artifact: a page to look at, for example a report or designs to choose from.',
+    kept: 'Artifacts stay on your computer. Ottiri deletes one after 30 days without use.',
+    open: (title: string) => `Open ${title}`,
+    delete: 'Delete',
+    deleteOne: (title: string) => `Delete ${title}`,
+    loading: 'Getting the page from your computer…',
+    retry: 'Try again',
+    old: (host: string) => `Update Ottiri on ${host} to open Artifacts.`,
+    offline: (host: string) => `${host} is offline. Artifacts are only on that computer.`,
+    failed: (why: string) => `This Artifact did not open: ${why}`,
+    deleteFailed: (why: string) => `Not deleted: ${why}`,
+    linkFailed: 'The link did not open.',
+  },
   access: {
     action: { item: 'Agent access' },
     unavailable: {

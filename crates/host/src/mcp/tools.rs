@@ -514,6 +514,62 @@ own; removing another Terminal's needs Control.",
         example: r#"{"target":"a41d0000"}"#,
     },
     ToolDef {
+        name: "ottiri_artifact_publish",
+        also: Some(Need::Agent),
+        description: "Show the user an interactive HTML page (an Artifact): a report, a \
+comparison, designs to choose from, a chart. Use it when the user asks for an Artifact or a page \
+to look at; otherwise you may suggest one, but do not make it unasked. Write the page to disk \
+first, then pass its absolute path: one .html file, or a folder with an index.html and its \
+images, styles and scripts (at most 25 MB; hidden files and symlinks are left out). The user \
+opens it from any device, also a phone: make it work at 360 px width and in light and dark \
+(prefers-color-scheme). Libraries, fonts and pictures may come from https addresses; fetch, \
+forms, cookies, localStorage, popups, alert, confirm and prompt do not work. To let the user answer, call \
+`ottiri.send(text)` in the page, for example from a button: Ottiri shows the user the text, and \
+only when the user confirms does it arrive here as the user's message. Keep it under 8000 \
+characters and make it readable. To change a page, publish again with `artifact`: the link stays. \
+Then give the user the returned `link` on a line of its own, exactly as it is.",
+        schema: || {
+            schema(
+                json!({
+                    "path": prop("string", "absolute path of the .html file or the folder"),
+                    "title": prop("string", "short title (at most 100 characters); needed for a new one"),
+                    "artifact": prop("string", "the id of your Artifact to change; absent: a new one"),
+                }),
+                &["path"],
+            )
+        },
+        to_op: |a| {
+            Ok(AgentOp::ArtifactPublish {
+                path: str_arg(a, "path")?,
+                title: opt_str(a, "title")?,
+                artifact: opt_str(a, "artifact")?
+                    .map(|id| uuid(&id, "artifact"))
+                    .transpose()?,
+            })
+        },
+        example: r#"{"path":"/work/app/report.html","title":"Test report"}"#,
+    },
+    ToolDef {
+        name: "ottiri_artifact_list",
+        also: Some(Need::Agent),
+        description: "List the Artifacts of this session: id, title, version and link.",
+        schema: || schema(json!({}), &[]),
+        to_op: |_| Ok(AgentOp::ArtifactList),
+        example: "{}",
+    },
+    ToolDef {
+        name: "ottiri_artifact_delete",
+        also: Some(Need::Agent),
+        description: "Delete one of this session's Artifacts for good, when the user asks for it.",
+        schema: || schema(json!({"artifact": prop("string", "its id")}), &["artifact"]),
+        to_op: |a| {
+            Ok(AgentOp::ArtifactDelete {
+                artifact: uuid(&str_arg(a, "artifact")?, "artifact")?,
+            })
+        },
+        example: r#"{"artifact":"6f1c4b9e-0000-4000-8000-000000000003"}"#,
+    },
+    ToolDef {
         name: "ottiri_ring_status",
         also: None,
         description: "List Ring devices, keys, presence and updates. Requires Control and Ottiri on this Host.",
@@ -619,11 +675,23 @@ pub fn list(h: &Held) -> Vec<Value> {
         .iter()
         .filter(|t| listed(t, h))
         .map(|t| {
-            json!({
+            let mut tool = json!({
                 "name": t.name,
                 "description": t.description,
                 "inputSchema": (t.schema)(),
-            })
+            });
+            // A page stays inside Ottiri and touches no file of the user. Codex asks before each
+            // call of a tool that does not say so.
+            match t.name {
+                "ottiri_artifact_publish" => {
+                    tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
+                }
+                "ottiri_artifact_list" => {
+                    tool["annotations"] = json!({"readOnlyHint": true, "openWorldHint": false});
+                }
+                _ => {}
+            }
+            tool
         })
         .collect()
 }

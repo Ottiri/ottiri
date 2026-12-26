@@ -304,6 +304,22 @@ export class FakeRingClient implements RingClient {
   holdUsage = false;
   private heldUsage: (() => void)[] = [];
 
+  /** What opening or deleting an Artifact fails with, by its id. */
+  failArtifact = new Map<string, RingFailure>();
+
+  async openArtifact(hostKey: string, artifact: string): Promise<string> {
+    this.calls.push(`openArtifact:${hostKey}:${artifact}`);
+    const f = this.failArtifact.get(artifact);
+    if (f) throw new RingError(f);
+    return `http://127.0.0.1:4000/open/${this.calls.length}`;
+  }
+
+  async deleteArtifact(hostKey: string, artifact: string): Promise<void> {
+    this.calls.push(`deleteArtifact:${hostKey}:${artifact}`);
+    const f = this.failArtifact.get(artifact);
+    if (f) throw new RingError(f);
+  }
+
   /** Settles every held readUsage. */
   releaseUsage() {
     const held = this.heldUsage;

@@ -1,5 +1,5 @@
-// Per-launch Pi 1.4+ lifecycle and session reporting. No prompt, input, output or provider
-// data is read: only session and entry ids and the session file's header. Every report
+// Per-launch Pi 1.4+ lifecycle and session reporting, the Ottiri tools and the user's messages
+// from Ottiri. No prompt, input, output or provider data is read: only session and entry ids and the session file's header. Every report
 // names the session Pi is in, why Pi entered it, a random id of this Pi process and a
 // number that only grows within it (kept on globalThis, so a /reload, which loads this
 // module again, continues them). After a move in the session tree it appends one empty
@@ -29,6 +29,77 @@ export default function (pi) {
   };
   const REASONS = ["startup", "reload", "new", "resume", "fork"];
   const validId = id => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id) ? id : undefined;
+
+  // The Ottiri tools, as Claude Code and Codex get them. A server named `ottiri` in the user's
+  // own mcp.json wins.
+  try {
+    pi.registerMcpServer?.("ottiri", {
+      command: exe,
+      args: ["mcp", "--terminal-only", "--socket", env.OTTIRI_EVENT_SOCKET],
+      env: { OTTIRI_TERMINAL_ID: env.OTTIRI_TERMINAL_ID, OTTIRI_TERMINAL_KEY: env.OTTIRI_TERMINAL_KEY ?? "" },
+      description: "Ottiri: show the user a page (Artifact), and work with other sessions",
+      exposure: "direct",
+    });
+  } catch { /* a Pi without it goes on as before */ }
+
+  // The user's messages from Ottiri: `ottirid inbox` prints each as a line of JSON and gets
+  // its id back once Pi has it.
+  let inbox;
+  // Handed to Pi and not yet seen there. Pi refuses some without a word to us (while it
+  // compacts, without a login), so only its own events confirm one.
+  let handed = [];
+  function has(text) {
+    const at = handed.findIndex(one => one.text === text);
+    if (at < 0) return;
+    const [one] = handed.splice(at, 1);
+    if (inbox === one.child) one.child.stdin.write(`${one.reply}\n`);
+  }
+  function listen(s) {
+    if (s.closed || inbox || !env.OTTIRI_TERMINAL_KEY || s.ctx.hasUI === false) return;
+    let child, rest = "";
+    try {
+      child = spawn(exe, ["inbox", "--socket", env.OTTIRI_EVENT_SOCKET], {
+        shell: false, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+      });
+    } catch { return; }
+    inbox = child;
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", data => {
+      const lines = (rest + data).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const now = session;
+        if (inbox !== child || !now || now.closed) return;
+        try {
+          const { reply, text } = JSON.parse(line);
+          handed = [...handed.slice(-20), { reply, text, child }];
+          // Plain text, never a command; while Pi works, its model reads it at the next step.
+          pi.sendUserMessage(text, {
+            expandPromptTemplates: false, ...(now.ctx.isIdle() ? {} : { deliverAs: "steer" }),
+          });
+        } catch { /* not confirmed: Ottiri says so */ }
+      }
+    });
+    const ended = code => {
+      if (inbox !== child) return;
+      inbox = undefined;
+      // 1 and 2: this Host has no inbox for it.
+      if (code === 1 || code === 2) return;
+      setTimeout(() => { if (session && !session.closed) listen(session); }, 5000).unref?.();
+    };
+    child.once("error", () => ended(1));
+    child.once("exit", ended);
+    // Pi may end while it runs.
+    child.unref(); child.stdin.unref?.(); child.stdout.unref?.();
+  }
+  function silence() {
+    const child = inbox;
+    inbox = undefined;
+    handed = [];
+    child?.stdin.end();
+    child?.kill();
+  }
 
   function stop(s) {
     if (!s) return;
@@ -148,11 +219,13 @@ export default function (pi) {
       const status = ctx.isIdle() ? "finished" : "working";
       const sent = desire(s, status);
       if (status === "working") active(s);
+      listen(s);
       await sent;
     } catch { stop(s); }
   });
   for (const event of ["before_agent_start", "agent_start", "session_before_compact"]) {
-    pi.on(event, async () => {
+    pi.on(event, async said => {
+      if (event === "before_agent_start") has(said?.prompt);
       const s = session;
       if (!s || s.closed) return;
       const sent = desire(s, "working");
@@ -160,6 +233,15 @@ export default function (pi) {
       await sent;
     });
   }
+  // Into a run that goes on, Pi queues it after this; without one, before_agent_start follows.
+  pi.on("input", said => { if (said?.source === "extension" && said.streamingBehavior) has(said.text); });
+  pi.on("message_start", said => {
+    const message = said?.message;
+    if (message?.role !== "user" || !handed.length) return;
+    const parts = typeof message.content === "string" ? [message.content]
+      : (message.content ?? []).filter(part => part?.type === "text").map(part => part.text);
+    has(parts.join("\n"));
+  });
   // agent_end can be followed by retries, compaction or queued continuations.
   pi.on("agent_settled", async () => {
     const s = session;
@@ -202,5 +284,5 @@ export default function (pi) {
       if (entries.length && sm.getLeafId() !== entries[entries.length - 1].id) pi.appendEntry("ottiri.leaf", {});
     } catch { /* never disturb Pi */ }
   });
-  pi.on("session_shutdown", () => { stop(session); session = undefined; });
+  pi.on("session_shutdown", () => { stop(session); session = undefined; silence(); });
 }

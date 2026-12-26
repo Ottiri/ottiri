@@ -27,7 +27,7 @@ import { authInProgress, confirmFresh } from '../security/biometric';
 import { strings } from '../strings';
 import { accessMarkLabels, accessMarks, accessOffered } from './access';
 import { agentName } from './inbox';
-import { accessRoute } from './routes';
+import { accessRoute, artifactsRoute } from './routes';
 import { RenameForm, useRename } from './RenameForm';
 import { renameOffered, useAutomaticOffered } from './renameRules';
 import { terminalName } from './terminalName';
@@ -731,6 +731,24 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
                 >
                   {pList.length > 0 ? pList.join(' ') : strings.params.popover.empty}
                 </Text>
+              </View>
+              <Text style={styles.chevron}>›</Text>
+            </Pressable>
+          ) : null}
+          {t.artifacts?.length ? (
+            <Pressable
+              testID="artifacts-open"
+              accessibilityRole="button"
+              accessibilityLabel={`${strings.artifacts.title}, ${strings.artifacts.count(t.artifacts.length)}`}
+              onPress={() => {
+                setOpen(false);
+                router.push(artifactsRoute(hostKey, terminalId) as never);
+              }}
+              style={styles.paramsRow}
+            >
+              <View style={styles.paramsText}>
+                <Text style={styles.label}>{strings.artifacts.title}</Text>
+                <Text numberOfLines={1} style={styles.hint}>{strings.artifacts.count(t.artifacts.length)}</Text>
               </View>
               <Text style={styles.chevron}>›</Text>
             </Pressable>

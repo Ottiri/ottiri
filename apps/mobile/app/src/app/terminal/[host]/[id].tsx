@@ -33,7 +33,8 @@ import {
 } from '../../../ui/chat';
 import { agentName, findTerminal } from '../../../ui/inbox';
 import { Markdown } from '../../../ui/Markdown';
-import { terminalViewAvailable, terminalViewRoute } from '../../../ui/routes';
+import { artifactRoute, terminalViewAvailable, terminalViewRoute } from '../../../ui/routes';
+import { OpenArtifact } from '../../../ui/artifacts';
 import { terminalName } from '../../../ui/terminalName';
 import { TerminalHeader, TerminalTitle } from '../../../ui/TerminalHeader';
 import { AccessMarks } from '../../../ui/AccessMarks';
@@ -58,8 +59,13 @@ export default function TerminalScreen() {
   const params = useLocalSearchParams<{ host: string; id: string }>();
   const hostKey = one(params.host);
   const id = one(params.id);
+  const router = useRouter();
   // Another Terminal is another conversation: nothing carries over.
-  return <ChatView key={`${hostKey}/${id}`} hostKey={hostKey} id={id} />;
+  return (
+    <OpenArtifact.Provider value={(artifact) => router.push(artifactRoute(hostKey, id, artifact) as never)}>
+      <ChatView key={`${hostKey}/${id}`} hostKey={hostKey} id={id} />
+    </OpenArtifact.Provider>
+  );
 }
 
 /** The banner above the conversation; `null` while the Host's session is up. */

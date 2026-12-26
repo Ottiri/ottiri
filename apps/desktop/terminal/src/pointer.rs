@@ -184,6 +184,45 @@ pub(crate) fn address(
     (at < end).then(|| text[from..end].to_owned())
 }
 
+/// How the link of an Artifact starts. An id of 36 characters follows.
+const ARTIFACT: &str = "ottiri://artifact/";
+
+/// The link of an Artifact printed at `cell`. An agent breaks its lines itself in a narrow
+/// terminal, so the link can continue on the next rows, after the space they start with.
+pub(crate) fn artifact(lines: &[Vec<Run>], cols: usize, (col, row): (u16, u16)) -> Option<String> {
+    let (row, col) = (usize::from(row), usize::from(col));
+    let (mut text, mut at) = (String::new(), None);
+    for (number, line) in lines
+        .iter()
+        .enumerate()
+        .take(row + 4)
+        .skip(row.saturating_sub(3))
+    {
+        let cells = cells(line, cols);
+        let blank = |cell: &&str| cell.starts_with(ends_link);
+        let start = cells.iter().take_while(|cell| blank(cell)).count();
+        let end = cells.len() - cells.iter().rev().take_while(|cell| blank(cell)).count();
+        for (place, cell) in cells.iter().enumerate().take(end).skip(start) {
+            if (number, place) == (row, col) {
+                at = Some(text.len());
+            }
+            text.push_str(cell);
+        }
+    }
+    let at = at?;
+    let mut found = text.match_indices(ARTIFACT).filter_map(|(from, _)| {
+        let end = from + ARTIFACT.len() + 36;
+        let id = text.get(from + ARTIFACT.len()..end)?;
+        let hex = |(n, c): (usize, char)| match n {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        };
+        let fits = (from..end).contains(&at) && id.chars().enumerate().all(hex);
+        fits.then(|| text[from..end].to_owned())
+    });
+    found.next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +265,28 @@ mod tests {
         );
         assert_eq!(find("https://e.x/one\r\ntwo", (0, 1)), None);
         assert_eq!(find("file:///etc/passwd", (3, 0)), None);
+    }
+
+    #[test]
+    fn an_artifact_is_found_also_when_its_program_broke_the_line() {
+        let url = "ottiri://artifact/01234567-89ab-cdef-0123-456789abcdef";
+        let (_, rows) = screen(&format!("see {}", &url[..14]));
+        let find = |rows: &[Vec<Run>], cell| artifact(rows, 20, cell);
+        assert_eq!(find(&rows, (5, 0)), None);
+        let broken = format!(
+            "  {}\r\n  {}\r\n  {}\r\n  {}. x",
+            &url[..16],
+            &url[16..32],
+            &url[32..48],
+            &url[48..]
+        );
+        let (_, rows) = screen(&broken);
+        for cell in [(3, 0), (2, 1), (17, 2), (7, 3)] {
+            assert_eq!(find(&rows, cell).as_deref(), Some(url), "{cell:?}");
+        }
+        for cell in [(0, 0), (8, 3), (10, 3)] {
+            assert_eq!(find(&rows, cell), None, "{cell:?}");
+        }
     }
 
     #[test]

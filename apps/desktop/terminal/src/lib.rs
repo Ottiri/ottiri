@@ -588,7 +588,9 @@ impl Session {
         }
         let rows = self.grid.rows();
         let wrapped = |row| self.grid.wrapped(row);
-        let web = pointer::address(&rows, cols, cell, wrapped).map(Link::Web);
+        let web = pointer::artifact(&rows, cols, cell)
+            .or_else(|| pointer::address(&rows, cols, cell, wrapped))
+            .map(Link::Web);
         // A program that uses the mouse keeps its own Ctrl+click on a mere name.
         let tracking = !self.closed && self.grid.tracking();
         let file = || {

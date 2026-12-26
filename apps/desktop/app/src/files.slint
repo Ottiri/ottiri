@@ -14,6 +14,7 @@ export struct FileRow {
     depth: int,
     folder: bool,
     open: bool,
+    removable: bool,
 }
 
 // 0 the same, 1 added, 2 removed, 3 a remark between the lines.
@@ -61,11 +62,12 @@ component Link inherits Rectangle {
 }
 
 export component FilesPanel inherits Rectangle {
-    // 0 Changes, 1 Files.
+    // 0 Changes, 1 Files, 2 Artifacts.
     in-out property <int> tab;
     in property <[FileRow]> rows;
     in property <[FileLine]> lines;
     in property <int> changed;
+    in property <int> artifacts;
     in property <string> branch;
     in property <string> empty;
     in-out property <string> query;
@@ -84,6 +86,7 @@ export component FilesPanel inherits Rectangle {
     callback chosen();
     callback searched(string);
     callback press(string);
+    callback remove(string);
     callback back();
     callback step(int);
     callback open();
@@ -127,6 +130,10 @@ export component FilesPanel inherits Rectangle {
             if event.text == Key.LeftArrow && root.place > 1 { root.step(-1); return accept; }
             if event.text == Key.Backspace && root.page { root.back(); return accept; }
             if event.text == Key.Return && root.page && root.can-open && !event.repeat { root.open(); return accept; }
+            if event.text == Key.Delete && !root.page && !event.repeat {
+                if root.at >= 0 && root.at < root.rows.length && root.rows[root.at].removable { root.remove(root.rows[root.at].id); }
+                return accept;
+            }
             if event.text == Key.Return && !root.page && !event.repeat {
                 if root.at >= 0 && root.at < root.rows.length { root.press-row(root.rows[root.at].id); }
                 return accept;
@@ -141,6 +148,7 @@ export component FilesPanel inherits Rectangle {
                 x: 12px; width: parent.width - 56px; spacing: 10px; alignment: start;
                 Tab { text: "Changes"; count: root.changed > 0 ? root.changed : ""; chosen: root.tab == 0; clicked => { root.pick(0); } }
                 Tab { text: "Files"; chosen: root.tab == 1; clicked => { root.pick(1); } }
+                Tab { text: "Artifacts"; count: root.artifacts > 0 ? root.artifacts : ""; chosen: root.tab == 2; clicked => { root.pick(2); } }
             }
             Small { x: parent.width - 38px; y: 8px; name: "Close files"; icon: "M18 6 6 18M6 6l12 12"; clicked => { root.close(); } }
         }
@@ -163,7 +171,7 @@ export component FilesPanel inherits Rectangle {
         wait := Timer { interval: 250ms; running: false; triggered => { self.running = false; root.at = -1; root.searched(root.query); } }
 
         list := ListView {
-            x: 8px; y: bar.height + (root.tab == 1 ? 48px : root.branch != "" ? 38px : 8px); width: parent.width - 12px; height: parent.height - self.y; visible: !root.page;
+            x: 8px; y: bar.height + (root.tab == 1 ? 48px : root.tab == 0 && root.branch != "" ? 38px : 8px); width: parent.width - 12px; height: parent.height - self.y; visible: !root.page;
             for row[i] in root.rows: Rectangle {
                 height: root.line-height;
                 if row.heading != "": Text { x: 10px; y: 9px; text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
@@ -175,16 +183,20 @@ export component FilesPanel inherits Rectangle {
                     accessible-action-default => { root.press-row(row.id); }
                     if row.folder: Icon { x: 8px + row.depth * 16px; y: (parent.height - self.height) / 2; commands: row.open ? Icons.chevron : Icons.right; size: 13px; }
                     HorizontalLayout {
-                        x: root.tab == 0 || root.query != "" ? 10px : 27px + row.depth * 16px; width: parent.width - self.x - 10px; spacing: 8px;
+                        x: root.tab != 1 || root.query != "" ? 10px : 27px + row.depth * 16px; width: parent.width - self.x - (row.removable ? 38px : 10px); spacing: 8px;
                         if row.letter != "": Text { width: 13px; text: row.letter; color: Theme.tone(row.tone); font-size: 12px; font-weight: 700; vertical-alignment: center; }
                         Text { text: row.name; color: row.id == "" ? Theme.amber : Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; min-width: min(self.preferred-width, parent.width * 0.55); }
-                        Text { text: row.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0; }
+                        Text { text: row.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: row.removable ? min(self.preferred-width, 150px) : 0; }
                     }
                     touch := TouchArea {
                         // Rows can move under a held button.
                         private property <string> pressed-row;
                         pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.id; } }
                         clicked => { if self.pressed-row == row.id { root.at = i; root.press-row(row.id); } }
+                    }
+                    if row.removable: Small {
+                        x: parent.width - self.width; name: "Delete " + row.name; icon: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14";
+                        clicked => { root.remove(row.id); keys.focus(); }
                     }
                 }
             }

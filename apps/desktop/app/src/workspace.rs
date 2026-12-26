@@ -50,9 +50,11 @@ mod conversing;
 mod finding;
 mod granting;
 mod menu;
+mod presenting;
 mod settings;
 
 use ottiri_protocol::{
+    artifact::parse_link,
     msg::{AgentStatus, OpenReply, TerminalInfo},
     startup_params::Refusal,
 };
@@ -2014,6 +2016,9 @@ impl App {
     /// The person pressed a link in what a session shows.
     fn follow_link(&self, key: &Key, link: Link) {
         match link {
+            Link::Web(url) if parse_link(&url).is_some() => {
+                self.open_artifact(&key.0, parse_link(&url).expect("it was one"));
+            }
             Link::File(named) => self.open_named(key, named),
             Link::Web(url) => {
                 if let Err(error) = outside::open_link(&url) {
@@ -2569,6 +2574,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     on!(on_choose_files_tab, |app| app.choose_files_tab());
     on!(on_search_files, |app, query| app.search_files(&query));
+    on!(on_remove_file, |app, id| app.delete_artifact(&id));
     on!(on_press_file, |app, id| app.press_file(&id));
     on!(on_files_back, |app| app.files_back());
     on!(on_step_change, |app, by| app.step_change(by));

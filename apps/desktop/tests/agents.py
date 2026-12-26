@@ -4,6 +4,7 @@ A model server on this machine answers them. No account, credential or remote se
 """
 import argparse
 import json
+import re
 import signal
 import socket
 import struct
@@ -87,6 +88,13 @@ class Model(BaseHTTPRequestHandler):
         print('model:', self.path, bool(tools), ran, command, text[-80:].replace('\n', ' '), flush=True)
         answer = 'mock answer number %d' % len(Model.prompts)
         answer = next((said for word, said in Model.answers.items() if word in text), answer)
+        # What to say after a tool answered.
+        answer = Model.answers.get('after a tool', answer) if ran and tools else answer
+        # An answer can name the Artifact that a tool made.
+        links = re.findall(r'ottiri://artifact/[0-9a-f-]{36}', data.decode())
+        answer = answer.replace('{link}', links[-1] if links else 'no link')
+        if isinstance(command, tuple):
+            command = self.tool(tools, *command)
         try:
             if self.path.split('?')[0].endswith('/responses'):
                 self.answer_responses(answer, command)
@@ -95,6 +103,16 @@ class Model(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    @staticmethod
+    def tool(tools, name, given):
+        """Each agent gives the tools of an MCP server names of its own."""
+        for tool in tools:
+            for one in tool.get('tools', [tool]):
+                if (one.get('name') or '').endswith(name):
+                    return one['name'], given, tool['name'] if 'tools' in tool else None
+        print('no such tool:', name, [tool.get('name') for tool in tools], flush=True)
+        return name, given, None
+
     def events(self, events):
         body = ''.join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
         self.reply('text/event-stream', body.encode())
@@ -102,7 +120,11 @@ class Model(BaseHTTPRequestHandler):
     def answer_responses(self, answer, command):
         item = {'type': 'message', 'id': 'm1', 'role': 'assistant', 'status': 'completed',
                 'content': [{'type': 'output_text', 'text': answer, 'annotations': []}]}
-        if command:
+        if isinstance(command, tuple):
+            name, given, space = command
+            item = {'type': 'function_call', 'id': 'f1', 'call_id': f'c{len(Model.prompts)}', 'name': name,
+                    'arguments': json.dumps(given)} | ({'namespace': space} if space else {})
+        elif command:
             item = {'type': 'function_call', 'id': 'f1', 'call_id': f'c{len(Model.prompts)}', 'name': 'exec_command',
                     'arguments': json.dumps({'cmd': command, 'sandbox_permissions': 'require_escalated',
                                              'justification': 'Run it?'})}
@@ -117,7 +139,7 @@ class Model(BaseHTTPRequestHandler):
         block, delta, reason = {'type': 'text', 'text': ''}, {'type': 'text_delta', 'text': answer}, 'end_turn'
         if command:
             # A command, or another tool with its input.
-            name, given = command if isinstance(command, tuple) else ('Bash', {'command': command, 'description': 'Make a file'})
+            name, given = command[:2] if isinstance(command, tuple) else ('Bash', {'command': command, 'description': 'Make a file'})
             block = {'type': 'tool_use', 'id': f'toolu_{len(Model.prompts)}', 'name': name, 'input': {}}
             given = json.dumps(given)
             delta, reason = {'type': 'input_json_delta', 'partial_json': given}, 'tool_use'

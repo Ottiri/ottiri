@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Artifact</title>
+<style nonce="{nonce}">
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: #101819; color: #e6eeec; font: 14px/1.4 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 5px 14px; background: #141d1e; border-bottom: 1px solid #2a3839; }
+  header svg { flex: none; }
+  #title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #version { color: #93a5a3; font-size: 12px; white-space: nowrap; }
+  #news { margin-left: auto; text-align: right; font-size: 13px; color: #f0c987; }
+  iframe { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
+  button { font: inherit; font-weight: 600; color: #8de6ca; background: none; border: 1px solid #3f6d5f; border-radius: 8px; padding: 6px 13px; min-height: 34px; cursor: pointer; white-space: nowrap; }
+  button.main { background: #8de6ca; border-color: #8de6ca; color: #10231d; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, textarea:focus-visible { outline: 2px solid #8de6ca; outline-offset: 1px; }
+  section { padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #141d1e; border-top: 1px solid #2a3839; }
+  section > div { max-width: 860px; margin: 0 auto; }
+  label { display: block; font-weight: 600; margin-bottom: 7px; }
+  textarea { width: 100%; min-height: 4.6em; max-height: 45vh; resize: none; font: inherit; font-size: 16px; color: inherit; background: #0c1314; border: 1px solid #34474a; border-radius: 8px; padding: 9px 11px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; margin-top: 9px; }
+  .row p { flex: 1 1 200px; margin: 0; font-size: 13px; color: #b9c8c5; overflow-wrap: anywhere; }
+  .row p:empty { display: none; }
+  @media (max-width: 560px) { .row p { flex-basis: 100%; } }
+  .row p.bad { color: #f0c987; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8de6ca" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 9h18"/></svg>
+  <span id="title">Artifact</span><span id="version"></span>
+  <span id="news" role="status"></span>
+  <button id="reload" hidden>Reload</button>
+</header>
+<iframe id="page" title="The Artifact" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<section id="leave" hidden><div class="row">
+  <p id="address"></p>
+  <button id="stay">Close</button><button id="go" class="main">Open link</button>
+</div></section>
+<section id="sheet" hidden aria-labelledby="what"><div>
+  <label id="what" for="text">Send to the agent</label>
+  <textarea id="text" maxlength="8000"></textarea>
+  <div class="row">
+    <p id="note" role="status"></p>
+    <p id="more" hidden>Scroll to the end of the text to send it.</p>
+    <button id="other" hidden>Use the page's new text</button>
+    <button id="close">Close</button><button id="send" class="main">Send</button>
+  </div>
+</div></section>
+<script nonce="{nonce}">
+"use strict";
+const $ = id => document.getElementById(id);
+const page = $("page"), sheet = $("sheet"), text = $("text"), sendButton = $("send");
+let shown = 0;          // the version in the frame
+let reply = null;       // the message on its way
+let busy = false;       // a request to send runs
+let from = 0;           // the version that offered the text in the box
+let later = null;       // what the page offered since: { value, from }
+let settled = 0;        // Send works from then on
+let seen = false;       // the end of the text was on the screen
+
+const ask = async (path, body) => {
+  const answer = await fetch(path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+  if (!answer.ok) throw new Error("gone");
+  return answer.json();
+};
+const say = (words, bad) => { $("note").textContent = words; $("note").className = bad ? "bad" : ""; };
+// Only what a person can see is sent: nothing invisible, and no gap that hides what follows.
+const clean = value => value.replace(/\r\n?|[\u2028\u2029]/g, "\n")
+  .replace(/[^\S\n\t]/gu, " ")
+  .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Co}\p{Cn}\u2800]|(?![\n\t])\p{Cc}/gu, "")
+  .replace(/[ \t]{40,}/g, " ").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n")
+  .slice(0, 8000);
+const ready = () => {
+  const wait = settled - Date.now();
+  if (text.scrollTop + text.clientHeight >= text.scrollHeight - 4) seen = true;
+  sendButton.disabled = busy || !!reply || wait > 0 || !seen || !text.value.trim();
+  $("more").hidden = seen || busy || !!reply;
+  $("other").hidden = busy || !!reply || !later;
+  if (wait > 0) setTimeout(ready, wait + 5);
+};
+// As high as its text, within the limits of the style.
+const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + 2 + "px"; };
+const fill = offer => {
+  text.value = offer.value;
+  from = offer.from;
+  later = null;
+  // The text must not appear under the finger that is about to send it.
+  settled = Date.now() + 600;
+  seen = false;
+  text.readOnly = false;
+  sheet.hidden = false;
+  say("");
+  grow();
+  text.scrollTop = 0;
+  ready();
+};
+
+addEventListener("message", event => {
+  const said = event.data;
+  if (event.source !== page.contentWindow || !said || said.ottiri !== 1) return;
+  if (typeof said.send === "string") {
+    const value = clean(said.send);
+    if (!value.trim()) return;
+    const offer = { value, from: shown };
+    // What is in the open box changes only when the user asks for it.
+    if (sheet.hidden && !busy && !reply) fill(offer);
+    else if (value !== text.value || reply) { later = offer; sheet.hidden = false; ready(); }
+  } else if (typeof said.open === "string" && said.open.length < 2000) {
+    let url;
+    try { url = new URL(said.open); } catch { return; }
+    if (!/^https?:$/.test(url.protocol)) return;
+    if (!$("leave").hidden) return;
+    $("address").textContent = url.href;
+    $("leave").hidden = false;
+    settledLink = Date.now() + 600;
+  }
+});
+let settledLink = 0;
+$("stay").onclick = () => { $("leave").hidden = true; };
+$("go").onclick = () => {
+  if (Date.now() < settledLink) return;
+  $("leave").hidden = true;
+  open($("address").textContent, "_blank", "noopener,noreferrer");
+};
+$("other").onclick = () => fill(later);
+$("close").onclick = () => { sheet.hidden = true; if (!reply && !busy) { text.value = ""; later = null; } };
+text.oninput = () => { grow(); ready(); };
+text.onscroll = ready;
+addEventListener("resize", () => { if (!sheet.hidden) { grow(); ready(); } });
+
+const follow = answer => {
+  if (answer.state === "sent") {
+    reply = null;
+    text.value = "";
+    text.readOnly = false;
+    say("Sent.");
+    setTimeout(() => { if (!reply && !text.value && !later) sheet.hidden = true; }, 1500);
+  } else if (answer.state === "back") {
+    reply = null;
+    text.readOnly = false;
+    sheet.hidden = false;
+    say(answer.text, true);
+  } else say("The agent gets this as soon as it is ready for it.");
+  ready();
+};
+sendButton.onclick = async () => {
+  if (sendButton.disabled) return;
+  busy = true;
+  text.readOnly = true;
+  ready();
+  say("Sending…");
+  const id = crypto.randomUUID();
+  try {
+    const answer = await ask("send", { reply: id, version: from, text: text.value });
+    busy = false;
+    if (answer.error) { text.readOnly = false; say(answer.error, true); }
+    else { reply = id; follow(answer); }
+  } catch (error) {
+    busy = false;
+    if (error.message === "gone") {
+      text.readOnly = false;
+      say("Not sent: Ottiri no longer shows this page.", true);
+    } else reply = id; // It may have arrived: ask for its state instead of sending it again.
+  }
+  ready();
+};
+
+const show = state => {
+  document.title = $("title").textContent = state.title;
+  $("version").textContent = "Version " + state.version;
+  if (shown !== state.version) { shown = state.version; page.src = state.page; }
+};
+let loading = false;
+$("reload").onclick = async () => {
+  loading = true;
+  $("reload").disabled = true;
+  $("news").textContent = "Loading…";
+  let error;
+  try { error = (await ask("reload", {})).error; } catch { error = "Ottiri does not answer."; }
+  loading = false;
+  $("reload").disabled = false;
+  await look();
+  if (error) $("news").textContent = "Not loaded: " + error;
+};
+const look = async () => {
+  if (loading) return;
+  try {
+    const about = reply;
+    const state = await ask("state" + (about ? "?reply=" + about : ""));
+    if (loading) return;
+    show(state);
+    $("reload").hidden = state.newest <= state.version;
+    $("news").textContent = state.away ? state.away : state.newest > state.version ? "New version" : "";
+    if (reply && reply === about && state.reply) follow(state.reply);
+  } catch {
+    $("reload").hidden = true;
+    $("news").textContent = "Ottiri no longer shows this page. Open it again from its session.";
+    if (reply) say("Ottiri does not know whether this was sent.", true);
+  }
+};
+(async () => {
+  for (;;) {
+    if (!document.hidden) await look();
+    await new Promise(done => setTimeout(done, 2000));
+  }
+})();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) look(); });
+</script>
+</html>

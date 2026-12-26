@@ -20,7 +20,8 @@
 //! the Daemon knows its caller by the process tree and by the Terminal's own
 //! `OTTIRI_TERMINAL_*` variables, which every process of the Terminal already has.
 //!
-//! Other agents get nothing: Pi has no MCP; opencode, Cursor and Antigravity have no CLI on the
+//! Pi gets the same server from the extension Ottiri loads into it (`pi_status.js`), which
+//! registers it for that session. Other agents get nothing: opencode, Cursor and Antigravity have no CLI on the
 //! build machine to verify a per-launch mechanism against.
 
 use crate::agent_status::{TERMINAL_ID_ENV, TERMINAL_KEY_ENV};

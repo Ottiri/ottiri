@@ -100,6 +100,9 @@
 //! - `M [h] <i> <j> <text>`: Terminal `i`'s agent sends `text` to Terminal `j`
 //!   (the tool `ottiri_send`): it needs a Link to `j` (or Control). The Daemon types it with its
 //!   sender line; the phone shows who sent it.
+//! - `A <path> [title]`: the agent of Host 1's newest Terminal makes an Artifact of the file or
+//!   folder at `path` (the tool `ottiri_artifact_publish`). The answer with its link is printed;
+//!   say it with `l ottiri://artifact/<id>`.
 //! - `p` a new pairing code, `q` quits.
 //!
 //! `--tool <socket> <tool> <json>` (first argument): calls one tool of the Daemon at `socket`,
@@ -611,6 +614,7 @@ const REPLY_BRANCH: &str = concat!(
     "  exec 3<&0\n",
     "  stty raw -echo\n",
     "  cat <&3 >> \"$PWD/input.bin\" &\n",
+    "  tools &\n",
     "  draw\n",
     "  while :; do\n",
     "    sleep 0.1\n",
@@ -631,7 +635,7 @@ fn fake_agent(dir: &Path) {
         std::fs::write(
             &p,
             format!(
-                "#!/bin/sh\ntrap '' HUP\n[ -n \"$OTTIRI_TERMINAL_ID\" ] && echo \"$OTTIRI_TERMINAL_ID\" > \"$PWD/.tid.${{OTTIRI_TERMINAL_ID%.*}}\"\n{{ printf '%s {name}' \"$PWD\"; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; echo; }} | tr '\\n' ' ' >> '{}'; echo >> '{}'\n{live}{reply}echo \"fake {name} $*\"\n{tools}",
+                "#!/bin/sh\ntrap '' HUP\n[ -n \"$OTTIRI_TERMINAL_ID\" ] && echo \"$OTTIRI_TERMINAL_ID\" > \"$PWD/.tid.${{OTTIRI_TERMINAL_ID%.*}}\"\n{{ printf '%s {name}' \"$PWD\"; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; echo; }} | tr '\\n' ' ' >> '{}'; echo >> '{}'\ntools() {{\n{tools}}}\n{live}{reply}echo \"fake {name} $*\"\ntools\n",
                 log.display(),
                 log.display(),
                 live = LIVE_BRANCH,
@@ -2608,6 +2612,12 @@ fn main() {
                     }
                     Err(e) => println!("[harness] {e}"),
                 }
+            }
+            "A" => {
+                let (path, title) = rest.split_once(' ').unwrap_or((rest, "A page"));
+                let args = json!({"path": path, "title": title});
+                let newest = hosts[0].terms.len().saturating_sub(1);
+                hosts[0].tool(newest, ("ottiri_artifact_publish", args));
             }
             "p" => offer(&ring, &offer_file),
             "W" => match &words_fifo {

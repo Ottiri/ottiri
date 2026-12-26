@@ -541,7 +541,9 @@ fn expect_states(m: &mut Client, reply: Uuid, want: &[ReplyState]) {
 }
 
 #[test]
-fn pi_status_support_does_not_grant_prompt_or_submit_capability() {
+fn nothing_is_typed_into_pi() {
+    const PI_NOT_LISTENING: &str =
+        "this Pi session does not listen. Try again in a moment. If that does not help, relaunch it, with Pi 1.4 or newer";
     let mut e = env();
     let mut m = e.mobile();
     let t = e.open("pi");
@@ -554,11 +556,11 @@ fn pi_status_support_does_not_grant_prompt_or_submit_capability() {
         e.status(&t, AgentStatus::Working);
         assert_eq!(
             submit(&mut m, &t, "must not type"),
-            Err(SUBMIT_NOT_CHAT.into())
+            Err(PI_NOT_LISTENING.into())
         );
         assert_eq!(
             submit(&mut e.desk, &t, "must not type"),
-            Err(SUBMIT_NOT_CHAT.into())
+            Err(PI_NOT_LISTENING.into())
         );
         assert!(t.input().is_empty());
     }

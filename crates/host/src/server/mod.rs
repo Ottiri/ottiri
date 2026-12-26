@@ -20,12 +20,14 @@
 
 pub mod adoption;
 mod agent;
+mod artifacts;
 mod attribution;
 mod calls;
 pub(crate) mod companion;
 mod conn;
 mod drops;
 pub mod host_update;
+mod inbox;
 mod last_line;
 mod orphans;
 mod peer;
@@ -866,7 +868,12 @@ impl Server {
         let attribution = attribution::Attribution::load(Some(
             cfg.paths.state.with_file_name("attribution.json"),
         ));
+        let artifacts =
+            ottiri_core::artifacts::Store::open(cfg.paths.state.with_file_name("artifacts"));
+        artifacts.sweep(registry::now_ms());
         let d = Arc::new(Daemon {
+            artifacts,
+            inbox: Default::default(),
             agent_ops: Default::default(),
             peers,
             peer_budget: Default::default(),

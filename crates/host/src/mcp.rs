@@ -30,7 +30,9 @@ const LINE_MAX: usize = 1 << 20;
 /// Tool calls in flight at once; more are refused as busy.
 const CALLS_MAX: usize = 16;
 
-pub const INSTRUCTIONS: &str = "Use ottiri_whoami to see who Ottiri recognizes you as and \
+pub const INSTRUCTIONS: &str = "When the user asks for an Artifact, or to see something as a \
+page, make it with ottiri_artifact_publish: it opens inside Ottiri, on every device of the user, \
+and goes to nobody else. Use ottiri_whoami to see who Ottiri recognizes you as and \
 what rights your Terminal holds. If ottiri_request is available, use it to ask the user for a \
 Link or Control. The tool list can change when rights change; some clients refresh it only on \
 restart. The Daemon checks each call, so a listed tool can still be refused for a particular \
@@ -635,7 +637,7 @@ tools were removed: those return when the person gives access."
             .as_array()
             .unwrap()
             .clone();
-        assert_eq!(list.len(), 19);
+        assert_eq!(list.len(), 22);
         for t in &list {
             let name = t["name"].as_str().unwrap();
             assert!(name.starts_with("ottiri_"), "{name}");
@@ -1178,7 +1180,7 @@ tools were removed: those return when the person gives access."
             assert_eq!(t.name, format!("ottiri_{}", op.name().replace('-', "_")));
         }
         // Every operation a person does not own has a tool (`held` is the server's own).
-        assert_eq!(tools::TOOLS.len(), 19);
+        assert_eq!(tools::TOOLS.len(), 22);
     }
 
     /// No example of the tool table is refused for its arguments: each is made into its
@@ -1247,6 +1249,10 @@ tools were removed: those return when the person gives access."
         assert_eq!(
             rules,
             [
+                // The user and a shell are refused in these three.
+                ("ottiri_artifact_delete", Need::Agent),
+                ("ottiri_artifact_list", Need::Agent),
+                ("ottiri_artifact_publish", Need::Agent),
                 // Only a Link of this Host's (or, with Control, another's) can be removed.
                 ("ottiri_link_remove", Need::RemoveLink),
                 // The user and a shell are refused in the operation.
@@ -1273,7 +1279,16 @@ tools were removed: those return when the person gives access."
             agent: true,
             ..Held::default()
         };
-        assert_eq!(names(agent), ["ottiri_whoami", "ottiri_request"]);
+        assert_eq!(
+            names(agent),
+            [
+                "ottiri_whoami",
+                "ottiri_request",
+                "ottiri_artifact_publish",
+                "ottiri_artifact_list",
+                "ottiri_artifact_delete"
+            ]
+        );
         let link = Held {
             link: true,
             local_link: true,
@@ -1287,6 +1302,9 @@ tools were removed: those return when the person gives access."
             "ottiri_read",
             "ottiri_wait",
             "ottiri_link_remove",
+            "ottiri_artifact_publish",
+            "ottiri_artifact_list",
+            "ottiri_artifact_delete",
         ];
         assert_eq!(names(link), with_link);
         let answer = Held {
@@ -1319,7 +1337,13 @@ tools were removed: those return when the person gives access."
                 user: true,
                 ..Held::default()
             }),
-            without(&["ottiri_request", "ottiri_ring_remove"])
+            without(&[
+                "ottiri_request",
+                "ottiri_artifact_publish",
+                "ottiri_artifact_list",
+                "ottiri_artifact_delete",
+                "ottiri_ring_remove"
+            ])
         );
         // A shell Terminal holds no rights and cannot request any.
         assert_eq!(names(Held::default()), ["ottiri_whoami"]);
@@ -1329,7 +1353,10 @@ tools were removed: those return when the person gives access."
                 link: true,
                 ..agent
             }),
-            &with_link[..6]
+            with_link
+                .into_iter()
+                .filter(|name| *name != "ottiri_link_remove")
+                .collect::<Vec<_>>()
         );
         // A removal of its own outlives Control.
         assert_eq!(
@@ -1337,7 +1364,14 @@ tools were removed: those return when the person gives access."
                 removal: true,
                 ..agent
             }),
-            ["ottiri_whoami", "ottiri_request", "ottiri_ring_removal"]
+            [
+                "ottiri_whoami",
+                "ottiri_request",
+                "ottiri_artifact_publish",
+                "ottiri_artifact_list",
+                "ottiri_artifact_delete",
+                "ottiri_ring_removal"
+            ]
         );
     }
 
@@ -1483,7 +1517,16 @@ tools were removed: those return when the person gives access."
         let fake = FakeHeld::new(agent);
         let s = Session::start(fake.send(), true);
         s.handshake();
-        assert_eq!(s.list(2, 2), ["ottiri_whoami", "ottiri_request"]);
+        assert_eq!(
+            s.list(2, 2),
+            [
+                "ottiri_whoami",
+                "ottiri_request",
+                "ottiri_artifact_publish",
+                "ottiri_artifact_list",
+                "ottiri_artifact_delete"
+            ]
+        );
         s.quiet(2);
         *fake.now.lock().unwrap() = Held {
             link: true,
@@ -1495,13 +1538,13 @@ tools were removed: those return when the person gives access."
         // Control on, then a removal of its own: the second leaves the list unchanged.
         fake.now.lock().unwrap().control = true;
         assert!(changed(&s.until(5)[4]));
-        assert_eq!(s.list(4, 6).len(), 18, "all but ottiri_answer");
+        assert_eq!(s.list(4, 6).len(), 21, "all but ottiri_answer");
         fake.now.lock().unwrap().removal = true;
         s.quiet(6);
         // All taken back: told again, the tools are gone.
         *fake.now.lock().unwrap() = agent;
         assert!(changed(&s.until(7)[6]));
-        assert_eq!(s.list(5, 8).len(), 2);
+        assert_eq!(s.list(5, 8).len(), 5);
         s.end();
     }
 
@@ -1517,7 +1560,7 @@ tools were removed: those return when the person gives access."
         let s = Session::start(fake.send(), true);
         s.put(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
         s.until(1);
-        assert_eq!(s.list(2, 2).len(), 2);
+        assert_eq!(s.list(2, 2).len(), 5);
         fake.now.lock().unwrap().control = true;
         s.quiet(2);
         s.put(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
@@ -1538,13 +1581,22 @@ tools were removed: those return when the person gives access."
         let fake = FakeHeld::new(control);
         let s = Session::start(fake.send(), true);
         s.handshake();
-        assert_eq!(s.list(2, 2).len(), 18);
+        assert_eq!(s.list(2, 2).len(), 21);
         fake.down.store(true, Ordering::SeqCst);
         assert!(changed(&s.until(3)[2]));
-        assert_eq!(s.list(3, 4), ["ottiri_whoami", "ottiri_request"]);
+        assert_eq!(
+            s.list(3, 4),
+            [
+                "ottiri_whoami",
+                "ottiri_request",
+                "ottiri_artifact_publish",
+                "ottiri_artifact_list",
+                "ottiri_artifact_delete"
+            ]
+        );
         fake.down.store(false, Ordering::SeqCst);
         assert!(changed(&s.until(5)[4]));
-        assert_eq!(s.list(4, 6).len(), 18);
+        assert_eq!(s.list(4, 6).len(), 21);
         s.end();
         // No claim, no Daemon: never the user's tools.
         let fake = FakeHeld::new(Held {

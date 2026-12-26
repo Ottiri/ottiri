@@ -572,7 +572,10 @@ impl Surface {
         };
         *who = caller.audit();
         if let Some(t) = caller.terminal() {
-            self.d.agent_ops.hit(t.id, Kind::Op)?;
+            // Waiting for the user's messages is not something the agent does.
+            if !matches!(op, AgentOp::Inbox { .. }) {
+                self.d.agent_ops.hit(t.id, Kind::Op)?;
+            }
         }
         Ops {
             d: &self.d,
@@ -684,6 +687,11 @@ pub(crate) fn need(op: &AgentOp) -> Need {
     match op {
         AgentOp::Whoami | AgentOp::Rights { .. } | AgentOp::Request { .. } => Need::Any,
         AgentOp::Held { .. } => Need::Any,
+        // Only ever the caller's own (checked in the operation).
+        AgentOp::ArtifactPublish { .. }
+        | AgentOp::ArtifactList
+        | AgentOp::ArtifactDelete { .. }
+        | AgentOp::Inbox { .. } => Need::Any,
         AgentOp::Terminals | AgentOp::LinkRemove { .. } => Need::Any,
         AgentOp::Grant { .. } | AgentOp::Decline { .. } | AgentOp::Control { .. } => Need::User,
         AgentOp::Projects
@@ -963,6 +971,26 @@ impl Ops<'_> {
                 answer_prompts,
             } => self.link_add(holder, &target, answer_prompts),
             AgentOp::LinkRemove { holder, target } => self.link_remove(holder, &target),
+            AgentOp::ArtifactPublish {
+                path,
+                title,
+                artifact,
+            } => super::artifacts::publish(
+                self.d,
+                self.me().map(|t| &**t),
+                &path,
+                title.as_deref(),
+                artifact,
+            ),
+            AgentOp::Inbox {
+                taken,
+                fresh,
+                timeout_s,
+            } => self.inbox(&taken, fresh, timeout_s),
+            AgentOp::ArtifactList => super::artifacts::of(self.d, self.me().map(|t| &**t)),
+            AgentOp::ArtifactDelete { artifact } => {
+                super::artifacts::delete(self.d, self.me().map(|t| &**t), artifact)
+            }
             AgentOp::RingStatus => self.ring_status(),
             AgentOp::RingApprove { code, expect } => self.ring_approve(code, expect),
             AgentOp::RingRemove { member, reason } => self.ring_remove(member, reason),
@@ -1096,6 +1124,50 @@ impl Ops<'_> {
                 || slot.replaced()
             {
                 return Ok(h);
+            }
+            waits.sleep(gen, until.min(Instant::now() + Duration::from_secs(1)));
+        }
+    }
+
+    /// The user's next messages to the calling Pi Terminal, or none after the timeout.
+    fn inbox(
+        &self,
+        taken: &[Uuid],
+        mut fresh: bool,
+        timeout_s: Option<u64>,
+    ) -> Result<Value, AgentError> {
+        use ottiri_protocol::agent_control::{InboxMessages, INBOX_WAIT_MAX_S};
+        let me = self.me().filter(|t| t.spec().direct_agent() == Some("pi"));
+        let me = me.ok_or_else(|| err(ErrorCode::NotAgent, "only a Pi Terminal has an inbox"))?;
+        let wait = timeout_s.unwrap_or(INBOX_WAIT_MAX_S).min(INBOX_WAIT_MAX_S);
+        let until = Instant::now() + Duration::from_secs(wait);
+        let waits = &self.d.agent_ops.waits;
+        let mut taken = Some(taken);
+        loop {
+            let gen = waits.gen();
+            {
+                let reg = self.d.reg.lock().unwrap();
+                if reg.closed {
+                    return Err(err(ErrorCode::ShuttingDown, "ottirid is exiting"));
+                }
+                current_caller(&reg, self.caller)?;
+            }
+            // Nobody reads the answer any more: hand nothing out.
+            if self.cancel.load(Ordering::SeqCst) {
+                return to_value(InboxMessages::default());
+            }
+            let looked = self.d.inbox.look(
+                me.id,
+                me.run,
+                taken.take(),
+                std::mem::take(&mut fresh),
+                Instant::now(),
+            );
+            for (reply, state) in &looked.1 {
+                super::replies::tell(self.d, me.id, *reply, state);
+            }
+            if !looked.0.is_empty() || Instant::now() >= until {
+                return to_value(InboxMessages { messages: looked.0 });
             }
             waits.sleep(gen, until.min(Instant::now() + Duration::from_secs(1)));
         }
@@ -2055,6 +2127,10 @@ pub(crate) fn serve_peer_op(
         AgentOp::Whoami => unsupported("whoami"),
         AgentOp::Held { .. } => unsupported("held"),
         AgentOp::Request { .. } => unsupported("request"),
+        AgentOp::ArtifactPublish { .. }
+        | AgentOp::ArtifactList
+        | AgentOp::ArtifactDelete { .. } => unsupported("an Artifact"),
+        AgentOp::Inbox { .. } => unsupported("inbox"),
         // Ring administration is the caller's own Host's, through its Ottiri app.
         AgentOp::RingStatus
         | AgentOp::RingApprove { .. }

@@ -168,6 +168,10 @@ function blocks(lines: string[], depth: number): Block[] {
   return out;
 }
 
+/** An agent prints the link of an Artifact as it is: it is a link without any marks. */
+const ARTIFACT = /^ottiri:\/\/artifact\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+const ARTIFACT_LENGTH = 'ottiri://artifact/'.length + 36;
+
 /** Parses inline spans. Unclosed markers stay text. */
 export function parseInline(src: string): Span[] {
   return inline(src, 0);
@@ -204,7 +208,9 @@ function inline(src: string, depth: number): Span[] {
       const tick = '`'.repeat(n);
       const end = none.has(tick) ? -1 : src.indexOf(tick, i + n);
       if (end > i) {
-        push({ kind: 'code', text: src.slice(i + n, end).replace(/^ (.*) $/s, '$1') });
+        const code = src.slice(i + n, end).replace(/^ (.*) $/s, '$1');
+        const link = ARTIFACT.exec(code);
+        push(link?.[0] === code ? { kind: 'link', label: [{ kind: 'text', text: code }], url: code } : { kind: 'code', text: code });
         i = end + n;
         continue;
       }
@@ -236,6 +242,14 @@ function inline(src: string, depth: number): Span[] {
           i = end + 1;
           continue;
         }
+      }
+    }
+    if (c === 'o') {
+      const link = ARTIFACT.exec(src.slice(i, i + ARTIFACT_LENGTH));
+      if (link) {
+        push({ kind: 'link', label: [{ kind: 'text', text: link[0] }], url: link[0] });
+        i += link[0].length;
+        continue;
       }
     }
     if (c === '[' && !none.has('[')) {

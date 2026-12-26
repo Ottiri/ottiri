@@ -5,6 +5,7 @@ pub mod agent_client;
 pub mod build_id;
 pub mod cli;
 pub mod env;
+mod inbox;
 pub mod log;
 pub mod mcp;
 pub mod pair;

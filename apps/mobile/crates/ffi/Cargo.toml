@@ -19,6 +19,8 @@ crate-type = ["lib", "staticlib"]
 # The protocol both sides agree on: frames, messages, keys, Roster, Pairing, Noise and the
 # Relay client.
 ottiri-protocol = { path = "../../../../crates/protocol", default-features = false, features = ["relay-client"] }
+# Serves an opened Artifact to the WebView, on this phone only.
+ottiri-artifact-view = { path = "../../../../crates/artifact-view" }
 # uniffi-bindgen-react-native 0.31.0-6 is built against uniffi 0.31.
 uniffi = "=0.31.2"
 serde = { version = "=1.0.228", features = ["derive"] }

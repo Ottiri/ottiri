@@ -4,6 +4,7 @@
 //! keys, the Roster and the Relay protocol; `relay-client` adds the Relay client.
 
 pub mod agent_control;
+pub mod artifact;
 pub mod backoff;
 pub mod build;
 pub mod correlate;
@@ -66,10 +67,14 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM_CONTROL_DEBT,
     cap::RING_ADMIN,
     cap::TERM_RIGHTS_MOBILE,
+    cap::ARTIFACT,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
 pub mod cap {
+    /// Artifacts ([`crate::artifact`]): `TerminalInfo.artifacts`, and the calls
+    /// `artifact_read` and `artifact_delete`, for a Desktop and a Mobile.
+    pub const ARTIFACT: &str = "artifact";
     /// `call` requests.
     pub const CALL: &str = "call";
     /// Terminal requests (`term.*`).

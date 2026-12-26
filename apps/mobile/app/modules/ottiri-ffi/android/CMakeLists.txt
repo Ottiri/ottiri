@@ -29,6 +29,7 @@ add_library(ottiri-ffi            SHARED
     ../cpp/ottiri-ffi.cpp
     ../cpp/generated/ottiri_ffi.cpp
     cpp-adapter.cpp
+    sdallocx.cpp
 )
 
 # Set C++ compiler flags
@@ -87,6 +88,7 @@ target_link_libraries(
 target_link_options(
   ottiri-ffi
   PRIVATE
+  "-Wl,--undefined=sdallocx"
   "-Wl,--undefined=Java_com_ottiri_app_vault_VaultBridge_install"
   "-Wl,--undefined=Java_com_ottiri_app_vault_VaultBridge_installSeal"
   "-Wl,--undefined=Java_com_ottiri_app_push_PushBridge_open"

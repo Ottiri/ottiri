@@ -25,7 +25,7 @@ from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
 from settings import build, go_back, offer, runs, update
-from workspace import cell, ACCESS, SSH, Desk, folders, is_picture, links, picture, second_host
+from workspace import cell, ACCESS, ARTIFACTS, SSH, Desk, folders, is_picture, links, picture, second_host
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -542,6 +542,75 @@ def agents(tmp, viewer, daemon, shots):
             if machine.xvfb.poll() is None:
                 machine.shot('last')
         stop(second)
+        for machine in machines:
+            machine.close()
+        server.shutdown()
+        relay.close()
+
+
+def artifacts(tmp, viewer, daemon, shots):
+    """A page that an agent makes on the other computer, opened and answered on this one."""
+    # They import this module.
+    from artifacts import PUBLISH, Page, click_link
+    from links import Opened
+    relay = Relay(tmp)
+    machines = []
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for name in ('one', 'two'):
+            (tmp/name).mkdir(mode=0o700)
+            machines.append(Machine(relay, tmp/name, viewer, daemon, shots and shots/name))
+        one, two = machines
+        project, = folders(two.tmp, 'riverbank')
+        page = Path(two.tmp)/'page.html'
+        # Bigger than one message of the Relay, also compressed.
+        page.write_text('<h1>From two</h1><!--' + base64.b64encode(os.urandom(900_000)).decode() + '-->')
+        Model.answers = {'after a tool': 'Here it is: {link}'}
+        Model.commands = {'make a page': (PUBLISH, {'path': str(page), 'title': 'Two'})}
+        two.env |= configure(two.tmp/'home', project, server.server_port) | {'ENABLE_TOOL_SEARCH': 'false'}
+        settings = two.tmp/'home/.claude/settings.json'
+        kept = json.loads(settings.read_text())
+        kept['permissions']['allow'] = ['mcp__ottiri']
+        settings.write_text(json.dumps(kept))
+        two.command.insert(1, '--user-shell-env')
+        opened = Opened(one, one.tmp)
+        form(one, two, relay)
+        one.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space', 'sleep', '.3', 'key', 'ctrl+a')
+        one.xd('type', '--delay', 8, '--', project)
+        one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        wait_for(lambda: reported(two), 'agent on the other computer', one.window)
+        info = lambda: reported(two)[0]
+        time.sleep(6)
+        one.submit('make a page')
+        wait_for(lambda: info().get('artifacts'), 'the Artifact', one.window)
+        wait_for(lambda: info().get('agentStatus') == 'finished', 'finished', one.window)
+        time.sleep(1.5)
+        one.shot('p1-link')
+        Page(click_link(one, opened, 'the link of the other computer')).ask('state')
+        one.click(*ARTIFACTS)
+        time.sleep(1)
+        one.xd('key', 'Down', 'sleep', '.5')
+        counts = [relay.count()]
+        for _ in range(2):
+            one.xd('key', 'Return')
+            shown = Page(opened.next('the row of the panel'))
+            assert page.read_text() in shown.content(), 'the page is not whole'
+            counts.append(relay.count())
+        first, again = counts[1] - counts[0], counts[2] - counts[1]
+        assert max(first, again) < 10, f'an unchanged page came again: {first}, {again} messages'
+        print('PASS: the page comes over the Ring, and only once')
+        now = shown.send('take B, over the Ring')
+        wait_for(lambda: any('take B, over the Ring' in prompt for prompt in Model.prompts), 'the answer', one.window)
+        wait_for(lambda: now() == 'sent', 'the page knows', one.window)
+        print('PASS: what the page sends reaches the agent on the other computer')
+        two.halt()
+        wait_for(lambda: 'offline' in (shown.ask('state')['away'] or ''), 'the page says that its Host is offline', one.window, seconds=60)
+        print('PASS: with its Host offline the page stays and says so')
+    finally:
+        for machine in machines:
+            if machine.xvfb.poll() is None:
+                machine.shot('last')
         for machine in machines:
             machine.close()
         server.shutdown()
@@ -1459,7 +1528,7 @@ def membership(tmp, viewer, daemon, shots):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('part', choices=['membership', 'hosts', 'aliases', 'agents', 'access', 'changes', 'phone', 'hosted', 'grants', 'day'])
+    parser.add_argument('part', choices=['membership', 'hosts', 'aliases', 'agents', 'artifacts', 'access', 'changes', 'phone', 'hosted', 'grants', 'day'])
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)

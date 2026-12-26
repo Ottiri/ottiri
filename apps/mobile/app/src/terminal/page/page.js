@@ -197,6 +197,45 @@
     }
 
     // --- Tap -------------------------------------------------------------------------------
+    var LINK = 'ottiri://artifact/';
+    var ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    // The id of the Artifact whose link is printed under a finger. An agent breaks its lines
+    // itself in a narrow terminal, so the link can continue on the next rows, after the space
+    // or the frame they start with.
+    function artifactAt(p) {
+      var c = paintedCell;
+      if (!c) return null;
+      var box = host.getBoundingClientRect();
+      var b = term.buffer.active;
+      var col = Math.floor((p.clientX - box.left) / c.width);
+      var row = b.viewportY + Math.floor((p.clientY - box.top) / c.height);
+      var text = '';
+      var at = -1;
+      for (var y = Math.max(0, row - 3); y <= row + 3; y++) {
+        var line = b.getLine && b.getLine(y);
+        if (!line) continue;
+        var cells = [];
+        for (var x = 0; x < line.length; x++) {
+          var one = line.getCell(x);
+          cells.push(one ? one.getChars() : '');
+        }
+        var blank = function (s) { return !s || /^[\s\u2500-\u257f|]/.test(s); };
+        var from = 0;
+        var end = cells.length;
+        while (from < end && blank(cells[from])) from++;
+        while (end > from && blank(cells[end - 1])) end--;
+        for (x = from; x < end; x++) {
+          if (y === row && x === col) at = text.length;
+          text += cells[x] || ' ';
+        }
+      }
+      if (at < 0) return null;
+      for (var i = text.indexOf(LINK); i >= 0; i = text.indexOf(LINK, i + 1)) {
+        var id = text.slice(i + LINK.length, i + LINK.length + 36);
+        if (at >= i && at < i + LINK.length + 36 && ID.test(id)) return id.toLowerCase();
+      }
+      return null;
+    }
     var touch = null;
     function cancelTap() { touch = null; }
     function moved(t, p) {
@@ -221,7 +260,8 @@
       // Only a completed tap belongs to the native responder. Leave drags,
       // long presses and text selection to the browser.
       if (e.cancelable) e.preventDefault();
-      post({ t: 'tap' });
+      var id = artifactAt(p);
+      post(id ? { t: 'artifact', id: id } : { t: 'tap' });
     }, { passive: false });
     wrap.addEventListener('touchcancel', cancelTap, { passive: true });
     wrap.addEventListener('contextmenu', cancelTap);

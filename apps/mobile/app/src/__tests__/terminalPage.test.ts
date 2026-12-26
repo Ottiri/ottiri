@@ -379,6 +379,31 @@ describe('page with a fake xterm', () => {
     expect(data(posted)).toEqual([]);
   });
 
+  test('a tap on the link of an Artifact names it, also when the link is broken over rows', () => {
+    const { page: p, wrap, posted, term, paint } = setup();
+    p.recv(JSON.stringify({ t: 'size', cols: 40, rows: 20 }));
+    paint();
+    const id = '0b5a1c1e-1234-4abc-8def-00000000000f';
+    const rows = ['│ Here: ottiri://artifact/0b5a1c1e-1234 │', '│ -4abc-8def-00000000000f and more       │', '  https://example.com/'];
+    Object.assign(term.buffer.active, {
+      getLine: (y: number) => rows[y] && { length: rows[y].length, getCell: (x: number) => ({ getChars: () => rows[y][x] }) },
+    });
+    const cell = 8;
+    const tap = (col: number, row: number) => {
+      const finger = { identifier: 1, clientX: (col + 0.5) * cell, clientY: (row + 0.5) * 16 };
+      const touch = (type: string, touches: unknown[]) => wrap.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches, changedTouches: [finger] }));
+      touch('touchstart', [finger]);
+      touch('touchend', []);
+      return posted[posted.length - 1];
+    };
+    expect(tap(12, 0)).toEqual({ t: 'artifact', id });
+    expect(tap(4, 1)).toEqual({ t: 'artifact', id });
+    expect(tap(3, 0)).toEqual({ t: 'tap' });
+    expect(tap(30, 1)).toEqual({ t: 'tap' });
+    expect(tap(8, 2)).toEqual({ t: 'tap' });
+  });
+
   test('pins the parsed live cursor row, not the bottom of a tall blank grid', () => {
     const { page: p, term, wrap, paint } = setup();
     p.recv(JSON.stringify({ t: 'size', cols: 80, rows: 42 }));

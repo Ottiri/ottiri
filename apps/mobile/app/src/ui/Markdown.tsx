@@ -1,11 +1,12 @@
 import * as Clipboard from 'expo-clipboard';
 import { MONO } from '../theme/fonts';
-import { memo, useMemo, useState } from 'react';
+import { memo, useContext, useMemo, useState } from 'react';
 import { Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { useAppLock } from '../security/AppLockProvider';
 import { useAppearance } from '../theme/AppearanceProvider';
 import { useChatPreferences } from '../theme/ChatPreferencesProvider';
 import { ThemedButton, ThemedText as Text } from './ThemedControls';
+import { artifactLink, OpenArtifact } from './artifacts';
 import { parseMarkdown, type Block, type Span } from './markdownSubset';
 
 /** Only explicit web and email links; never app intents, files, credentials or script URLs. */
@@ -22,7 +23,13 @@ function Spans({ spans }: { spans: Span[] }) {
   const { palette } = useAppearance();
   const lock = useAppLock();
   const [failed, setFailed] = useState(false);
+  const openArtifact = useContext(OpenArtifact);
   return <>{spans.map((s, k) => {
+    const artifact = s.kind === 'link' && openArtifact ? artifactLink(s.url) : null;
+    if (s.kind === 'link' && artifact) {
+      return <Text key={k} accessibilityRole="link" style={{ textDecorationLine: 'underline', color: palette.accentText }}
+        onPress={() => { if (!lock.isLocked()) openArtifact?.(artifact); }}><Spans spans={s.label} /></Text>;
+    }
     switch (s.kind) {
       case 'text': return s.text;
       case 'code': return <Text key={k} style={{ fontFamily: MONO, backgroundColor: palette.code }}>{s.text}</Text>;

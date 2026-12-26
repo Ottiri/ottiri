@@ -179,7 +179,7 @@ cargo build -p ottiri-release --features test-sign --example sign        # SIGN
 cargo test --locked --manifest-path apps/mobile/crates/ffi/Cargo.toml --test native_window --no-run
 ```
 
-`PART` of `ring.py` is `membership`, `hosts`, `aliases`, `agents`, `access`, `changes`, `phone`, `hosted`, `grants` or `day`. `phone`, `hosted` and `day` need `--phone`, the `native_window` program that the last command prints, and `--qr`, the path of `zbarimg`. `grants` needs `npm ci` in `services/push`.
+`PART` of `ring.py` is `membership`, `hosts`, `aliases`, `agents`, `artifacts`, `access`, `changes`, `phone`, `hosted`, `grants` or `day`. `phone`, `hosted` and `day` need `--phone`, the `native_window` program that the last command prints, and `--qr`, the path of `zbarimg`. `grants` needs `npm ci` in `services/push`.
 
 ### Local servers only
 

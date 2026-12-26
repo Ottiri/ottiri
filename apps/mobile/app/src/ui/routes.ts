@@ -19,6 +19,16 @@ export function accessRoute(hostKey: string, id: string): string {
   return `/terminal/${seg(hostKey)}/${seg(id)}/access`;
 }
 
+/** The Artifacts of an agent Terminal. */
+export function artifactsRoute(hostKey: string, id: string): string {
+  return `/terminal/${seg(hostKey)}/${seg(id)}/artifacts`;
+}
+
+/** One Artifact, opened from an agent Terminal. */
+export function artifactRoute(hostKey: string, id: string, artifact: string): string {
+  return `/terminal/${seg(hostKey)}/${seg(id)}/artifact?artifact=${seg(artifact)}`;
+}
+
 /** Whether the Terminal View route exists: the Chat View shows its "Terminal" button. */
 export const terminalViewAvailable = true;
 

@@ -633,6 +633,29 @@ pub struct TerminalView {
     /// The Terminal's rights (capability `agent.control`), as projected for this phone;
     /// `None`: it has none (or the Daemon does not keep them).
     pub rights: Option<RightsView>,
+    /// The pages its agent made (capability `artifact`), the newest change first.
+    pub artifacts: Vec<ArtifactView>,
+}
+
+/// An Artifact in a Terminal's list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ArtifactView {
+    pub id: String,
+    pub title: String,
+    pub version: u32,
+    pub changed_at_ms: u64,
+}
+
+fn artifacts(t: &TerminalInfo) -> Vec<ArtifactView> {
+    let mut list: Vec<_> = t.artifacts.iter().collect();
+    list.sort_by_key(|one| std::cmp::Reverse(one.changed_at_ms));
+    let view = |one: &ottiri_protocol::artifact::ArtifactInfo| ArtifactView {
+        id: one.id.to_string(),
+        title: one.title.clone(),
+        version: one.version,
+        changed_at_ms: one.changed_at_ms,
+    };
+    list.into_iter().map(view).collect()
 }
 
 impl From<&TerminalInfo> for TerminalView {
@@ -663,6 +686,7 @@ impl From<&TerminalInfo> for TerminalView {
                     .map_or(0, |s| s.skip.min(l.text.chars().count() as u32)),
             }),
             unread: false,
+            artifacts: artifacts(t),
             exit_code: t.exit_code,
             created_at_ms: t.created_at_ms,
             skip_permissions: t.spec.skip_permissions == Some(true),
@@ -1346,6 +1370,7 @@ mod terminal_name_tests {
             status_at_ms: None,
             completion_attention: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         }
     }
@@ -1548,6 +1573,7 @@ mod tests {
             status_at_ms: None,
             completion_attention: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         }
     }

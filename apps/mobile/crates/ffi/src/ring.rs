@@ -342,6 +342,8 @@ pub(crate) struct Core {
     pub(crate) lives: Lives,
     /// The Chat View replies waiting for their outcome ([`crate::reply_book`]).
     pub(crate) replies: Arc<crate::reply_book::ReplyBook>,
+    /// The Artifacts opened on this phone.
+    pub(crate) artifacts: crate::artifact::Artifacts,
     /// The past sessions being resumed now, (Host, agent, session id): one at a time each.
     pub(crate) resuming: Mutex<std::collections::HashSet<(SignKey, String, String)>>,
     /// Sessions a resume opened (or may have opened) whose Terminal the Host's list has not
@@ -481,6 +483,7 @@ impl Core {
                 chats: Chats::new(w.clone()),
                 lives: Lives::new(w.clone()),
                 replies,
+                artifacts: Default::default(),
                 resuming: Mutex::new(Default::default()),
                 pending_resumes: Mutex::new(Default::default()),
                 mutation: Mutex::new(None),
@@ -1417,6 +1420,7 @@ impl Core {
         self.chats.revoke_all();
         self.lives.revoke_all();
         self.replies.fail_all();
+        self.artifacts.forget();
         self.enqueue(|core| {
             // The Hosts it can still reach stop pushing to this phone (best effort, bounded).
             crate::push::unregister_all(core, crate::push::UNREGISTER_WAIT);
@@ -2356,6 +2360,7 @@ mod completion_attention_tests {
             status_at_ms: Some(99),
             completion_attention: None,
             last_line: None,
+            artifacts: Vec::new(),
             permission_prompt: None,
         };
         let mut t = TerminalView::from(&info);
