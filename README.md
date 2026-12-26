@@ -1,16 +1,52 @@
+<div align="center">
+
+<img src="docs/images/ottiri.svg" width="128" height="128" alt="Otti, the otter of Ottiri">
+
 # Ottiri
 
-Ottiri keeps the terminals and coding agents of all your machines in one window, and in your pocket.
+**Your coding agents, close at hand.**
 
-A small program, the **Host**, runs on every machine and owns its sessions. Close the window, restart it or open it somewhere else: the sessions keep running. Your machines and phones form a **Ring**. They prove to each other who they are, and everything between them is encrypted end to end. A **Relay** connects machines that cannot reach each other directly, and it cannot read what it carries.
+All your terminals and coding agents, on all your machines, in one window and in your pocket.
 
-- **Desktop**: a native window for Linux, with terminals, agent conversations, search and an overview of what waits for you.
-- **Phone**: an app for iOS and Android to read, answer and approve on the go, with notifications whose content only the phone can open.
-- **Agents**: Claude Code, Codex, Pi and others run in ordinary terminals. With rights that you give per terminal, they can read and message each other, also across machines.
+[Website](https://ottiri.com) · [Install](#install) · [How it works](#how-it-works) · [Contribute](#contribute) · [Support on Ko-fi](https://ko-fi.com/lesani)
 
-Ottiri is young. Protocols and stored data can still change between versions.
+</div>
 
-## Layout
+![The Board of Ottiri: sessions sorted into Attention, In progress, Ready and Open](docs/images/board.webp)
+
+Claude Code asks something in one terminal, Codex finished in another, and a third runs on the server. Ottiri shows what each of them is doing and lets you answer the one that waits.
+
+- **See who needs you.** The Board sorts every session by its state. The Inbox puts questions first, and you answer them right there.
+- **Close the window, keep the work.** Sessions run in the background on their own machine. Open them again later, or from another computer.
+- **Take it with you.** The phone app reads, replies and approves, and notifies you when an agent asks or finishes.
+- **Bring your own agent.** Claude Code, Codex, Pi and others run in ordinary terminals, with your own accounts. So does your shell.
+- **Let agents work together.** With rights that you give per terminal, they read and message each other, also across machines.
+- **Private by design.** Everything between your devices is encrypted end to end. No account, no tracking.
+
+![The Inbox of Ottiri: the sessions on the left, the chosen one on the right](docs/images/inbox.webp)
+
+## Install
+
+On 64-bit Linux (Intel or AMD) with glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13:
+
+```sh
+curl -fsSL https://ottiri.com/install.sh | sh
+```
+
+It asks whether you want the window or only the background service for a server. It needs no root.
+
+> [!NOTE]
+> Ottiri is young, and protocols and stored data can still change between versions. The phone apps for iOS and Android are in private testing. The hosted Relay needs an access code for now; one computer, several over SSH, or [your own Relay](services/relay/README.md) need none.
+
+## How it works
+
+- The **Host** is a small program on every machine. It owns the sessions there and keeps them running.
+- The **Ring** is the group of your machines and phones. They prove to each other who they are.
+- The **Relay** connects devices that cannot reach each other directly. It cannot read what it carries.
+
+The [glossary](docs/CONTEXT.md) explains the other words, and the [decision records](docs/adr) explain why things are as they are.
+
+## What is where
 
 | Folder | What |
 |---|---|
@@ -23,7 +59,7 @@ Ottiri is young. Protocols and stored data can still change between versions.
 | [`services`](services/README.md) | The Relay and the push gateway (Cloudflare Workers, or your own server) |
 | [`docs`](docs/CONTEXT.md) | Glossary and [decisions](docs/adr) |
 
-## Build
+## Build it yourself
 
 The desktop pair, on Linux ([what you need](apps/desktop/README.md#build)):
 
@@ -36,7 +72,11 @@ tools/ottiri build ottiri
 
 ## Contribute
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability as [SECURITY.md](SECURITY.md) says, not in an issue.
+Ideas, bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how. Report a vulnerability [privately](SECURITY.md), not in an issue.
+
+## Support Ottiri
+
+If Ottiri saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/lesani). Thank you!
 
 ## Licence
 
