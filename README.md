@@ -25,6 +25,8 @@ Claude Code asks something in one terminal, Codex finished in another, and a thi
 
 ![The Inbox of Ottiri: the sessions on the left, the chosen one on the right](docs/images/inbox.webp)
 
+![The Terminals page of Ottiri: all sessions on the left, Claude Code in its real terminal on the right](docs/images/terminals.webp)
+
 ## Install
 
 On 64-bit Linux (Intel or AMD) with glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13:
