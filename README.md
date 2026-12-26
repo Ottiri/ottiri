@@ -8,7 +8,7 @@
 
 All your terminals and coding agents, on all your machines, in one window and in your pocket.
 
-[Website](https://ottiri.com) · [Install](#install) · [How it works](#how-it-works) · [Contribute](#contribute) · [Support on Ko-fi](https://ko-fi.com/lesani)
+**[ottiri.com](https://ottiri.com)** · [Install](#install) · [How it works](#how-it-works) · [Contribute](#contribute) · [Support on Ko-fi](https://ko-fi.com/lesani)
 
 </div>
 
@@ -33,7 +33,21 @@ On 64-bit Linux (Intel or AMD) with glibc 2.39 or later, such as Ubuntu 24.04 or
 curl -fsSL https://ottiri.com/install.sh | sh
 ```
 
-It asks whether you want the window or only the background service for a server. It needs no root.
+It asks what you want and needs no root. To skip the question, name it:
+
+| For | Command |
+|---|---|
+| A computer with a screen | `curl -fsSL https://ottiri.com/install.sh \| sh -s -- --desktop` |
+| A server, reached over SSH | `curl -fsSL https://ottiri.com/install.sh \| sh -s -- --host` |
+| A server, reached through the Relay | `curl -fsSL https://ottiri.com/install.sh \| sh -s -- --host --ring` |
+
+Then:
+
+1. **Start Ottiri** from your app menu and choose **New session**.
+2. **Add another computer.** Install Ottiri there first. Then click the Host count in the top bar and add its SSH alias, or open **Ring** and enter the eight words that it shows.
+3. **Add your phone** under **Ring**, **Pair a phone**.
+
+New versions appear in **Settings**, **Versions**. More help is on [ottiri.com/support](https://ottiri.com/support).
 
 > [!NOTE]
 > Ottiri is young, and protocols and stored data can still change between versions. The phone apps for iOS and Android are in private testing. The hosted Relay needs an access code for now; one computer, several over SSH, or [your own Relay](services/relay/README.md) need none.
