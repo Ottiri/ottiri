@@ -28,7 +28,7 @@ echo finished'''
 
 
 def small(desk):
-    desk.xd('windowsize', '--sync', desk.windows()[0], 720, 560)
+    desk.xd('windowsize', '--sync', desk.windows()[0], 720, 498)
 
 
 def large(desk):
@@ -86,7 +86,7 @@ def questions(desk, talks, project, untrusted):
     ask('fourlines')
     desk.shot('small-options')
     assert len(asked()['options']) >= 2, asked()
-    question = lambda: desk.ink(350, 205, 320, 60)
+    question = lambda: desk.ink(340, 205, 290, 60)
     before, gate = question(), desk.ink(*SMALL_GATE)
     desk.xd('key', 'Next', 'sleep', '.3')
     desk.shot('small-options-end')
@@ -200,10 +200,10 @@ def pictures(desk, talks):
     claude = agent(desk, talks)
     picture(desk, 'shot.png')
     desk.xd('type', '--delay', 8, '--', 'what is this')
-    before = desk.ink(460, 715, 850, 24)
+    before = desk.ink(430, 777, 850, 24)
     desk.xd('key', 'ctrl+v', 'sleep', 1)
     desk.shot('picture')
-    assert desk.ink(460, 715, 850, 24) > before + 200, 'nothing says why the picture is not there'
+    assert desk.ink(430, 777, 850, 24) > before + 200, 'nothing says why the picture is not there'
     talks.draft(claude, 'what is this')
     print('PASS: a pasted picture says where it goes in')
     # One line says why this stays in the box, also in a small window.
@@ -216,7 +216,7 @@ def pictures(desk, talks):
     large(desk)
     time.sleep(3)
     desk.shot('too-long')
-    assert desk.ink(460, 575, 850, 24) > 200, 'the reason does not stay'
+    assert desk.ink(430, 637, 850, 24) > 200, 'the reason does not stay'
     assert not talks.prompts('too long') and not talks.stands(claude)
 
 
@@ -247,7 +247,7 @@ def scrolled(desk, talks):
 
     def select():
         # From the end of the conversation.
-        desk.click(700, 765)
+        desk.click(700, 827)
         desk.xd('key', 'ctrl+a', 'BackSpace', 'ctrl+End')
         desk.xd('mousemove', 700, 400, 'click', '--repeat', 60, '--delay', 10, 5, 'sleep', '.4')
         desk.xd('click', '--repeat', 2, '--delay', 60, 1, 'sleep', '.4')
@@ -313,13 +313,13 @@ def earlier(desk, talks):
 
 
 # In the 1440x900 window: a word of the first message, and the button of the question.
-WORD = (560, 250)
-OPEN = (590, 680)
+WORD = (536, 250)
+OPEN = (566, 742)
 TRUST_OPEN = (590, 462)
-# In the 720x560 window.
+# In the 720x498 window.
 SMALL_OPEN = (413, 406)
-SMALL_YES = (515, 364)
-SMALL_GATE = (510, 450, 184, 24)
+SMALL_YES = (491, 364)
+SMALL_GATE = (462, 450, 184, 24)
 PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier'
 
 

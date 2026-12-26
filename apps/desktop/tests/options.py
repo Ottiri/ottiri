@@ -11,9 +11,8 @@ import time
 
 from agents import Model, configure, reported
 from pair import wait_for
-from workspace import Desk, folders
+from workspace import OPTIONS, Desk, folders
 
-OPTIONS = (1158, 107)
 SKIP = '--dangerously-skip-permissions'
 
 

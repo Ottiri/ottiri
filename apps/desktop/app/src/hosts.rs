@@ -232,6 +232,17 @@ pub enum Reach {
     Ring,
 }
 
+impl Reach {
+    /// One word beside the name of the Host.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reach::Local => "Local",
+            Reach::Ssh => "SSH",
+            Reach::Ring => "Relay",
+        }
+    }
+}
+
 /// How often a window looks whether another one changed the Host list.
 const LOOK: Duration = Duration::from_secs(2);
 

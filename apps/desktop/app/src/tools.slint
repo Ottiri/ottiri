@@ -1,0 +1,95 @@
+// The bar at the right edge of a terminal: what can be opened beside it.
+import { Theme, Icons, Icon } from "parts.slint";
+
+component Tool inherits Rectangle {
+    in property <string> name;
+    in property <string> icon;
+    // Its panel or dialog is open.
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    in property <string> count;
+    // Said after the name, and marked with a dot.
+    in property <string> remark;
+    in property <color> dot: Theme.mint;
+    callback clicked();
+    width: 36px; height: 36px; border-radius: 9px;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.mint;
+    background: root.on ? #243e38 : over.has-hover && root.enabled ? Theme.raised : transparent;
+    accessible-role: button; accessible-enabled: root.enabled; accessible-checkable: true; accessible-checked: root.on;
+    accessible-label: root.name + (root.count == "" ? "" : ", " + root.count) + (root.remark == "" ? "" : ", " + root.remark);
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Icon { commands: root.icon; size: 18px; tint: root.on ? Theme.mint : Theme.fg; opacity: root.enabled ? 1 : 0.4; }
+    if root.count != "": Rectangle {
+        x: parent.width - self.width + 2px; y: 0; width: max(15px, number.preferred-width + 6px); height: 14px; border-radius: 7px; background: #3f6d5f;
+        number := Text { text: root.count; color: #ffffff; font-size: 9.5px; font-weight: 700; }
+    }
+    if root.remark != "": Rectangle { x: parent.width - 10px; y: 4px; width: 7px; height: 7px; border-radius: 4px; background: root.dot; }
+    over := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    private property <bool> named;
+    Timer { interval: 350ms; running: over.has-hover && !root.named; triggered => { root.named = true; } }
+    private property <bool> hovered: over.has-hover;
+    changed hovered => { if !self.hovered { root.named = false; } }
+    if root.named || root.focused: Rectangle {
+        x: -self.width - 10px; width: tip.preferred-width + 18px; height: 28px; border-radius: 7px;
+        background: Theme.raised; border-width: 1px; border-color: #45575a;
+        tip := Text { text: root.name + (root.remark == "" ? "" : " · " + root.remark); color: Theme.fg; font-size: 12px; }
+    }
+}
+
+export component Tools inherits Rectangle {
+    in property <bool> agent;
+    in property <bool> offline;
+    in property <bool> changes-on;
+    in property <bool> files-on;
+    in property <bool> options-on;
+    in property <bool> access-on;
+    in property <int> changed-files;
+    in property <bool> asks;
+    in property <bool> holds;
+    out property <bool> has-keys: keys.has-focus;
+    // The menu beside the title is the first stop of the keyboard here.
+    out property <bool> at-more: keys.has-focus && root.at == 0;
+    callback more();
+    callback changes();
+    callback files();
+    callback options();
+    callback access();
+    callback leave();
+    private property <int> at: 1;
+    public function take-keys() { root.at = root.files-on ? 2 : root.access-on ? 4 : 1; keys.focus(); }
+    function move(by: int) { let stops = root.agent ? 5 : 3; root.at = mod(root.at + by + stops, stops); }
+    function press() {
+        if root.at == 0 { root.more(); }
+        if root.at == 1 { root.changes(); }
+        if root.at == 2 { root.files(); }
+        if root.at == 3 && root.agent && !root.offline { root.options(); }
+        if root.at == 4 && root.agent && !root.offline { root.access(); }
+    }
+    background: #141d1e;
+    Rectangle { x: 0; width: 1px; background: Theme.line; }
+    // A click beside the buttons leaves the keys with the terminal.
+    TouchArea { }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt { return reject; }
+            if event.text == Key.Escape { root.leave(); return accept; }
+            if event.text == Key.DownArrow || event.text == Key.RightArrow || (event.text == Key.Tab && !event.modifiers.shift) { root.move(1); return accept; }
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow || (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { root.move(-1); return accept; }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat { root.press(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            x: 6px; y: 10px; width: 36px; height: self.preferred-height; spacing: 6px; alignment: start;
+            Tool { name: "Changes"; icon: Icons.changes; on: root.changes-on; focused: keys.has-focus && root.at == 1; count: root.changed-files > 99 ? "99+" : root.changed-files > 0 ? root.changed-files : ""; clicked => { root.changes(); } }
+            Tool { name: "Files"; icon: Icons.folder; on: root.files-on; focused: keys.has-focus && root.at == 2; clicked => { root.files(); } }
+            if root.agent: Tool { name: "Options"; icon: Icons.options; on: root.options-on; enabled: !root.offline; focused: keys.has-focus && root.at == 3; clicked => { root.options(); } }
+            if root.agent: Tool {
+                name: "Access"; icon: Icons.link; on: root.access-on; enabled: !root.offline; focused: keys.has-focus && root.at == 4;
+                remark: root.asks ? "asks for a right" : root.holds ? "has rights" : ""; dot: root.asks ? Theme.amber : Theme.mint;
+                clicked => { root.access(); }
+            }
+        }
+    }
+}

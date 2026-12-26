@@ -166,7 +166,7 @@ def asks(desk):
 
 
 # In the 720x560 window, scrolled to the end.
-SMALL_YES = (520, 200)
+SMALL_YES = (520, 277)
 
 
 def main():

@@ -1,8 +1,9 @@
 // Layout, colors and sizes follow the workspace prototype. Show only what a Host reports.
 import { LineEdit, ListView, Palette } from "std-widgets.slint";
-import { Tone, Theme, Icons, Icon, Otter, Action, Check, Dialog, Modal } from "parts.slint";
-import { Board, Inbox, Dock, Item, InboxRow } from "overview.slint";
+import { Tone, Theme, Icons, Icon, Otter, Action, Check, Dialog, Modal, Menu, MenuEntry, Deed } from "parts.slint";
+import { Board, Inbox, Views, Item, InboxRow } from "overview.slint";
 import { AccessPanel, AccessRow, AccessPage } from "access.slint";
+import { Tools } from "tools.slint";
 import { FilesPanel, FileRow, FileLine } from "files.slint";
 import { SettingsDialog, BuildRow } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
@@ -14,13 +15,14 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { TalkRow, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
+export { MenuEntry, Deed, TalkRow, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
 
 export struct TreeRow {
     host-row: bool,
     host: string,
     id: string,
     title: string,
+    // Of a Host: how this window reaches it.
     detail: string,
     state: string,
     tone: Tone,
@@ -84,6 +86,13 @@ export component Workspace inherits Window {
     in property <bool> ended;
     in property <bool> session-controls;
     in property <bool> access-open;
+    // The same beside the terminal, for the session on the screen.
+    in property <bool> access-docked;
+    in property <bool> session-asks;
+    in property <bool> session-holds;
+    callback toggle-access();
+    callback toggle-panel(int);
+    private property <int> access-called;
     in property <AccessPage> access-page;
     in property <string> access-name;
     in property <[AccessRow]> access-rows;
@@ -154,7 +163,6 @@ export component Workspace inherits Window {
     callback copy-path();
     // The part of the pane that the files take.
     private property <float> files-share: 0.45;
-    callback open-access();
     callback review(string, string);
     callback press-access(string, int);
     callback confirm-access(bool);
@@ -199,7 +207,12 @@ export component Workspace inherits Window {
     private property <bool> talk-keys: talk.has-keys;
     changed talk-keys => { root.attend(); }
     // The session on the screen changed how it is shown.
-    public function settle-focus() { if root.view == 2 && !root.dialog-open && !files.has-keys { root.focus-terminal(); } }
+    public function settle-focus() { if root.view == 2 && !root.dialog-open && !files.has-keys && !tools.has-keys && !(root.access-docked && root.keys-elsewhere) { root.focus-terminal(); }
+    }
+    // Neither the terminal nor the Conversation has the keys.
+    private property <bool> keys-elsewhere: !root.terminal-focused && !talk.has-keys;
+    // The panel closed by itself, perhaps with the focus in it.
+    public function access-gone() { if root.view == 2 && !root.dialog-open && root.keys-elsewhere && !files.has-keys { root.focus-terminal(); } }
     in property <bool> can-create;
     // The session's Host is out of reach. Its last output stays visible.
     in property <bool> offline;
@@ -221,7 +234,11 @@ export component Workspace inherits Window {
     callback follow <=> terminal.follow;
     // The open session's program ended. Nothing stops when it is removed.
     in property <bool> session-ended;
-    function start-ending() { if root.session-ended { root.end-session(); root.focus-terminal(); } else { root.ending = true; } }
+    function start-ending(host: string, id: string) {
+        if root.aim(host, id) { if root.about-ended { root.end-session(); root.focus-terminal(); } else { root.ending = true; } }
+    }
+    function start-renaming(host: string, id: string) { if root.aim(host, id) { root.renaming = true; } }
+    function start-options(host: string, id: string) { if root.aim(host, id) && root.look-at-options() { root.changing = true; } }
     // Why the agent did not restart with other options.
     in-out property <string> options-error;
     private property <bool> restarting;
@@ -321,6 +338,7 @@ export component Workspace inherits Window {
     // Connect to a Host now. The Host of this computer is started when it does not run.
     callback revive(string);
     in property <string> session-host-id;
+    in property <string> session-id;
     callback fold(string);
     // Where the open session is in the list. `bring` changes when it has to be visible.
     in property <length> active-top;
@@ -362,7 +380,7 @@ export component Workspace inherits Window {
     changed talk-asked => { if root.view == 2 && root.conversing { root.settle-focus(); } }
     changed asked => { if root.view == 1 && !root.dialog-open { shortcuts.focus(); } }
     private property <bool> ending;
-    out property <bool> dialog-open: root.creating || root.ending || root.managing || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0;
+    out property <bool> dialog-open: root.creating || root.ending || root.managing || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open;
 
     callback select(string, string);
     callback step(int);
@@ -372,19 +390,59 @@ export component Workspace inherits Window {
     public function reopen-create() -> bool { if root.dialog-open { return false; } root.creating = true; return true; }
     callback look(string);
     callback show-past();
+    // The session that Rename, Options and End are about. `false`: it is gone.
+    callback aim(string, string) -> bool;
+    in property <string> about-title;
+    in property <bool> about-ended;
     callback rename-session(string);
     callback end-session();
+    // The menu of a row in the list, or of the open session. An empty ID is the Host itself.
+    in property <bool> menu-open;
+    in property <[MenuEntry]> menu-rows;
+    callback open-menu(string, string, bool);
+    callback close-menu();
+    private property <string> menu-host;
+    private property <string> menu-id;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    function show-title-menu() {
+        root.menu-host = root.session-host-id; root.menu-id = root.session-id;
+        root.menu-x = more.absolute-position.x; root.menu-y = more.absolute-position.y + more.height + 4px;
+        root.open-menu(root.session-host-id, root.session-id, true);
+    }
+    function show-menu(host: string, id: string, x: length, y: length) {
+        root.menu-host = host; root.menu-id = id; root.menu-x = x; root.menu-y = y;
+        root.open-menu(host, id, false);
+    }
+    public function menu-closed() { if !root.dialog-open { root.focus-terminal(); } }
+    function do-in-menu(deed: Deed) {
+        root.close-menu();
+        if deed == Deed.rename { root.start-renaming(root.menu-host, root.menu-id); }
+        if deed == Deed.options { root.start-options(root.menu-host, root.menu-id); }
+        if deed == Deed.access {
+            if root.menu-id == root.session-id { if !root.access-docked { root.toggle-access(); } }
+            else { root.review(root.menu-host, root.menu-id); }
+        }
+        if deed == Deed.end { root.start-ending(root.menu-host, root.menu-id); }
+        if deed == Deed.create { root.new-host = root.menu-host; root.open-create(); }
+        if deed == Deed.revive { root.revive(root.menu-host); }
+    }
     callback dismiss-notice();
 
     public function clear-selection() { root.select-cells(0, 0); }
     public function select-cells(anchor: int, extent: int) { terminal.anchor = anchor; terminal.extent = extent; }
     // Files that cover the terminal in a small window take its keys too: nobody types blindly.
-    property <bool> covered: root.files-open && root.has-session && !files.beside;
-    changed covered => { if root.covered && (root.terminal-focused || talk.has-keys) && !root.dialog-open { files.take-keys(); } }
-    public function focus-terminal() { if root.view == 2 && root.covered { files.take-keys(); } else if root.view == 2 && root.conversing { talk.take-keys(); } else if root.view == 2 { terminal.focus(); } else { shortcuts.focus(); } }
+    property <bool> covered: root.side-open && !side.beside;
+    private property <bool> side-open: root.has-session && (root.files-open || root.access-docked);
+    function side-take-keys() { if root.access-docked { root.access-called += 1; } else { files.take-keys(); } }
+    changed covered => { if root.covered && (root.terminal-focused || talk.has-keys) && !root.dialog-open { root.side-take-keys(); } }
+    public function focus-terminal() { if root.view == 2 && root.covered { root.side-take-keys(); } else if root.view == 2 && root.conversing { talk.take-keys(); } else if root.view == 2 { terminal.focus(); } else { shortcuts.focus(); } }
     // The Conversation is in front, and something else than its box may have the focus. That can
     // be a message, which loses it without a word when it leaves the list.
-    public pure function focus-unsure() -> bool { return root.view == 2 && root.conversing && !root.dialog-open && !talk.has-keys && !files.has-keys && !menu.is-open; }
+    public pure function focus-unsure() -> bool { return root.view == 2 && !root.dialog-open && root.keys-elsewhere && !files.has-keys && !tools.has-keys && !menu.is-open; }
+    // Nothing has the keys. Beside an open panel they may have been meant for it, so they do not
+    // reach the terminal.
+    public function rescue-focus() { if root.access-docked { root.access-called += 1; } else { root.focus-terminal(); } }
     public function focus-files() { if root.files-open && root.view == 2 { files.take-keys(); } }
     function start-settings() { root.open-settings(); root.in-settings = true; }
     function open-create() { if root.can-create { root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
@@ -421,12 +479,16 @@ export component Workspace inherits Window {
                     if root.view == 2 && root.has-session { root.toggle-files(); }
                     return accept;
                 }
+                if event.modifiers.shift && (event.text == "B" || event.text == "b") {
+                    if root.view == 2 && root.has-session { tools.take-keys(); }
+                    return accept;
+                }
                 if event.modifiers.shift && (event.text == "M" || event.text == "m") && root.view == 2 && root.can-converse {
                     if !event.repeat { root.choose-conversation(!root.conversing); }
                     return accept;
                 }
                 if event.modifiers.shift && (event.text == "W" || event.text == "w") {
-                    if root.view == 2 && root.has-session && !root.offline { root.start-ending(); }
+                    if root.view == 2 && root.has-session && !root.offline { root.start-ending(root.session-host-id, root.session-id); }
                     return accept;
                 }
             }
@@ -436,25 +498,38 @@ export component Workspace inherits Window {
         topbar := Rectangle {
             x: 0; y: 0; width: root.width; height: 68px;
             background: #141d1e;
+            // The views stay in the middle of the window. What is beside them gives way in
+            // steps, so that the longest texts still fit.
+            private property <bool> roomy: root.width >= 1260px;
+            private property <bool> close: root.width < 1160px;
+            private property <bool> tight: root.width < 950px;
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            views := Views {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                view: root.view; waiting: root.attention.length + root.elsewhere; unseen: root.unseen; small: topbar.tight;
+                show(view) => { root.show(view); }
+            }
+            // At both ends the space beside the content is the space above it.
             HorizontalLayout {
-                padding-left: 34px; padding-right: 34px; spacing: 20px;
+                x: 17px; width: min(self.preferred-width, views.x - 33px); spacing: topbar.close ? 14px : 20px;
                 HorizontalLayout {
                     spacing: 8px; horizontal-stretch: 0;
                     VerticalLayout { alignment: center; Otter { } }
-                    Text {
-                    text: "ottiri"; color: Theme.fg; vertical-alignment: center;
-                    font-family: "Nunito ExtraLight"; font-size: 28px; font-weight: 900; letter-spacing: -1.6px;
+                    if !topbar.close: Text {
+                        text: "ottiri"; color: Theme.fg; vertical-alignment: center;
+                        font-family: "Nunito ExtraLight"; font-size: 28px; font-weight: 900; letter-spacing: -1.6px;
                     }
                 }
                 VerticalLayout { alignment: center; Rectangle { width: 1px; height: 24px; background: Theme.line; } }
                 project := Rectangle {
-                    width: project-row.preferred-width; horizontal-stretch: 0;
+                    min-width: project-row.min-width; preferred-width: project-row.preferred-width; horizontal-stretch: 0;
+                    accessible-role: button; accessible-label: "Project: " + root.project-name + (root.elsewhere > 0 ? ", " + root.elsewhere + " waiting elsewhere" : "");
+                    accessible-action-default => { menu.show(); }
                     project-row := HorizontalLayout {
                         spacing: 9px;
                         VerticalLayout { alignment: center; Icon { commands: Icons.folder; size: 17px; } }
-                        Text { text: root.project-name; color: Theme.fg; vertical-alignment: center; }
-                        if root.elsewhere > 0: Text { text: root.elsewhere + " waiting elsewhere"; color: Theme.amber; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.project-name; color: Theme.fg; vertical-alignment: center; overflow: elide; min-width: min(40px, self.preferred-width); }
+                        if root.elsewhere > 0: Text { text: topbar.roomy ? root.elsewhere + " waiting elsewhere" : root.elsewhere; color: Theme.amber; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                         VerticalLayout { alignment: center; Icon { commands: Icons.chevron; size: 14px; } }
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
@@ -479,7 +554,9 @@ export component Workspace inherits Window {
                         }
                     }
                 }
-                Rectangle { horizontal-stretch: 1000; }
+            }
+            HorizontalLayout {
+                x: parent.width - self.width - 16px; width: self.preferred-width; spacing: topbar.close ? 14px : 20px;
                 // On the outside: the word Update must not move the others.
                 Rectangle {
                     width: settings-row.preferred-width; horizontal-stretch: 0;
@@ -489,7 +566,7 @@ export component Workspace inherits Window {
                     settings-row := HorizontalLayout {
                         spacing: 7px;
                         VerticalLayout { alignment: center; Icon { commands: Icons.settings; size: 17px; tint: root.update-waits ? Theme.mint : Theme.muted; } }
-                        if root.update-waits: Text { text: "Update"; color: Theme.mint; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        if root.update-waits && root.width >= 780px: Text { text: "Update"; color: Theme.mint; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                     }
                 }
                 Rectangle {
@@ -500,7 +577,7 @@ export component Workspace inherits Window {
                     search-row := HorizontalLayout {
                         spacing: 7px;
                         VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 16px; } }
-                        Text { text: "Search"; color: Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        if topbar.roomy: Text { text: "Search"; color: Theme.muted; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                     }
                 }
                 Rectangle {
@@ -514,13 +591,13 @@ export component Workspace inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Action { text: "New session"; icon: Icons.plus; primary: true; enabled: root.can-create; clicked => { root.open-create(); } }
+                    Action { text: topbar.close ? "" : "New session"; name: "New session"; icon: Icons.plus; primary: true; enabled: root.can-create; clicked => { root.open-create(); } }
                 }
             }
         }
 
         sidebar := Rectangle {
-            x: 0; y: topbar.height; width: clamp(root.width * 0.28, 265px, 330px); height: root.height - self.y - dock.height; visible: root.view == 2;
+            x: 0; y: topbar.height; width: clamp(root.width * 0.28, 265px, 330px); height: root.height - self.y; visible: root.view == 2;
             background: Theme.panel;
             Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
             HorizontalLayout {
@@ -537,14 +614,24 @@ export component Workspace inherits Window {
                     height: row.host-row ? 40px : 56px;
                     if row.host-row: Rectangle {
                         border-radius: 7px; background: host-touch.has-hover ? Theme.raised : transparent;
-                        accessible-role: button; accessible-label: row.title + (row.folded ? ", show its sessions" : ", hide its sessions");
+                        accessible-role: button; accessible-label: row.title + ", " + row.detail + ", " + row.state + (row.folded ? ", show its sessions" : ", hide its sessions");
                         accessible-action-default => { root.fold(row.host); }
-                        host-touch := TouchArea { clicked => { root.fold(row.host); root.focus-terminal(); } }
+                        host-touch := TouchArea {
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.show-menu(row.host, "", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                            }
+                            clicked => { root.fold(row.host); root.focus-terminal(); } }
                       HorizontalLayout {
                         padding-left: 8px; padding-right: 8px; spacing: 7px;
                         VerticalLayout { alignment: center; Icon { commands: row.folded ? Icons.closed : Icons.chevron; size: 14px; } }
                         VerticalLayout { alignment: center; Icon { commands: Icons.laptop; tint: Theme.fg; } }
-                        Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; min-width: min(40px, self.preferred-width); }
+                        Rectangle {
+                            width: reach.preferred-width + 10px; horizontal-stretch: 0;
+                            Rectangle { height: 17px; border-radius: 5px; border-width: 1px; border-color: Theme.line; }
+                            reach := Text { text: row.detail; color: Theme.muted; font-size: 10.5px; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                         VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
                         Text { text: row.state; color: row.tone == Tone.amber ? Theme.amber : Theme.muted; font-size: 11px; vertical-alignment: center; }
                       }
@@ -565,7 +652,10 @@ export component Workspace inherits Window {
                         row-touch := TouchArea {
                             // Rows can move under a held button. Never open a row that was not pressed.
                             private property <string> pressed-row;
-                            pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.host + row.id; } }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down { self.pressed-row = row.host + row.id; }
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.show-menu(row.host, row.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                            }
                             clicked => { if self.pressed-row == row.host + row.id { root.select(row.host, row.id); root.focus-terminal(); } }
                         }
                     }
@@ -574,13 +664,13 @@ export component Workspace inherits Window {
         }
 
         if root.view == 0: Board {
-            x: 0; y: topbar.height; width: root.width; height: root.height - self.y - dock.height;
+            x: 0; y: topbar.height; width: root.width; height: root.height - self.y;
             attention: root.attention; running: root.running; ready: root.ready; others: root.others;
             open(host, id) => { root.select(host, id); root.show(2); }
             read(host, id) => { root.read(host, id); root.show(1); }
         }
         if root.view == 1: Inbox {
-            x: 0; y: topbar.height; width: root.width; height: root.height - self.y - dock.height;
+            x: 0; y: topbar.height; width: root.width; height: root.height - self.y;
             rows: root.inbox; counts: root.inbox-counts; item: root.reading; answerable: root.answerable; filter <=> root.inbox-filter;
             open(host, id) => { root.select(host, id); root.show(2); }
             read(host, id) => { root.read(host, id); shortcuts.focus(); }
@@ -591,40 +681,44 @@ export component Workspace inherits Window {
         }
         // Outside Terminals, a notice has no session pane to appear in.
         if root.view != 2 && root.notice != "": Rectangle {
-            x: 0; y: dock.y - 52px; width: root.width; height: 52px; background: #302a20;
+            x: 0; y: root.height - 52px; width: root.width; height: 52px; background: #302a20;
             Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice; color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
             Action { x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: "Dismiss"; clicked => { root.dismiss-notice(); root.focus-terminal(); } }
         }
-        dock := Dock {
-            x: 0; y: root.height - self.height; width: root.width;
-            view: root.view; waiting: root.attention.length + root.elsewhere; unseen: root.unseen;
-            show(view) => { root.show(view); }
-        }
-
         pane := Rectangle {
-            x: sidebar.width; y: topbar.height; width: root.width - self.x; height: root.height - self.y - dock.height; visible: root.view == 2;
+            x: sidebar.width; y: topbar.height; width: root.width - self.x - tools.width; height: root.height - self.y; visible: root.view == 2;
             background: Theme.bg;
             heading := Rectangle {
                 x: 0; y: 0; height: root.has-session ? 78px : 0px; visible: root.has-session; background: #141d1e; clip: true;
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                Text { x: 26px; y: 15px; width: parent.width - (root.session-is-agent ? 442px : 270px); text: root.session-title; color: Theme.fg; font-size: 18px; font-weight: 700; letter-spacing: -0.35px; overflow: elide; }
-                Text { x: 26px; y: 43px; width: parent.width - (root.session-is-agent ? 442px : 270px); text: root.session-path; color: Theme.muted; font-size: 12px; overflow: elide; }
-                Action { x: parent.width - self.width - 26px; y: 21px; width: self.min-width; text: root.session-ended ? "Remove" : "End session"; enabled: !root.offline; clicked => { root.start-ending(); } }
-                if root.session-is-agent: Action { x: parent.width - 401px; y: 21px; width: self.min-width; text: "Access"; enabled: !root.offline; clicked => { root.open-access(); } }
-                if root.session-is-agent: Action { x: parent.width - 312px; y: 21px; width: self.min-width; text: "Options"; enabled: !root.offline; clicked => { if root.look-at-options() { root.changing = true; } } }
-                Action { x: parent.width - 220px; y: 21px; width: self.min-width; text: "Rename"; enabled: !root.offline; clicked => { root.renaming = true; } }
+                name-text := Text {
+                    x: 26px; y: 15px; width: min(self.preferred-width, parent.width - 78px); text: root.session-title; color: Theme.fg; font-size: 18px; font-weight: 700; letter-spacing: -0.35px; overflow: elide;
+                    TouchArea { double-clicked => { if !root.offline { root.start-renaming(root.session-host-id, root.session-id); } } }
+                }
+                more := Rectangle {
+                    x: name-text.x + name-text.width + 8px; y: 13px; width: 30px; height: 26px; border-radius: 7px;
+                    border-width: tools.at-more ? 1px : 0px; border-color: Theme.mint;
+                    background: more-touch.has-hover ? Theme.raised : transparent;
+                    accessible-role: button; accessible-label: "Rename or end this session";
+                    accessible-action-default => { root.show-title-menu(); }
+                    for dot in 3: Rectangle { x: 7px + dot * 6px; width: 4px; height: 4px; border-radius: 2px; background: more-touch.has-hover || tools.at-more ? Theme.fg : Theme.muted; }
+                    more-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-title-menu(); } }
+                }
+                Text { x: 26px; y: 43px; width: parent.width - 52px; text: root.session-path; color: Theme.muted; font-size: 12px; overflow: elide; }
             }
             strip := Rectangle {
+                private property <bool> tight: pane.width < 560px;
                 x: 0; y: heading.height; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #11191a; clip: true;
                 Rectangle { y: parent.height - 1px; height: 1px; background: #293536; }
                 Icon { x: 26px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
                 HorizontalLayout {
                     x: 50px; width: parent.width - 62px; spacing: 6px;
-                    Text { text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    // Little room: what an agent may do matters more than its name, which the list has too.
+                    if !strip.tight || (!root.session-skips && !root.session-controls): Text { text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                     // The sidebar names it too, and the state needs the room.
-                    if pane.width >= 560px || !root.can-converse: Text { text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                    if root.session-skips: Text { text: "· Skips permission prompts"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
-                    if root.session-controls: Text { text: "· Has Control"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                    if !strip.tight || !root.can-converse: Text { text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    if root.session-skips: Text { text: strip.tight ? "Skips prompts" : "· Skips permission prompts"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                    if root.session-controls: Text { text: strip.tight ? "Control" : "· Has Control"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
                     Text { text: root.session-state; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
                     VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(root.session-tone); } }
@@ -646,21 +740,7 @@ export component Workspace inherits Window {
                             }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: files-caption.preferred-width + 20px; height: 26px; border-radius: 7px;
-                            background: root.files-open ? #243e38 : files-touch.has-hover ? Theme.raised : transparent;
-                            accessible-role: button; accessible-label: root.files-open ? "Hide files and changes" : "Show files and changes";
-                            accessible-action-default => { root.toggle-files(); }
-                            files-caption := HorizontalLayout {
-                                x: 10px; width: self.preferred-width; spacing: 6px;
-                                VerticalLayout { alignment: center; Icon { commands: Icons.folder; size: 14px; tint: root.files-open ? Theme.mint : Theme.fg; } }
-                                Text { text: "Files"; color: root.files-open ? Theme.mint : Theme.fg; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                            }
-                            files-touch := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-files(); } }
-                        }
-                    }
+                    Rectangle { width: 8px; }
                 }
             }
             alert := Rectangle {
@@ -674,7 +754,7 @@ export component Workspace inherits Window {
             }
             Rectangle {
                 // The live screen keeps a margin; its cell grid decides the PTY size.
-                x: 18px; y: alert.y + alert.height + 10px; width: parent.width - 26px - (files.beside ? files.width : 0px); height: parent.height - self.y - 6px;
+                x: 18px; y: alert.y + alert.height + 10px; width: parent.width - 26px - (side.beside ? side.width : 0px); height: parent.height - self.y - 6px;
                 terminal := TerminalView { width: parent.width; height: parent.height; show-status: false; visible: !root.conversing; }
                 if !root.has-session: VerticalLayout {
                     alignment: center; spacing: 14px;
@@ -685,7 +765,7 @@ export component Workspace inherits Window {
             // It covers the terminal, which keeps its size.
             talk := Conversation {
                 visible: root.conversing && root.has-session;
-                x: 0; y: alert.y + alert.height; width: parent.width - (files.beside ? files.width : 0px); height: parent.height - self.y;
+                x: 0; y: alert.y + alert.height; width: parent.width - (side.beside ? side.width : 0px); height: parent.height - self.y;
                 rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
                 agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere;
                 older => { root.talk-older(); }
@@ -700,12 +780,14 @@ export component Workspace inherits Window {
                 paste-other => { root.talk-paste-other(); }
                 open-terminal => { root.choose-conversation(false); }
             }
-            // In a narrow window the files cover the terminal, which keeps its size.
-            files := FilesPanel {
-                property <bool> beside: root.files-open && root.has-session && pane.width >= 760px;
-                visible: root.files-open && root.has-session;
+            // One place for every panel. In a narrow window it covers the terminal, which keeps its size.
+            side := Rectangle {
+                property <bool> beside: root.side-open && pane.width >= 760px;
+                visible: root.side-open;
                 width: self.beside ? clamp(pane.width * root.files-share, 320px, pane.width - 380px) : pane.width;
                 x: pane.width - self.width; y: alert.y + alert.height; height: pane.height - self.y;
+              files := FilesPanel {
+                visible: root.side-open && !root.access-docked;
                 tab <=> root.files-tab; rows: root.files-rows; lines: root.files-lines; changed: root.files-changed;
                 branch: root.files-branch; empty: root.files-empty; query <=> root.files-query; at <=> root.files-at; page: root.files-page;
                 place: root.files-place; name: root.files-name; folder: root.files-folder; added: root.files-added;
@@ -719,19 +801,72 @@ export component Workspace inherits Window {
                 copy-path => { root.copy-path(); }
                 close => { root.toggle-files(); }
             }
-            if files.beside: Rectangle {
-                x: files.x - 3px; y: files.y; width: 7px; height: files.height;
+              if root.access-docked: Rectangle {
+                private property <int> called: root.access-called;
+                changed called => { access-first.focus(); }
+                init => { access-first.focus(); }
+                background: #0f1617;
+                TouchArea { }
+                FocusScope {
+                    capture-key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            if root.access-page == AccessPage.list { root.close-access(); root.focus-terminal(); } else { root.access-back(); }
+                            return accept;
+                        }
+                        reject
+                    }
+                    // Tab stays between these two, and out of a terminal that is covered.
+                    access-first := FocusScope { x: 0; y: 0; width: 1px; height: 1px; key-pressed(event) => { if event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) { access-last.focus(); return accept; } reject } }
+                    VerticalLayout {
+                        padding: 18px; spacing: 12px;
+                        Text { text: "Agent access"; color: Theme.fg; font-size: 16px; font-weight: 700; }
+                        AccessPanel {
+                            vertical-stretch: 1;
+                            docked: true; of: root.session-id;
+                            rest => { if root.view == 2 && !root.dialog-open && root.keys-elsewhere && !tools.has-keys { access-first.focus(); } }
+                            page: root.access-page; name: root.access-name; rows: root.access-rows; busy: root.access-busy; message: root.access-message;
+                            question: root.access-question; body: root.access-body; ok: root.access-ok; offers-answers: root.access-offers;
+                            press(id, what) => { root.press-access(id, what); }
+                            confirm(answers) => { root.confirm-access(answers); }
+                            back => { root.access-back(); }
+                            close => { root.close-access(); root.focus-terminal(); }
+                        }
+                    }
+                    access-last := FocusScope { x: 0; y: 0; width: 1px; height: 1px; key-pressed(event) => { if event.text == Key.Tab && !event.modifiers.shift { access-first.focus(); return accept; } reject } }
+                }
+              }
+            }
+            if side.beside: Rectangle {
+                x: side.x - 3px; y: side.y; width: 7px; height: side.height;
                 Rectangle { x: 3px; width: 1px; background: edge.has-hover ? Theme.mint : Theme.line; }
                 edge := TouchArea {
                     mouse-cursor: ew-resize;
                     moved => {
-                        if self.pressed { root.files-share = clamp((files.width - (self.mouse-x - self.pressed-x)) / pane.width, 0.2, 0.8); }
+                        if self.pressed { root.files-share = clamp((side.width - (self.mouse-x - self.pressed-x)) / pane.width, 0.2, 0.8); }
                     }
                 }
             }
         }
+        tools := Tools {
+            x: root.width - self.width; y: topbar.height; width: root.has-session ? 48px : 0px; height: root.height - self.y;
+            visible: root.view == 2 && root.has-session;
+            agent: root.session-is-agent; offline: root.offline; changed-files: root.files-changed; asks: root.session-asks; holds: root.session-holds;
+            changes-on: root.files-open && root.files-tab == 0; files-on: root.files-open && root.files-tab == 1;
+            options-on: root.changing; access-on: root.access-docked;
+            more => { root.show-title-menu(); }
+            changes => { root.toggle-panel(0); }
+            files => { root.toggle-panel(1); }
+            options => { root.start-options(root.session-host-id, root.session-id); }
+            access => { root.toggle-access(); }
+            leave => { root.focus-terminal(); }
+        }
     }
 
+    if root.menu-open: Menu {
+        width: root.width; height: root.height; rows: root.menu-rows; at-x: root.menu-x; at-y: root.menu-y;
+        chosen(deed) => { root.do-in-menu(deed); }
+        dismiss => { root.close-menu(); }
+    }
     if root.searching: SearchDialog {
         width: root.width; height: root.height;
         rows: root.search-rows; note: root.search-note; query <=> root.search-text; at <=> root.search-at;
@@ -941,7 +1076,7 @@ export component Workspace inherits Window {
     if root.renaming: Dialog {
         width: root.width; height: root.height; title: "Rename session"; body-height: 210px;
         dismiss => { root.leave-dialog(); }
-        init => { name.text = root.session-title; name.focus(); name.select-all(); }
+        init => { name.text = root.about-title; name.focus(); name.select-all(); }
         name := LineEdit { accepted => { save.clicked(); } }
         Text { text: "Shown on every connected device. Leave it empty to use the agent's own title."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
         HorizontalLayout {
@@ -1035,7 +1170,7 @@ export component Workspace inherits Window {
         width: root.width; height: root.height; title: "End this session?"; body-height: 196px;
         dismiss => { root.leave-dialog(); }
         init => { cancel.focus(); }
-        Text { text: root.session-title; color: Theme.fg; font-weight: 600; overflow: elide; }
+        Text { text: root.about-title; color: Theme.fg; font-weight: 600; overflow: elide; }
         Text { text: "Its programs stop, for every connected device. To keep it running, just close the window."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
         HorizontalLayout {
             alignment: end; spacing: 10px;

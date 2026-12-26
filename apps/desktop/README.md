@@ -151,6 +151,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | Script | Covers | Needs |
 |---|---|---|
 | `workspace.py VIEWER DAEMON daily\|mouse\|faults\|remote` | Terminals in one window; `remote` uses a fake `ssh` | |
+| `window.py VIEWER DAEMON top\|menus\|bar` | The top bar, the menus of the list, the bar beside a terminal | Claude Code for `bar` |
 | `habits.py`, `details.py` | Order, focus, sizes, dead keys, wrapped lines | |
 | `settings.py` | Settings, update and way back with a pair beside this one | |
 | `files.py` | Changes and files of a project | |

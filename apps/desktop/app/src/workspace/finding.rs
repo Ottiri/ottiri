@@ -261,6 +261,10 @@ impl App {
                 let key = (host.to_owned(), id);
                 // The project filter must not hide the session that was asked for.
                 self.state.borrow_mut().project.clear();
+                // Nor may its folded Host.
+                if self.look.borrow().folded.contains(host) {
+                    self.fold(host);
+                }
                 self.select(key);
                 self.show(TERMINALS);
                 return false;

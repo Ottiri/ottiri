@@ -49,6 +49,7 @@ mod browsing;
 mod conversing;
 mod finding;
 mod granting;
+mod menu;
 mod settings;
 
 use ottiri_protocol::{
@@ -58,7 +59,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkKind, Workspace, TreeRow, HostRow, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -114,6 +115,11 @@ struct State {
     attended: Attended,
     /// The session the options dialog is about.
     changing: Option<Key>,
+    /// The session that is being renamed or ended. It need not be the one on the screen.
+    about: Option<Key>,
+    /// What the open menu belongs to: a Host, or one of its sessions.
+    /// The last is set for the short menu beside the title.
+    menu: Option<(String, Option<Uuid>, bool)>,
     /// Startup Parameters typed for each agent in this window, also when the Host refused them.
     typed: HashMap<String, String>,
     /// Sessions in tree order, for keyboard switching.
@@ -160,6 +166,7 @@ struct App {
     settling: Cell<bool>,
     state: RefCell<State>,
     tree: Rc<VecModel<TreeRow>>,
+    menu_rows: Rc<VecModel<MenuEntry>>,
     host_rows: Rc<VecModel<HostRow>>,
     projects: Rc<VecModel<Project>>,
     /// Attention, running, ready, others.
@@ -508,6 +515,7 @@ impl App {
                 host: id.into(),
                 folded,
                 title: label(&self.hosts.name(id)).into(),
+                detail: self.hosts.reach(id).word().into(),
                 state: text.into(),
                 tone,
                 ..Default::default()
@@ -624,7 +632,9 @@ impl App {
         self.learn_titles(&hosts);
         self.attend(&hosts);
         self.show_ring();
+        self.follow_access(&hosts);
         self.show_access();
+        self.show_menu(&hosts);
         self.follow_files(&hosts);
         self.show_search();
     }
@@ -957,12 +967,17 @@ impl App {
         if !state.attended.present(Instant::now()) {
             return None;
         }
-        if let Some(key) = self.reviewed() {
+        // Beside the terminal it is about the session on the screen anyway.
+        if let Some(key) = self.reviewed().filter(|_| self.ui.get_access_open()) {
             return Some(key);
         }
+        let beside =
+            || self.ui.get_access_docked() && self.has_focus() && !self.ui.get_dialog_open();
         match self.ui.get_view() {
             TERMINALS if self.conversing() && self.has_focus() => state.active.clone(),
-            TERMINALS if self.ui.get_terminal_focused() || self.ui.get_files_focused() => {
+            TERMINALS
+                if self.ui.get_terminal_focused() || self.ui.get_files_focused() || beside() =>
+            {
                 state.active.clone()
             }
             INBOX => state.reading.clone().filter(|_| self.has_focus()),
@@ -1101,6 +1116,7 @@ impl App {
         ui.set_has_session(true);
         ui.set_session_host(label(&self.hosts.name(&key.0)).into());
         ui.set_session_host_id(key.0.as_str().into());
+        ui.set_session_id(key.1.to_string().into());
         if let Some(info) = info {
             ui.set_session_title(title(&key.0, info, &state.titles).into());
             ui.set_session_path(label(&info.spec.cwd).into());
@@ -1108,6 +1124,8 @@ impl App {
             ui.set_session_is_agent(info.spec.shell_mode.as_deref() != Some("raw"));
             ui.set_session_skips(info.spec.skip_permissions == Some(true));
             ui.set_session_controls(access::has_control(info));
+            ui.set_session_asks(access::waiting(info).is_some());
+            ui.set_session_holds(access::holds(info));
             ui.set_session_ended(info.exit_code.is_some());
         } else {
             ui.set_session_title("New terminal".into());
@@ -1116,6 +1134,8 @@ impl App {
             ui.set_session_is_agent(false);
             ui.set_session_skips(false);
             ui.set_session_controls(false);
+            ui.set_session_asks(false);
+            ui.set_session_holds(false);
             ui.set_session_ended(false);
         }
         let online = host.is_some_and(|host| host.status.usable());
@@ -1357,6 +1377,7 @@ impl App {
 
     /// Offer the project of the open session, else the one shown or used last on that Host. Only this computer's shell is known here.
     fn choose_host(&self, id: &str) {
+        let id = &self.hosts.current(id).unwrap_or_else(|| id.to_owned());
         let hosts = self.hosts.snapshot();
         let usable = |id: &str| {
             hosts
@@ -1665,7 +1686,7 @@ impl App {
 
     /// Fill the options dialog from what the Host says about the session.
     fn look_at_options(&self) -> bool {
-        let Some(key) = self.state.borrow().active.clone() else {
+        let Some(key) = self.about() else {
             return false;
         };
         let hosts = self.hosts.snapshot();
@@ -1868,7 +1889,7 @@ impl App {
     }
 
     fn rename(&self, name: &str) {
-        let Some(key) = self.state.borrow().active.clone() else {
+        let Some(key) = self.about() else {
             return;
         };
         self.hosts.rename(&key.0, key.1, name, |result| {
@@ -1881,7 +1902,7 @@ impl App {
     }
 
     fn end(&self) {
-        let Some(key) = self.state.borrow().active.clone() else {
+        let Some(key) = self.about() else {
             return;
         };
         self.hosts.end(&key.0, key.1, move |result| {
@@ -2354,6 +2375,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             ..Default::default()
         }),
         tree: Rc::default(),
+        menu_rows: Rc::default(),
         host_rows: Rc::default(),
         projects: Rc::default(),
         lanes: Default::default(),
@@ -2377,6 +2399,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
 
     let ui = &app.ui;
     ui.set_tree(app.tree.clone().into());
+    ui.set_menu_rows(app.menu_rows.clone().into());
     ui.set_hosts(app.host_rows.clone().into());
     ui.set_projects(app.projects.clone().into());
     ui.set_attention(app.lanes[0].clone().into());
@@ -2470,7 +2493,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     on!(on_show_past, |app| app.show_past());
     on!(on_offer_options, |app| app.offer_options());
-    on!(on_open_access, |app| app.open_active_access());
+    on!(on_toggle_access, |app| app.toggle_access());
+    on!(on_toggle_panel, |app, tab| app.toggle_panel(tab));
     on!(on_review, |app, host, id| {
         if let Ok(id) = Uuid::parse_str(&id) {
             app.open_access((host.to_string(), id));
@@ -2548,6 +2572,14 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         app.ring.dismiss();
     });
     on!(on_end_session, |app| app.end());
+    on!(on_aim, |app, host, id| Uuid::parse_str(&id)
+        .is_ok_and(|id| app.aim((host.into(), id))));
+    on!(on_open_menu, |app, host, id, short| app.open_menu(
+        &host,
+        Uuid::parse_str(&id).ok(),
+        short
+    ));
+    on!(on_close_menu, |app| app.close_menu());
     on!(on_dismiss_notice, |app| app
         .ui
         .set_notice(Default::default()));
@@ -2621,7 +2653,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             && ui.invoke_focus_unsure()
             && !focused(window)
         {
-            ui.invoke_focus_terminal();
+            ui.invoke_rescue_focus();
         }
         // A dead key and Space give the accent itself. Slint reads only the Space.
         if let WindowEvent::KeyboardInput { event: key, .. } = event

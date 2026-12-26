@@ -39,6 +39,10 @@ def png(framebuffer, target):
                        + chunk(b'IDAT', zlib.compress(bytes(rows))) + chunk(b'IEND', b''))
 
 
+# The bar beside the terminal, in a window of 1440 x 900.
+CHANGES, FILES, OPTIONS, ACCESS = ((1416, y) for y in (96, 138, 180, 222))
+
+
 class Desk:
     """One window, its own Host and its own display. Everything lives below `tmp`."""
 
@@ -117,6 +121,12 @@ class Desk:
     def click(self, x, y):
         self.xd('mousemove', x, y, 'sleep', '.05', 'click', 1)
         time.sleep(.3)
+
+    def rename(self, name):
+        """The session on the screen, by its title."""
+        self.xd('mousemove', 362, 93, 'click', '--repeat', 2, '--delay', 60, 1, 'sleep', '.4', 'key', 'ctrl+a')
+        self.xd('type', '--delay', 8, '--', name)
+        self.xd('key', 'Return')
 
     def shot(self, name):
         if self.shots:
@@ -457,7 +467,7 @@ def mouse(desk):
         return [int(number) for number in (project/name).read_text().split()]
     time.sleep(6)  # The hint about the refused link takes rows until it goes away.
     usual = size('usual')
-    assert usual[0] == 35, 'the hint stayed'
+    assert usual[0] == 38, 'the hint stayed'
     desk.xd('key', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'sleep', '.5')
     larger = size('larger')
     desk.shot('larger')

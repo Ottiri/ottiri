@@ -17,6 +17,8 @@ use std::{
 
 /// How long after an answer the Host is asked again.
 const AGAIN: Duration = Duration::from_secs(3);
+/// And while only the number of changes is on the screen.
+const COUNT: Duration = Duration::from_secs(20);
 /// More of a file is not shown.
 const TEXT: u64 = 1024 * 1024;
 /// A larger file on another computer is not copied here.
@@ -173,8 +175,8 @@ impl App {
     /// The panel follows the session on the screen.
     pub(super) fn follow_files(&self, hosts: &[HostSnapshot]) {
         let ui = &self.ui;
-        let shown = ui.get_files_open() && ui.get_view() == TERMINALS;
-        let active = self.state.borrow().active.clone().filter(|_| shown);
+        let active = self.state.borrow().active.clone();
+        let active = active.filter(|_| ui.get_view() == TERMINALS);
         let mut panel = self.panel.borrow_mut();
         let cwd = active.as_ref().and_then(|key| {
             let host = hosts.iter().find(|host| host.status.host == key.0)?;
@@ -186,6 +188,9 @@ impl App {
             // Nothing is asked while nobody sees it. What it showed is kept.
             panel.turn.fetch_add(1, Ordering::Relaxed);
             panel.key = None;
+            if ui.get_view() == TERMINALS {
+                ui.set_files_changed(0);
+            }
             return;
         };
         if panel.key == active {
@@ -209,7 +214,8 @@ impl App {
         self.look_at_files();
     }
 
-    /// Ask the Host for what the panel shows now, and again a little later.
+    /// Ask the Host for what the panel shows now, and again a little later. Closed, it only
+    /// counts the changes, and only for a person who uses the window.
     pub(super) fn look_at_files(&self) {
         self.show_files();
         let panel = self.panel.borrow();
@@ -218,8 +224,11 @@ impl App {
         let latest = panel.turn.clone();
         let host = self.hosts.reader(&key.0);
         let cwd = panel.cwd.clone();
-        let page = panel.page.as_ref().map(|page| (page.of.clone(), page.stat));
-        let files = self.ui.get_files_tab() != CHANGES && page.is_none();
+        let open = self.ui.get_files_open();
+        let counts = self.state.borrow().attended.present(Instant::now());
+        let page = panel.page.as_ref().filter(|_| open);
+        let page = page.map(|page| (page.of.clone(), page.stat));
+        let files = open && self.ui.get_files_tab() != CHANGES && page.is_none();
         let query = panel.query.clone();
         let folders: Vec<_> = match files && query.is_empty() {
             true => std::iter::once(cwd.clone())
@@ -242,6 +251,7 @@ impl App {
                 }
             };
             match host {
+                _ if !open && !counts => {}
                 Err(error) => {
                     if let Some((of, _)) = page {
                         tell(Seen::Page(of, Err(error.clone()), None));
@@ -272,7 +282,8 @@ impl App {
                 }
             }
             // A slow Host or a very large project is asked less often.
-            thread::sleep(AGAIN.max(started.elapsed() * 5));
+            let pause = if open { AGAIN } else { COUNT };
+            thread::sleep(pause.max(started.elapsed() * 5));
             if current() {
                 post(move |app| {
                     if app.panel.borrow().turn.load(Ordering::Relaxed) == turn {
@@ -505,16 +516,38 @@ impl App {
 
     pub(super) fn toggle_files(&self) {
         let ui = &self.ui;
-        ui.set_files_open(!ui.get_files_open());
+        let open = !ui.get_files_open();
+        if open && ui.get_access_docked() {
+            self.close_access();
+        }
+        ui.set_files_open(open);
         self.refresh();
-        match ui.get_files_open() {
+        self.look_at_files();
+        match open {
             true => ui.invoke_focus_files(),
             false => ui.invoke_focus_terminal(),
         }
     }
 
+    /// Open the panel with this tab, or close it when it shows it already.
+    pub(super) fn toggle_panel(&self, tab: i32) {
+        let ui = &self.ui;
+        if ui.get_files_tab() != tab {
+            ui.set_files_tab(tab);
+            ui.set_files_at(-1);
+            self.turn_page(None);
+            if ui.get_files_open() {
+                return ui.invoke_focus_files();
+            }
+        }
+        self.toggle_files();
+    }
+
     /// Show what changed in the project of a session.
     pub(super) fn review_changes(&self, key: Key) {
+        if self.ui.get_access_docked() {
+            self.close_access();
+        }
         self.ui.set_files_open(true);
         self.ui.set_files_tab(CHANGES);
         self.select(key);

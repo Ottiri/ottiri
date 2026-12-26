@@ -80,7 +80,7 @@ def details(desk):
         desk.xd('key', 'Return')
     desk.submit('clear; seq -s, 100')
     reopen(desk)
-    text = copy(desk, (0, 0), (60, 2))
+    text = copy(desk, (0, 0), (66, 2))
     assert text.strip() == ','.join(map(str, range(1, 101))), text
     desk.xd('key', 'Return')
     (river/'sizes.py').write_text(SIZES)
@@ -139,7 +139,7 @@ def details(desk):
     time.sleep(.6)
     desk.xd('key', 'shift+Home', 'sleep', '.4')
     desk.shot('d-top')
-    desk.click(1370, 811)
+    desk.click(1320, 873)
     desk.shot('d-newest')
     desk.xd('key', 'shift+Home', 'shift+End', 'sleep', '.3')
     assert desk.shell() == amber_shell

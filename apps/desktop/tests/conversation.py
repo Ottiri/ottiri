@@ -141,7 +141,7 @@ def conversation(desk):
     desk.click(*NEWEST)
     desk.shot('claude-tool-end')
     assert abs(desk.ink(500, 190, 800, 540) - before) > 500, 'the call does not open'
-    desk.click(885, 765)
+    desk.click(861, 827)
     print('PASS: a tool call is one line that opens')
 
     # The same process, its history and the draft in both views.
@@ -182,7 +182,7 @@ def conversation(desk):
     until((project/'made-elsewhere').exists, 'the command approved by another client')
     until(lambda: info(claude).get('agentStatus') == 'finished', 'the end of the command')
     desk.click(*YES)
-    desk.click(885, 765)
+    desk.click(861, 827)
     desk.submit('after the other client')
     finished(claude, 'after the other client')
     print('PASS: a prompt that another client answers goes away')
@@ -486,14 +486,14 @@ def over_ssh_too(tmp, viewer, daemon, shots):
 
 
 # In the 1440x900 window.
-TOOL = (620, 678)
+TOOL = (596, 740)
 EARLIER = (570, 230)
-TAKE_BACK = (1280, 707)
-USE_AGAIN = (1210, 707)
-NEWEST = (885, 713)
-YES = (900, 600)
+TAKE_BACK = (1256, 769)
+USE_AGAIN = (1186, 769)
+NEWEST = (861, 775)
+YES = (876, 662)
 # In the 720x560 window.
-SMALL_YES = (515, 308)
+SMALL_YES = (491, 370)
 
 
 def main():

@@ -300,11 +300,7 @@ def agents(desk):
     time.sleep(.5)
     print('PASS: a prompt is answered from the Inbox')
 
-    desk.click(1258, 107)
-    desk.xd('key', 'ctrl+a')
-    desk.xd('type', '--delay', 8, '--', 'Reconnect work')
-    desk.shot('rename')
-    desk.xd('key', 'Return')
+    desk.rename('Reconnect work')
     wait_for(lambda: listed(ids['claude'])['meta'].get('customTitle') == 'Reconnect work', 'new name', desk.window)
     print('PASS: a session is renamed')
 

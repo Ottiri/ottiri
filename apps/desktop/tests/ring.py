@@ -25,7 +25,7 @@ from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
 from settings import build, go_back, offer, runs, update
-from workspace import SSH, Desk, folders, is_picture, links, picture, second_host
+from workspace import ACCESS, SSH, Desk, folders, is_picture, links, picture, second_host
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -566,10 +566,7 @@ def access(tmp, viewer, daemon, shots):
             one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
             wait_for(lambda: reported(machine), f'{name} starts', one.window)
             time.sleep(5)
-            one.click(1258, 107)
-            one.xd('key', 'ctrl+a')
-            one.xd('type', '--delay', 8, '--', name)
-            one.xd('key', 'Return')
+            one.rename(name)
             wait_for(lambda: reported(machine)[0]['meta'].get('customTitle') == name, 'its name', one.window)
             return reported(machine)[0]['terminal']
 
@@ -580,10 +577,11 @@ def access(tmp, viewer, daemon, shots):
             time.sleep(.5)
             one.click(150, 190)
             time.sleep(.4)
-            one.click(1075, 107)
+            one.click(*ACCESS)
             time.sleep(1.5)
             one.shot(name)
 
+        # The panel starts with no button chosen: two more stops than from its last button.
         def press(back):
             one.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.5')
 
@@ -616,9 +614,9 @@ def access(tmp, viewer, daemon, shots):
             print('      ', wait_for(found, f'the answer to {word}: {Model.results}', one.window)[:300])
 
         dialog('r1-before')
-        press(1)
+        press(3)
         one.shot('r2-choose')
-        press(1)
+        press(3)
         one.shot('r3-question')
         one.xd('key', 'Tab', 'Return')
         wait_for(lambda: rights(two).get('inbound') and rights(one).get('links'), 'the Link on both computers', one.window)
@@ -632,7 +630,7 @@ def access(tmp, viewer, daemon, shots):
         two.halt()
         time.sleep(3)
         dialog('r5-away')
-        press(2)
+        press(4)
         time.sleep(4)
         one.shot('r6-owed')
         two.open()
@@ -643,7 +641,7 @@ def access(tmp, viewer, daemon, shots):
         print('PASS: a Link removed while the other computer was off is gone when it returns')
 
         dialog('r8-control')
-        press(2)
+        press(4)
         one.xd('key', 'Tab', 'Return')
         wait_for(lambda: rights(one).get('control'), 'Control', one.window)
         time.sleep(3)
@@ -656,7 +654,7 @@ def access(tmp, viewer, daemon, shots):
         aim('Helper')
         print('PASS: with Control an agent sees the Ring, and this window looks up the words it gives')
         dialog('r10-control-on')
-        press(2)
+        press(4)
         wait_for(lambda: not rights(one).get('control'), 'Control taken away', one.window)
         time.sleep(3)
         one.shot('r11-control-off')
@@ -714,7 +712,7 @@ def changes(tmp, viewer, daemon, shots):
         wait_for((work/'done').exists, 'end of the output', second)
         time.sleep(4)
         one.shot('c1-after-handover')
-        one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1400, 815, 'mouseup', 1)
+        one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
         one.xd('key', 'ctrl+c')
         text = wait_for(lambda: sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True,
                                        capture_output=True).stdout, 'the copied screen', second)
@@ -1073,7 +1071,7 @@ def hosted(tmp, viewer, daemon, shots):
         time.sleep(12)
 
         def screen():
-            one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1400, 815, 'mouseup', 1)
+            one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
             one.xd('key', 'ctrl+c', 'sleep', '.3')
             text = sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True, capture_output=True).stdout
             return [int(number) for number in re.findall(r'^(\d+)\s*$', text, re.M)]

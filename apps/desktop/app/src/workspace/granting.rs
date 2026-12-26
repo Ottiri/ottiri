@@ -24,6 +24,46 @@ pub(super) struct Dialog {
 }
 
 impl App {
+    /// Agent access beside the terminal, for the session on the screen.
+    pub(super) fn toggle_access(&self) {
+        if self.ui.get_access_docked() {
+            self.close_access();
+            return self.ui.invoke_focus_terminal();
+        }
+        let Some(key) = self.state.borrow().active.clone() else {
+            return;
+        };
+        // One place for every panel.
+        self.ui.set_files_open(false);
+        self.open_access(key);
+        self.ui.set_access_open(false);
+        self.ui.set_access_docked(true);
+    }
+
+    /// The panel belongs to the session on the screen, never to the one before it.
+    pub(super) fn follow_access(&self, hosts: &[HostSnapshot]) {
+        if !self.ui.get_access_docked() {
+            return;
+        }
+        let active = self.state.borrow().active.clone();
+        if active.as_ref().map(|key| key.1) == self.reviewed().map(|key| key.1) {
+            return;
+        }
+        let agent = active.filter(|key| {
+            let host = hosts.iter().find(|host| host.status.host == key.0);
+            let mut list = host.iter().flat_map(|host| host.terminals.iter().flatten());
+            list.any(|info| info.terminal == key.1 && info.spec.direct_agent().is_some())
+        });
+        match agent {
+            Some(key) => self.look_at_access(key),
+            None => {
+                *self.access.borrow_mut() = None;
+                self.ui.set_access_docked(false);
+                post(|app| app.ui.invoke_access_gone());
+            }
+        }
+    }
+
     /// The session whose access a person looks at.
     pub(super) fn reviewed(&self) -> Option<Key> {
         self.access
@@ -42,6 +82,13 @@ impl App {
     }
 
     pub(super) fn open_access(&self, of: Key) {
+        self.look_at_access(of);
+        self.ui.set_access_docked(false);
+        self.ui.set_access_open(true);
+        self.refresh();
+    }
+
+    fn look_at_access(&self, of: Key) {
         // A change goes on when the dialog closes. Only one at a time for a session.
         let busy = self.changing_access.borrow().contains(&of.1);
         *self.access.borrow_mut() = Some(Dialog {
@@ -52,20 +99,12 @@ impl App {
             message: String::new(),
             busy,
         });
-        self.ui.set_access_open(true);
-        self.refresh();
-    }
-
-    pub(super) fn open_active_access(&self) {
-        let active = self.state.borrow().active.clone();
-        if let Some(key) = active {
-            self.open_access(key);
-        }
     }
 
     pub(super) fn close_access(&self) {
         *self.access.borrow_mut() = None;
         self.ui.set_access_open(false);
+        self.ui.set_access_docked(false);
         self.refresh();
     }
 
@@ -241,6 +280,12 @@ impl App {
                 return;
             };
             if dialog.asked.is_some_and(|asked| asked.elapsed() < ASK) {
+                return;
+            }
+            // A panel can stay open for days. It asks only while a person can see it.
+            let seen = self.ui.get_view() == TERMINALS
+                && self.state.borrow().attended.present(Instant::now());
+            if self.ui.get_access_docked() && !seen {
                 return;
             }
             dialog.asked = Some(Instant::now());

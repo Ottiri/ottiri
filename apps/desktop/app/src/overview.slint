@@ -299,32 +299,31 @@ export component Inbox inherits Rectangle {
     }
 }
 
-export component Dock inherits Rectangle {
+/// Board, Inbox and Terminals, for the middle of the top bar.
+export component Views inherits Rectangle {
     in property <int> view;
     in property <int> waiting;
     in property <int> unseen;
+    // Only the icons, where the names have no room.
+    in property <bool> small;
     callback show(int);
-    height: 62px; background: #0b1011;
-    Rectangle { y: 0; height: 1px; background: #293535; }
-    Rectangle {
-        width: row.preferred-width; height: 44px; background: #1a2325; border-width: 1px; border-color: #364345; border-radius: 15px;
-        row := HorizontalLayout {
-            padding: 5px; spacing: 2px;
-            for entry[i] in [{ name: "Board", icon: Icons.board }, { name: "Inbox", icon: Icons.inbox }, { name: "Terminals", icon: Icons.terminal }]: Rectangle {
-                private property <bool> chosen: root.view == i;
-                width: inner.preferred-width; border-radius: 10px;
-                background: self.chosen ? #c9ecdc : over.has-hover ? #324040 : transparent;
-                accessible-role: tab; accessible-label: entry.name; accessible-checked: self.chosen;
-                accessible-action-default => { root.show(i); }
-                inner := HorizontalLayout {
-                    padding-left: 15px; padding-right: 15px; spacing: 7px;
-                    VerticalLayout { alignment: center; Icon { commands: entry.icon; tint: chosen ? #102a23 : #c0cfcb; } }
-                    Text { text: entry.name; color: chosen ? #102a23 : #c0cfcb; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    if i == 1 && root.waiting == 0 && root.unseen > 0: Text { text: root.unseen; color: chosen ? #102a23 : Theme.mint; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                    if i == 1 && root.waiting > 0: Text { text: root.waiting; color: chosen ? #102a23 : Theme.amber; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                }
-                over := TouchArea { clicked => { root.show(i); } }
+    width: row.preferred-width; height: 44px; background: #1a2325; border-width: 1px; border-color: #364345; border-radius: 15px;
+    row := HorizontalLayout {
+        padding: 5px; spacing: 2px;
+        for entry[i] in [{ name: "Board", icon: Icons.board }, { name: "Inbox", icon: Icons.inbox }, { name: "Terminals", icon: Icons.terminal }]: Rectangle {
+            private property <bool> chosen: root.view == i;
+            width: inner.preferred-width; border-radius: 10px;
+            background: self.chosen ? #c9ecdc : over.has-hover ? #324040 : transparent;
+            accessible-role: tab; accessible-label: entry.name; accessible-checked: self.chosen;
+            accessible-action-default => { root.show(i); }
+            inner := HorizontalLayout {
+                padding-left: 15px; padding-right: 15px; spacing: 7px;
+                VerticalLayout { alignment: center; Icon { commands: entry.icon; tint: chosen ? #102a23 : #c0cfcb; } }
+                if !root.small: Text { text: entry.name; color: chosen ? #102a23 : #c0cfcb; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                if i == 1 && root.waiting == 0 && root.unseen > 0: Text { text: root.unseen; color: chosen ? #102a23 : Theme.mint; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                if i == 1 && root.waiting > 0: Text { text: root.waiting; color: chosen ? #102a23 : Theme.amber; font-size: 12px; font-weight: 700; vertical-alignment: center; }
             }
+            over := TouchArea { clicked => { root.show(i); } }
         }
     }
 }

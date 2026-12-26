@@ -440,6 +440,12 @@ pub fn has_control(info: &TerminalInfo) -> bool {
     info.rights.as_ref().is_some_and(|rights| rights.control)
 }
 
+/// Whether the agent can reach another session.
+pub fn holds(info: &TerminalInfo) -> bool {
+    let rights = info.rights.as_ref();
+    rights.is_some_and(|rights| rights.control || !rights.links.is_empty())
+}
+
 fn request_row(world: &World, holder: &Key, request: &RightRequest) -> Row {
     let (first, warning) = match &request.right {
         RequestedRight::Control => ("Give Control…", String::new()),

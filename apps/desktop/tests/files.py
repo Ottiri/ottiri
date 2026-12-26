@@ -73,11 +73,11 @@ def files(desk, tmp):
         narrow = columns()
         assert narrow < wide - 30, (wide, narrow)
         # Dragging the border changes that.
-        desk.xd('mousemove', 940, 600, 'mousedown', 1, 'mousemove', 900, 600, 'mousemove', 1040, 600, 'mouseup', 1,
+        desk.xd('mousemove', 914, 600, 'mousedown', 1, 'mousemove', 880, 600, 'mousemove', 1014, 600, 'mouseup', 1,
                 'sleep', '.5')
         desk.click(600, 600)
         assert columns() > narrow + 5
-        desk.xd('mousemove', 1040, 600, 'mousedown', 1, 'mousemove', 1000, 600, 'mousemove', 940, 600, 'mouseup', 1,
+        desk.xd('mousemove', 1014, 600, 'mousedown', 1, 'mousemove', 980, 600, 'mousemove', 914, 600, 'mouseup', 1,
                 'sleep', '.5')
         print('PASS: the changes lie beside the terminal, with a border that moves')
 
@@ -109,7 +109,7 @@ def files(desk, tmp):
         print('PASS: a changed file opens in the program of the desktop')
 
         # Files: folders first. blob.bin, Notes.desktop, run.sh follow .git and src.
-        desk.click(1075, 208)
+        desk.click(1049, 208)
         time.sleep(1)
         desk.xd('key', 'Down', 'Down', 'Return', 'sleep', 1)
         desk.shot('f9-tree')
@@ -121,7 +121,7 @@ def files(desk, tmp):
         desk.shot('f11-found')
         desk.xd('key', 'Down', 'Return', 'sleep', 1)
         desk.shot('f12-script')
-        desk.click(997, 291)
+        desk.click(971, 291)
         target = last_opened(2, 'the script opened')
         # A program is shown as a copy that cannot run and cannot be mistaken for the original.
         assert target != here/'run.sh' and target.name == 'run.sh' and target.stat().st_mode & 0o777 == 0o400
@@ -134,7 +134,7 @@ def files(desk, tmp):
             desk.xd('type', '--delay', 20, name)
             desk.xd('sleep', 1.2, 'key', 'Down', 'Return', 'sleep', '.8')
             if name == 'notes':
-                desk.click(997, 291)
+                desk.click(971, 291)
                 time.sleep(1)
             desk.shot(shot)
             desk.xd('key', 'Escape', 'sleep', '.5')
@@ -156,7 +156,7 @@ def files(desk, tmp):
         # A folder without Git, then the other Host.
         desk.create(str(plain))
         desk.xd('key', 'ctrl+shift+e', 'sleep', 1.5)
-        desk.click(990, 208)
+        desk.click(964, 208)
         time.sleep(1)
         desk.shot('f16-no-git')
         desk.xd('key', 'Escape')
@@ -166,7 +166,7 @@ def files(desk, tmp):
         desk.shot('f17-other-host')
         desk.click(1100, 338)
         time.sleep(1)
-        desk.click(1052, 291)
+        desk.click(1026, 291)
         target = last_opened(3, 'a copy from the other Host opened')
         assert target.is_relative_to(desk.profile) and target.name == 'main.rs', target
         assert target.read_text() == (tower/'lake/src/main.rs').read_text()

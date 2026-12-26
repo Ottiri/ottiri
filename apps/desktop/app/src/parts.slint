@@ -38,7 +38,63 @@ export global Icons {
     out property <string> settings: "M20 7h-9M14 17H5M17 14a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM7 4a3 3 0 1 0 0 6a3 3 0 1 0 0-6z";
     out property <string> plus: "M5 12h14M12 5v14";
     out property <string> hosts: "M10 14v4M18 5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h7M7 18h4M17 9h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z";
+    out property <string> changes: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM9 10h6M12 13V7M9 17h6";
+    out property <string> options: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4";
+    out property <string> link: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71";
     out property <string> folder: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z";
+}
+
+export enum Deed { rename, options, access, end, create, revive }
+export struct MenuEntry { deed: Deed, text: string, enabled: bool }
+
+/// A menu over the whole window. A click beside it closes it and does nothing else.
+export component Menu inherits Rectangle {
+    in property <[MenuEntry]> rows;
+    in property <length> at-x;
+    in property <length> at-y;
+    callback chosen(Deed);
+    callback dismiss();
+    private property <int> at: -1;
+    private property <int> recall: Modal.recall;
+    private property <int> escape: Modal.escape;
+    changed recall => { keys.focus(); }
+    changed escape => { root.dismiss(); }
+    init => { keys.focus(); }
+    function move(by: int) {
+        root.at = root.at < 0 ? (by > 0 ? 0 : root.rows.length - 1) : mod(root.at + by + root.rows.length, root.rows.length);
+    }
+    function choose(i: int) { if i >= 0 && i < root.rows.length && root.rows[i].enabled { root.chosen(root.rows[i].deed); } }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.dismiss(); return accept; }
+            if event.text == Key.DownArrow || (event.text == Key.Tab && !event.modifiers.shift) { root.move(1); return accept; }
+            if event.text == Key.UpArrow || (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { root.move(-1); return accept; }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat { root.choose(root.at); }
+            // Nothing behind the menu gets a key.
+            accept
+        }
+        TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down { root.dismiss(); } } }
+        Rectangle {
+            x: clamp(root.at-x, 4px, root.width - self.width - 4px); y: clamp(root.at-y, 4px, root.height - self.height - 4px);
+            width: 190px; height: 12px + 34px * root.rows.length;
+            background: Theme.raised; border-width: 1px; border-color: #45575a; border-radius: 9px;
+            TouchArea { }
+            for row[i] in root.rows: Rectangle {
+                x: 6px; y: 6px + 34px * i; width: parent.width - 12px; height: 34px; border-radius: 6px;
+                background: root.at == i && row.enabled ? #324040 : transparent;
+                accessible-role: button; accessible-label: row.text; accessible-enabled: row.enabled;
+                accessible-action-default => { root.choose(i); }
+                Text { x: 10px; height: 100%; text: row.text; color: row.enabled ? Theme.fg : Theme.muted; opacity: row.enabled ? 1 : 0.55; font-size: 13px; vertical-alignment: center; }
+                over := TouchArea {
+                    // The entries can change under a held button.
+                    private property <Deed> pressed-deed;
+                    pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-deed = row.deed; } }
+                    changed has-hover => { if self.has-hover { root.at = i; } else if root.at == i { root.at = -1; } }
+                    clicked => { if self.pressed-deed == row.deed { root.choose(i); } }
+                }
+            }
+        }
+    }
 }
 
 export component Icon inherits Path {
@@ -69,6 +125,8 @@ export component Otter inherits Rectangle {
 export component Action inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    // What it is called without its text.
+    in property <string> name: root.text;
     in property <bool> primary;
     in property <bool> enabled: true;
     // A long text gets more lines instead of more width.
@@ -76,9 +134,10 @@ export component Action inherits Rectangle {
     // What a button in a list belongs to. A press does not count when that changed under it.
     in property <string> about;
     private property <string> pressed-about;
+    private property <string> focused-about;
     callback clicked();
     height: root.wraps ? max(36px, label.preferred-height + 18px) : 36px;
-    min-width: root.wraps ? 0px : label.preferred-width + (root.icon == "" ? 26px : 50px);
+    min-width: root.wraps ? 0px : label.preferred-width + (root.icon == "" ? 26px : root.text == "" ? 42px : 50px);
     horizontal-stretch: 0;
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
@@ -86,7 +145,7 @@ export component Action inherits Rectangle {
     background: root.primary ? (touch.has-hover ? #adf2d8 : Theme.mint) : (touch.has-hover ? #2c3c3a : Theme.raised);
     opacity: root.enabled ? 1 : 0.52;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.name;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: keys;
     if keys.has-focus && root.primary: Rectangle {
@@ -114,11 +173,13 @@ export component Action inherits Rectangle {
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
                 // A key held down is one decision, not one for every button that gets the focus.
-                if !event.repeat { root.clicked(); }
+                // Nor for what took the place of the one that got the focus. The next press counts.
+                if !event.repeat { if root.focused-about == root.about { root.clicked(); } else { root.focused-about = root.about; } }
                 return accept;
             }
             reject
         }
+        changed has-focus => { if self.has-focus { root.focused-about = root.about; } }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -158,6 +219,7 @@ export component Check inherits Rectangle {
     in property <bool> controlled;
     in property <string> about;
     private property <string> pressed-about;
+    private property <string> focused-about;
     callback flipped();
     function flip() {
         if root.enabled {
@@ -186,9 +248,13 @@ export component Check inherits Rectangle {
     Text { x: 31px; y: 23px; width: parent.width - 31px; text: root.detail; color: root.checked && root.warns ? Theme.amber : Theme.muted; font-size: 11.5px; overflow: elide; }
     keys := FocusScope {
         key-pressed(event) => {
-            if event.text == " " && !event.repeat { root.flip(); return accept; }
+            if event.text == " " && !event.repeat {
+                if root.focused-about == root.about { root.flip(); } else { root.focused-about = root.about; }
+                return accept;
+            }
             reject
         }
+        changed has-focus => { if self.has-focus { root.focused-about = root.about; } }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -241,7 +307,7 @@ export component Dialog inherits Rectangle {
             first := FocusScope {
                 x: 0; y: 0; width: 1px; height: 1px;
                 key-pressed(event) => {
-                    if event.text == Key.Backtab { last.focus(); return accept; }
+                    if event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) { last.focus(); return accept; }
                     reject
                 }
             }
@@ -254,7 +320,7 @@ export component Dialog inherits Rectangle {
             last := FocusScope {
                 x: 0; y: 0; width: 1px; height: 1px;
                 key-pressed(event) => {
-                    if event.text == Key.Tab { first.focus(); return accept; }
+                    if event.text == Key.Tab && !event.modifiers.shift { first.focus(); return accept; }
                     reject
                 }
             }

@@ -12,7 +12,7 @@ import time
 
 from agents import Model, configure, reported
 from pair import wait_for
-from workspace import Desk, folders
+from workspace import ACCESS, Desk, folders
 
 
 def call(tool, **given):
@@ -50,10 +50,7 @@ def access(desk):
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new session', desk.window)
         id, = (it['terminal'] for it in reported(desk) if it['terminal'] not in before)
         time.sleep(5)
-        desk.click(1258, 107)
-        desk.xd('key', 'ctrl+a')
-        desk.xd('type', '--delay', 8, '--', name)
-        desk.xd('key', 'Return')
+        desk.rename(name)
         wait_for(lambda: info(id)['meta'].get('customTitle') == name, 'its name', desk.window)
         return id
 
@@ -97,9 +94,13 @@ def access(desk):
         """Press what is `tabs` Tab stops before the button that has the focus."""
         desk.xd('key', *['shift+Tab'] * tabs, 'space', 'sleep', '.5')
 
+    def panel(tabs):
+        """The same in the panel beside the terminal. It starts with no button chosen."""
+        back(tabs + 2)
+
     def dialog(id):
         show(id)
-        desk.click(1075, 107)
+        desk.click(*ACCESS)
         time.sleep(.8)
 
     def links(id=writer, side='links'):
@@ -146,11 +147,11 @@ def access(desk):
 
     # Control, May answer, Remove, Add Link, Close.
     dialog(writer)
-    back(3)
+    panel(3)
     desk.shot('question-answers')
     assert links() == [False]
     desk.xd('key', 'Escape', 'sleep', '.3')
-    back(3)
+    panel(3)
     desk.xd('key', 'Tab', 'Return')
     wait_for(lambda: links() == [True] and links(helper, 'inbound') == [True], 'answers allowed', desk.window)
     time.sleep(.5)
@@ -158,7 +159,7 @@ def access(desk):
     dialog(helper)
     desk.shot('other-end')
     # Control, Add Link, May answer, Remove, Close.
-    back(2)
+    panel(2)
     wait_for(lambda: links() == [False], 'answers taken away', desk.window)
     desk.xd('key', 'Escape')
     print('PASS: more needs a confirmation, less works at once, from both ends')
@@ -169,16 +170,20 @@ def access(desk):
     dialog(writer)
     desk.shot('asks-control')
     # Give Control, Decline, then as before.
-    back(6)
+    panel(6)
     desk.shot('question-control')
     desk.xd('key', 'Tab', 'Return')
     wait_for(lambda: rights(writer).get('control'), 'Control', desk.window)
     desk.xd('key', 'Escape', 'sleep', '.5')
     desk.shot('has-control')
+    window = desk.windows()[0]
+    desk.xd('windowsize', '--sync', window, 720, 560, 'sleep', '.6')
+    desk.shot('has-control-small')
+    desk.xd('windowsize', '--sync', window, 1440, 900, 'sleep', '.6')
     say('renameit now')
     wait_for(lambda: info(helper)['meta'].get('customTitle') == 'Named by Writer', 'what Control allows', desk.window)
     dialog(writer)
-    back(4)
+    panel(4)
     wait_for(lambda: not rights(writer).get('control'), 'Control taken away', desk.window)
     desk.xd('key', 'Escape')
     Model.commands['renameit'] = call('name', terminal=helper, name='Named without Control')
@@ -191,10 +196,10 @@ def access(desk):
     say('getcontrol once more')
     wait_for(lambda: requests(writer), 'the third request', desk.window)
     dialog(writer)
-    back(5)
+    panel(5)
     wait_for(lambda: not requests(writer), 'the refusal', desk.window)
     assert not rights(writer).get('control')
-    back(2)
+    panel(2)
     wait_for(lambda: not links() and not links(helper, 'inbound'), 'the Link removed', desk.window)
     time.sleep(.5)
     desk.shot('nothing-left')

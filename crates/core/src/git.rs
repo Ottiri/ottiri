@@ -101,6 +101,8 @@ pub fn get_git_status(cwd: String) -> GitStatus {
         .arg("-z")
         .arg("-b")
         .arg("--untracked-files=all")
+        // A look at the state must never hold the lock that a commit needs at that moment.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .current_dir(&cwd);
     // CREATE_NO_WINDOW
     match cmd.output() {
@@ -127,7 +129,7 @@ pub struct GitCommit {
 
 pub fn git_cmd(cwd: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(cwd);
+    cmd.current_dir(cwd).env("GIT_OPTIONAL_LOCKS", "0");
     cmd
 }
 

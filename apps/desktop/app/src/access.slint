@@ -28,6 +28,11 @@ export component AccessPanel inherits VerticalLayout {
     in property <string> body;
     in property <string> ok;
     in property <bool> offers-answers;
+    // Beside a terminal. Its owner decides who has the keys after a change of the list.
+    in property <bool> docked;
+    // The session, so that a key pressed for one is never taken for the next.
+    in property <string> of;
+    callback rest();
     callback press(string, int);
     callback confirm(bool);
     callback back();
@@ -44,14 +49,14 @@ export component AccessPanel inherits VerticalLayout {
                 spacing: 4px; padding-top: row.heading != "" ? 6px : 0px;
                 if row.heading != "": Text { text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
                 if row.title != "": Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
-                if row.check != "" && row.title == "": Check { text: row.check; warns: true; controlled: true; about: row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
+                if row.check != "" && row.title == "": Check { text: row.check; warns: true; controlled: true; about: root.of + row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
                 if row.detail != "": Text { text: row.detail; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                 if row.warning != "": Text { text: row.warning; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
                 if (row.check != "" && row.title != "") || row.first != "" || row.second != "": HorizontalLayout {
                     spacing: 8px;
-                    if row.check != "" && row.title != "": Check { horizontal-stretch: 1; text: row.check; warns: true; controlled: true; about: row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
-                    if row.first != "": Action { text: row.first; about: row.id; enabled: !root.busy; clicked => { root.press(row.id, 1); } }
-                    if row.second != "": Action { text: row.second; about: row.id; enabled: !root.busy; clicked => { root.press(row.id, 2); } }
+                    if row.check != "" && row.title != "": Check { horizontal-stretch: 1; text: row.check; warns: true; controlled: true; about: root.of + row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
+                    if row.first != "": Action { text: row.first; about: root.of + row.id; enabled: !root.busy; clicked => { root.press(row.id, 1); } }
+                    if row.second != "": Action { text: row.second; about: root.of + row.id; enabled: !root.busy; clicked => { root.press(row.id, 2); } }
                     if row.check == "" || row.title == "": Rectangle { horizontal-stretch: 1; }
                 }
             }
@@ -78,10 +83,10 @@ export component AccessPanel inherits VerticalLayout {
         // What had the focus may be gone after a page or a change.
         private property <AccessPage> shown: root.page;
         private property <bool> waits: root.busy;
-        changed shown => { done.focus(); }
-        changed waits => { done.focus(); }
+        changed shown => { if root.docked { root.rest(); } else { done.focus(); } }
+        changed waits => { if root.docked { root.rest(); } else { done.focus(); } }
         alignment: end;
-        init => { done.focus(); }
+        init => { if root.docked { root.rest(); } else { done.focus(); } }
         done := Action { text: root.page == AccessPage.choose ? "Back" : "Close"; clicked => { if root.page == AccessPage.choose { root.back(); } else { root.close(); } } }
     }
 }
