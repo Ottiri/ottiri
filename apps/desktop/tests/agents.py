@@ -70,7 +70,7 @@ class Model(BaseHTTPRequestHandler):
             blocks += [{'type': 'text', 'text': content}] if isinstance(content, str) else content
         text = ' '.join(block.get('text', '') for block in blocks if isinstance(block, dict))
         ran = any(block.get('type') == 'tool_result' for block in blocks if isinstance(block, dict))
-        tools = asked.get('tools')
+        tools = asked.get('tools') or next((item['tools'] for item in items if item.get('type') == 'additional_tools'), None)
         Model.results += [json.dumps(block.get('content')) for block in blocks
                           if isinstance(block, dict) and block.get('type') == 'tool_result']
         if tools:
@@ -79,7 +79,7 @@ class Model(BaseHTTPRequestHandler):
         Model.images += any(block.get('type') == 'image' for block in blocks if isinstance(block, dict))
         if 'slow' in text and tools:
             time.sleep(5)
-        ran = ran or items[-1].get('type') == 'function_call_output'
+        ran = ran or items[-1].get('type') in ('function_call_output', 'custom_tool_call_output')
         # Codex's own instructions hold the word too.
         wanted = 'touch ' in text and 'messages' in asked
         command = text[text.index('touch '):].split('\n')[0] if wanted else None
@@ -94,7 +94,8 @@ class Model(BaseHTTPRequestHandler):
         links = re.findall(r'https://ottiri\.com/artifact/[0-9a-f-]{36}', data.decode())
         answer = answer.replace('{link}', links[-1] if links else 'no link')
         answer = answer.replace('{id}', links[-1][-36:] if links else 'no id')
-        if isinstance(command, tuple):
+        # A script of Codex is a text.
+        if isinstance(command, tuple) and isinstance(command[1], dict):
             command = self.tool(tools, *command)
         try:
             if self.path.split('?')[0].endswith('/responses'):
@@ -121,7 +122,10 @@ class Model(BaseHTTPRequestHandler):
     def answer_responses(self, answer, command):
         item = {'type': 'message', 'id': 'm1', 'role': 'assistant', 'status': 'completed',
                 'content': [{'type': 'output_text', 'text': answer, 'annotations': []}]}
-        if isinstance(command, tuple):
+        if isinstance(command, tuple) and isinstance(command[1], str):
+            item = {'type': 'custom_tool_call', 'id': 'f1', 'call_id': f'c{len(Model.prompts)}', 'name': command[0],
+                    'input': command[1], 'status': 'completed'}
+        elif isinstance(command, tuple):
             name, given, space = command
             item = {'type': 'function_call', 'id': 'f1', 'call_id': f'c{len(Model.prompts)}', 'name': name,
                     'arguments': json.dumps(given)} | ({'namespace': space} if space else {})

@@ -214,23 +214,23 @@ def conversation(desk, tmp):
     talks.finished(claude, 'give me the answer')
     time.sleep(1.5)
     desk.shot('answer')
-    for x, y, target in ((660, 246, tmp/'crop.png'), (831, 246, project/'src/main.rs'), (1036, 246, project/'notes.md'),
-                         (531, 372, project/'src/main.rs')):
+    for x, y, target in ((719, 281, tmp/'crop.png'), (907, 282, project/'src/main.rs'), (1127, 281, project/'notes.md'),
+                         (570, 426, project/'src/main.rs')):
         desk.click(x, y)
         assert opened.next(f'the link at {x}, {y}') == str(target)
     # This one is not there.
-    desk.click(534, 421)
+    desk.click(574, 475)
     opened.nothing('a missing file')
     desk.shot('missing')
     print('PASS: paths in an answer, in backticks, in a table and behind a name open with a click')
 
-    for y, text in ((145, 'give me the answer'), (220, answer)):
-        desk.click(1298, y)
+    for y, text in ((169, 'give me the answer'), (255, answer)):
+        desk.click(1233, y)
         assert clipboard(desk) == text, clipboard(desk)
     desk.shot('copied')
-    desk.click(1269, 279)
+    desk.click(1204, 333)
     assert clipboard(desk) == 'echo "first"\n  echo second', clipboard(desk)
-    desk.click(1269, 338)
+    desk.click(1204, 392)
     table = clipboard(desk).split('\n')
     assert table[:2] == ['| File | What it does | Result |', '|---|---|---|'] and len(table) == 4, table
     # The keys still go to the reply.
@@ -240,12 +240,12 @@ def conversation(desk, tmp):
     desk.submit('lookaround')
     talks.until(lambda: talks.prompts('lookaround') == 1 and talks.info(claude).get('agentStatus') == 'finished', 'the command')
     time.sleep(1.5)
-    desk.click(596, 582)
+    desk.click(596, 629)
     desk.xd('sleep', '.5')
     desk.shot('tool')
-    desk.click(1269, 642)
-    assert clipboard(desk) == 'echo one; echo two', clipboard(desk)
-    print('PASS: a tool call shows its command, not JSON')
+    desk.click(1194, 690)
+    assert clipboard(desk) == 'one\ntwo', clipboard(desk)
+    print('PASS: a step shows what it did and what came out, not JSON')
 
     desk.submit('now the long one')
     talks.finished(claude, 'now the long one')
@@ -256,7 +256,7 @@ def conversation(desk, tmp):
     desk.click(420, 400)
     desk.xd('key', 'Home', 'sleep', '.6')
     desk.shot('home')
-    desk.click(1298, 145)
+    desk.click(1233, 169)
     assert clipboard(desk) == 'give me the answer', 'the first message is not at the top'
     print('PASS: Home shows the first message at its place')
     desk.xd('windowsize', '--sync', window, 720, 560, 'sleep', 1)

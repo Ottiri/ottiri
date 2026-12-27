@@ -15,6 +15,7 @@ import {
 } from '../ring/types';
 import type { PhotoAttachment } from './photo';
 import { promptCard } from './prompt';
+import { type AgentNow, goOn, ran, type Step, stepOf, withResult } from './steps';
 
 /** The agents whose conversations a Daemon streams. */
 const CHAT_AGENTS = ['claude', 'codex'];
@@ -321,96 +322,112 @@ export type ChatRow =
    * `from`: the Host typed it for an agent: `text` is without its sender line, the row says
    * who sent it. Without `from` the text is shown whole (also an uncertain one).
    */
-  | { kind: 'user'; key: string; text: string; truncated: boolean; from?: ChatSender }
-  | { kind: 'agent'; key: string; text: string; truncated: boolean }
+  | { kind: 'user'; key: string; text: string; truncated: boolean; from?: ChatSender; atMs?: number }
+  /** `answer`: the last text of a turn, which the person waited for. `latest`: nothing came after it. */
+  | { kind: 'agent'; key: string; text: string; truncated: boolean; answer?: 'latest' | 'earlier' }
   /** The person ended the agent's turn. */
   | { kind: 'stopped'; key: string }
-  | {
-      kind: 'tool';
-      key: string;
-      name: string;
-      summary: string;
-      input?: string;
-      inputTruncated: boolean;
-      /** The result's text, once there is one. */
-      output?: string;
-      outputTruncated: boolean;
-      error: boolean;
-      running: boolean;
-    };
+  /** What was done between two texts. `key`: the first step's. */
+  | { kind: 'steps'; key: string; steps: Step[] };
 
 /**
  * The rows of a conversation, newest first (for an inverted list). A tool result goes into
- * the row of its call; a result without its call stands alone. A call without a result is
- * running only while the agent works.
+ * its call; a result without its call stands alone, unless the call is on an older page.
  */
-export function chatRows(entries: ChatEntry[], working: boolean): ChatRow[] {
+export function chatRows(entries: ChatEntry[], now: AgentNow, hasOlder = false): ChatRow[] {
   const rows: ChatRow[] = [];
-  const byCall = new Map<string, number>();
+  const byCall = new Map<string, [Step[], number]>();
+  const calls = new Set(entries.flatMap((e) => (e.item.kind === 'tool-call' && e.item.call ? [e.item.call] : [])));
+  const add = (step: Step): [Step[], number] => {
+    const last = rows.at(-1);
+    if (last?.kind === 'steps') {
+      last.steps.push(step);
+      return [last.steps, last.steps.length - 1];
+    }
+    const steps = [step];
+    rows.push({ kind: 'steps', key: step.key, steps });
+    return [steps, 0];
+  };
   for (const e of entries) {
     const i = e.item;
     switch (i.kind) {
-      case 'user':
+      case 'user': {
         if (stoppedNote(i)) {
           rows.push({ kind: 'stopped', key: e.id });
           break;
         }
+        const at = e.atMs === undefined ? {} : { atMs: e.atMs };
         rows.push(
           i.from
-            ? { kind: 'user', key: e.id, text: withoutSenderLine(i.text), truncated: i.truncated, from: i.from }
-            : { kind: 'user', key: e.id, text: i.text, truncated: i.truncated },
+            ? { kind: 'user', key: e.id, text: withoutSenderLine(i.text), truncated: i.truncated, from: i.from, ...at }
+            : { kind: 'user', key: e.id, text: i.text, truncated: i.truncated, ...at },
         );
         break;
+      }
       case 'agent':
-        rows.push({ kind: i.kind, key: e.id, text: i.text, truncated: i.truncated });
-        break;
-      case 'tool-call':
-        if (i.call) {
-          byCall.set(i.call, rows.length);
+        // An empty text does not part what was done before it from what comes after.
+        if (i.text.trim() !== '') {
+          rows.push({ kind: 'agent', key: e.id, text: i.text, truncated: i.truncated });
         }
-        rows.push({
-          kind: 'tool',
-          key: e.id,
-          name: i.name,
-          summary: i.summary,
-          input: i.input,
-          inputTruncated: i.truncated,
-          outputTruncated: false,
-          error: false,
-          running: false,
-        });
         break;
-      case 'tool-result': {
-        const at = i.call !== undefined ? byCall.get(i.call) : undefined;
-        const row = at !== undefined ? rows[at] : undefined;
-        if (row && row.kind === 'tool' && row.output === undefined) {
-          rows[at as number] = { ...row, output: i.text, outputTruncated: i.truncated, error: i.error };
-        } else {
-          rows.push({
-            kind: 'tool',
-            key: e.id,
-            name: '',
-            summary: '',
-            inputTruncated: false,
-            output: i.text,
-            outputTruncated: i.truncated,
-            error: i.error,
-            running: false,
-          });
+      case 'tool-call': {
+        const place = add(stepOf(e) as Step);
+        if (i.call) {
+          byCall.set(i.call, place);
         }
         break;
       }
+      case 'tool-result': {
+        const place = i.call !== undefined ? byCall.get(i.call) : undefined;
+        if (place) {
+          const [steps, at] = place;
+          steps[at] = withResult(steps[at], e);
+        } else if (!hasOlder && !(i.call && calls.has(i.call))) {
+          add(stepOf(e) as Step);
+        }
+        break;
+      }
+      case 'command-failed':
+        blame(rows, i.command);
+        break;
     }
   }
-  if (working) {
-    for (let k = 0; k < rows.length; k++) {
-      const r = rows[k];
-      if (r.kind === 'tool' && r.output === undefined) {
-        rows[k] = { ...r, running: true };
+  const last = rows.at(-1);
+  if (last?.kind === 'steps') {
+    last.steps = goOn(last.steps, now);
+  }
+  for (let k = 0; k < rows.length; k++) {
+    const r = rows[k];
+    const next = rows[k + 1];
+    if (r.kind === 'agent') {
+      if (next?.kind === 'user') {
+        r.answer = 'earlier';
+      } else if (!next && !now.works && !now.asks) {
+        r.answer = 'latest';
       }
     }
   }
   return rows.reverse();
+}
+
+/** The nearest step before that ran `command` failed; when none says so, the nearest that did anything. */
+function blame(rows: ChatRow[], command: string) {
+  const places = rows.flatMap((r) => (r.kind === 'steps' ? r.steps.map((s, at) => ({ steps: r.steps, at, s })) : []));
+  const found =
+    places.findLast(({ s }) => s.name !== undefined && ran(s, command)) ??
+    places.findLast(({ s }) => s.told?.kind !== 'wait');
+  if (found && found.s.stand === 'done') {
+    found.steps[found.at] = { ...found.s, stand: 'failed' };
+  }
+}
+
+/** Older entries come by themselves up to this many. */
+const ENOUGH = 600;
+const FEW_ROWS = 12;
+
+/** Whether what is loaded folds into a few lines, or none of it is the person's. */
+export function wantsMore(m: ChatModel, rows: ChatRow[]): boolean {
+  return m.entries.length < ENOUGH && (rows.length < FEW_ROWS || !rows.some((r) => r.kind === 'user'));
 }
 
 export type ChatMode = 'chat' | 'fallback-daemon' | 'fallback-agent';

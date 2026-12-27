@@ -658,8 +658,25 @@ export type ChatItem =
    */
   | { kind: 'user'; text: string; truncated: boolean; from?: ChatSender; uncertain?: boolean }
   | { kind: 'agent'; text: string; truncated: boolean }
-  | { kind: 'tool-call'; call?: string; name: string; summary: string; input?: string; truncated: boolean }
-  | { kind: 'tool-result'; call?: string; text: string; error: boolean; truncated: boolean };
+  /** `step`: what it does, from a Host that says so. For a change `input` is its lines (`+`, `-`, ` `, or `@` before a place). */
+  | { kind: 'tool-call'; call?: string; name: string; summary: string; input?: string; truncated: boolean; step?: ChatStep }
+  /** `declined`: the person said no, or stopped it. */
+  | { kind: 'tool-result'; call?: string; text: string; error: boolean; truncated: boolean; declined?: boolean }
+  /** A command of a call before it failed, whatever the call's result says. */
+  | { kind: 'command-failed'; command: string };
+
+export type StepKind =
+  | 'read' | 'search' | 'run' | 'edit' | 'write' | 'web' | 'web-search' | 'agent' | 'wait' | 'plan' | 'question' | 'other';
+
+export interface ChatStep {
+  kind: StepKind;
+  target: string;
+  /** What the agent says it is for. */
+  about?: string;
+  /** Lines of a change. */
+  added?: number;
+  removed?: number;
+}
 
 export interface ChatEntry {
   /** Unique and stable until the next reset. */

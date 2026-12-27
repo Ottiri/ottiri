@@ -265,7 +265,8 @@ impl Chats {
                 terminal: key.1,
                 gen,
                 before,
-                limit: None,
+                // Steps fold into few lines, and each page is a message through the Relay.
+                limit: Some(ottiri_protocol::msg::CHAT_PAGE_MAX),
             },
             core.cfg.chat_timeout,
             move |r| {

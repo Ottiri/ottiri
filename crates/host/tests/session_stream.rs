@@ -211,6 +211,7 @@ fn text(e: &ChatEntry) -> String {
         ChatItem::Agent { text, .. } => format!("a:{text}"),
         ChatItem::ToolCall { summary, .. } => format!("call:{summary}"),
         ChatItem::ToolResult { text, error, .. } => format!("res:{text}:{error}"),
+        ChatItem::CommandFailed { command } => format!("failed:{command}"),
     }
 }
 

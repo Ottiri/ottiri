@@ -50,6 +50,23 @@ pub fn readable(text: &str, cut: bool) -> Vec<Block> {
     }
 }
 
+/// The command that a call runs, when it runs one.
+pub fn command(text: &str, cut: bool) -> Option<String> {
+    let text = text.trim_start();
+    let whole = || cut.then(|| closed(text)).flatten();
+    let fields: Fields = serde_json::from_str(text).ok().or_else(whole)?;
+    let mut fields = fields.0.into_iter();
+    let (_, value) = fields.find(|(key, _)| matches!(key.as_str(), "command" | "cmd"))?;
+    match value {
+        Value::String(text) => Some(text),
+        Value::Array(words) => {
+            let words: Vec<_> = words.iter().filter_map(Value::as_str).collect();
+            Some(words.join(" "))
+        }
+        _ => None,
+    }
+}
+
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
@@ -184,6 +201,16 @@ mod tests {
         // A path in it is a link.
         let file = format!("{:?}", seen(r#"{"file_path":"/tmp/a/b.rs"}"#, false));
         assert!(file.contains("file:/tmp/a/b.rs"), "{file}");
+    }
+
+    #[test]
+    fn a_call_names_its_command() {
+        let of = |text| command(text, false);
+        assert_eq!(of(r#"{"command":"ls -l","x":1}"#).unwrap(), "ls -l");
+        assert_eq!(of(r#"{"cmd":["ls","-l"]}"#).unwrap(), "ls -l");
+        assert_eq!((of("{}"), of("ls"), of("[1]")), (None, None, None));
+        assert_eq!(of(r#"{"command":"ls"#), None);
+        assert_eq!(command(r#"{"command":"ls"#, true).unwrap(), "ls");
     }
 
     #[test]

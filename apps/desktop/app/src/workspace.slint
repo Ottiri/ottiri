@@ -8,14 +8,14 @@ import { FilesPanel, FileRow, FileLine } from "files.slint";
 import { SettingsDialog, BuildRow, Interruption } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
 import { RingPanel, RingDevice, RingStanding, RingDoing, GivenRow } from "ring.slint";
-import { Conversation, TalkRow, TalkCommand, TalkKind } from "conversation.slint";
+import { Conversation, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon } from "conversation.slint";
 import { TerminalView, CellRun } from "../../terminal/src/terminal.slint";
 import "../fonts/inter-500.ttf";
 import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption }
 
 export struct TreeRow {
     host-row: bool,
@@ -210,7 +210,12 @@ export component Workspace inherits Window {
     out property <bool> talk-at-end: talk.at-end;
     callback choose-conversation(bool);
     callback talk-older();
-    callback talk-flip(string);
+    callback talk-flip(string, bool);
+    in property <string> talk-running;
+    in property <int> talk-first-own: -1;
+    in property <int> talk-last-failed: -1;
+    callback talk-own(int, bool) -> int;
+    public function talk-show-row(row: int) { talk.show-row(row); }
     callback talk-press(string, int);
     callback talk-link(string);
     callback talk-copy(string);
@@ -230,7 +235,7 @@ export component Workspace inherits Window {
     public function talk-take-keys() { talk.take-keys(); }
     public function talk-write(text: string) { talk.write(text); }
     public function talk-before-older() { talk.before-older(); }
-    public function talk-after-older(lost: bool) { talk.after-older(lost); }
+    public function talk-after-older(came: bool) { talk.after-older(came); }
     public function talk-look() { talk.look(); }
     public function talk-pick(at: int) { talk.pick(at); }
     public function talk-to-end() { talk.to-end(); }
@@ -842,7 +847,8 @@ export component Workspace inherits Window {
                 rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
                 agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; held: root.talk-held; commands: root.talk-commands; picked <=> root.talk-picked; stop: root.talk-stop; stop-why: root.talk-stop-why;
                 older => { root.talk-older(); }
-                flip(id) => { root.talk-flip(id); }
+                flip(id, open) => { root.talk-flip(id, open); }
+                running: root.talk-running; first-own: root.talk-first-own; last-failed: root.talk-last-failed; own(row, next) => { root.talk-own(row, next) }
                 press(id, what) => { root.talk-press(id, what); }
                 answer(option) => { root.answer(root.talk-item.host, root.talk-item.id, root.talk-item.prompt-id, option); talk.take-keys(); }
                 open-link(url) => { root.talk-link(url); }

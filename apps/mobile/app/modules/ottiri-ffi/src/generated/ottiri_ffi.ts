@@ -1187,12 +1187,133 @@ const FfiConverterTypeChatSenderView = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * ottiri-protocol's `StepKind`.
+ */
+export enum StepKind {
+    Read,
+    Search,
+    Run,
+    Edit,
+    Write,
+    Web,
+    WebSearch,
+    Agent,
+    Wait,
+    Plan,
+    Question,
+    Other
+}
+
+const FfiConverterTypeStepKind = (() => {
+    type TypeName = StepKind;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return StepKind.Read;
+                case 2: return StepKind.Search;
+                case 3: return StepKind.Run;
+                case 4: return StepKind.Edit;
+                case 5: return StepKind.Write;
+                case 6: return StepKind.Web;
+                case 7: return StepKind.WebSearch;
+                case 8: return StepKind.Agent;
+                case 9: return StepKind.Wait;
+                case 10: return StepKind.Plan;
+                case 11: return StepKind.Question;
+                case 12: return StepKind.Other;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value) {
+                case StepKind.Read: return c.writeI32(1);
+                case StepKind.Search: return c.writeI32(2);
+                case StepKind.Run: return c.writeI32(3);
+                case StepKind.Edit: return c.writeI32(4);
+                case StepKind.Write: return c.writeI32(5);
+                case StepKind.Web: return c.writeI32(6);
+                case StepKind.WebSearch: return c.writeI32(7);
+                case StepKind.Agent: return c.writeI32(8);
+                case StepKind.Wait: return c.writeI32(9);
+                case StepKind.Plan: return c.writeI32(10);
+                case StepKind.Question: return c.writeI32(11);
+                case StepKind.Other: return c.writeI32(12);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
+ * What a tool call does (ottiri-protocol's `Step`). `added` and `removed`: the call's `input`
+ * is the change itself, a line each with `+`, `-`, a space or `@` before it.
+ */
+export type StepView = {
+    kind: StepKind,
+    target: string,
+    about?: string,
+    added?: number,
+    removed?: number
+}
+
+/**
+ * Generated factory for {@link StepView} record objects.
+ */
+export const StepView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<StepView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<StepView>,
+    });
+})();
+
+const FfiConverterTypeStepView = (() => {
+    type TypeName = StepView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                kind: FfiConverterTypeStepKind.readFromCursor(c), 
+                target: FfiConverterString.readFromCursor(c), 
+                about: FfiConverterOptionalString.readFromCursor(c), 
+                added: FfiConverterOptionalUInt32.readFromCursor(c), 
+                removed: FfiConverterOptionalUInt32.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterTypeStepKind.writeIntoCursor(value.kind, c);
+            FfiConverterString.writeIntoCursor(value.target, c);
+            FfiConverterOptionalString.writeIntoCursor(value.about, c);
+            FfiConverterOptionalUInt32.writeIntoCursor(value.added, c);
+            FfiConverterOptionalUInt32.writeIntoCursor(value.removed, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterTypeStepKind.allocationSize(value.kind) +
+             FfiConverterString.allocationSize(value.target) +
+             FfiConverterOptionalString.allocationSize(value.about) +
+             FfiConverterOptionalUInt32.allocationSize(value.added) +
+             FfiConverterOptionalUInt32.allocationSize(value.removed);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
 
 // Enum: ChatItemView
 export enum ChatItemView_Tags {
     User = "User",
     Agent = "Agent",
     ToolCall = "ToolCall",
+    CommandFailed = "CommandFailed",
     ToolResult = "ToolResult"
 }
 /**
@@ -1276,7 +1397,7 @@ inner: {text: string; truncated: boolean }): Agent_ {
     type ToolCall__interface = {
         tag: ChatItemView_Tags.ToolCall;
         inner: 
-Readonly<{call?: string; name: string; summary: string; input?: string; truncated: boolean}>
+Readonly<{call?: string; name: string; summary: string; input?: string; truncated: boolean; step?: StepView}>
     };
     /**
      * The agent called a tool; `call` pairs it with its result.
@@ -1289,15 +1410,15 @@ Readonly<{call?: string; name: string; summary: string; input?: string; truncate
         readonly [uniffiTypeNameSymbol] = "ChatItemView";
         readonly tag = ChatItemView_Tags.ToolCall;
         readonly inner: 
-Readonly<{call?: string; name: string; summary: string; input?: string; truncated: boolean}>;
+Readonly<{call?: string; name: string; summary: string; input?: string; truncated: boolean; step?: StepView}>;
         constructor(
-inner: {call?: string; name: string; summary: string; input?: string; truncated: boolean }) {
+inner: {call?: string; name: string; summary: string; input?: string; truncated: boolean; step?: StepView }) {
             super("ChatItemView", "ToolCall");
 
             this.inner = Object.freeze(inner);
         }
         static new(
-inner: {call?: string; name: string; summary: string; input?: string; truncated: boolean }): ToolCall_ {
+inner: {call?: string; name: string; summary: string; input?: string; truncated: boolean; step?: StepView }): ToolCall_ {
             return new ToolCall_(inner);
         }
 
@@ -1307,13 +1428,48 @@ inner: {call?: string; name: string; summary: string; input?: string; truncated:
 
     }
 
+    type CommandFailed__interface = {
+        tag: ChatItemView_Tags.CommandFailed;
+        inner: 
+Readonly<{command: string}>
+    };
+    /**
+     * A command of the newest call before this that holds `command` did not succeed.
+     */
+    class CommandFailed_ extends UniffiEnum implements CommandFailed__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "ChatItemView";
+        readonly tag = ChatItemView_Tags.CommandFailed;
+        readonly inner: 
+Readonly<{command: string}>;
+        constructor(
+inner: {command: string }) {
+            super("ChatItemView", "CommandFailed");
+
+            this.inner = Object.freeze(inner);
+        }
+        static new(
+inner: {command: string }): CommandFailed_ {
+            return new CommandFailed_(inner);
+        }
+
+        static instanceOf(obj: any): obj is CommandFailed_ {
+            return obj.tag === ChatItemView_Tags.CommandFailed;
+        }
+
+    }
+
     type ToolResult__interface = {
         tag: ChatItemView_Tags.ToolResult;
         inner: 
-Readonly<{call?: string; text: string; error: boolean; truncated: boolean}>
+Readonly<{call?: string; text: string; error: boolean; truncated: boolean; declined: boolean}>
     };
     /**
-     * A tool's output; `error` when the tool failed.
+     * A tool's output; `error` when the tool failed, `declined` when the person said no to it
+     * or stopped it.
      */
     class ToolResult_ extends UniffiEnum implements ToolResult__interface {
         /**
@@ -1323,15 +1479,15 @@ Readonly<{call?: string; text: string; error: boolean; truncated: boolean}>
         readonly [uniffiTypeNameSymbol] = "ChatItemView";
         readonly tag = ChatItemView_Tags.ToolResult;
         readonly inner: 
-Readonly<{call?: string; text: string; error: boolean; truncated: boolean}>;
+Readonly<{call?: string; text: string; error: boolean; truncated: boolean; declined: boolean}>;
         constructor(
-inner: {call?: string; text: string; error: boolean; truncated: boolean }) {
+inner: {call?: string; text: string; error: boolean; truncated: boolean; declined: boolean }) {
             super("ChatItemView", "ToolResult");
 
             this.inner = Object.freeze(inner);
         }
         static new(
-inner: {call?: string; text: string; error: boolean; truncated: boolean }): ToolResult_ {
+inner: {call?: string; text: string; error: boolean; truncated: boolean; declined: boolean }): ToolResult_ {
             return new ToolResult_(inner);
         }
 
@@ -1350,6 +1506,7 @@ inner: {call?: string; text: string; error: boolean; truncated: boolean }): Tool
   User: User_, 
   Agent: Agent_, 
   ToolCall: ToolCall_, 
+  CommandFailed: CommandFailed_, 
   ToolResult: ToolResult_
     });
 
@@ -1359,7 +1516,7 @@ inner: {call?: string; text: string; error: boolean; truncated: boolean }): Tool
  * Daemon (`truncated`); nothing is HTML. In memory only: never written to the phone's disk.
  */
 export type ChatItemView = InstanceType<
-    typeof ChatItemView['User' | 'Agent' | 'ToolCall' | 'ToolResult']
+    typeof ChatItemView['User' | 'Agent' | 'ToolCall' | 'CommandFailed' | 'ToolResult']
 >;
 
 // FfiConverter for enum ChatItemView
@@ -1370,8 +1527,9 @@ const FfiConverterTypeChatItemView = (() => {
             switch (c.readI32()) {
                 case 1: return new ChatItemView.User({text: FfiConverterString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), from: FfiConverterOptionalTypeChatSenderView.readFromCursor(c), uncertain: FfiConverterBool.readFromCursor(c) });
                 case 2: return new ChatItemView.Agent({text: FfiConverterString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c) });
-                case 3: return new ChatItemView.ToolCall({call: FfiConverterOptionalString.readFromCursor(c), name: FfiConverterString.readFromCursor(c), summary: FfiConverterString.readFromCursor(c), input: FfiConverterOptionalString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c) });
-                case 4: return new ChatItemView.ToolResult({call: FfiConverterOptionalString.readFromCursor(c), text: FfiConverterString.readFromCursor(c), error: FfiConverterBool.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c) });
+                case 3: return new ChatItemView.ToolCall({call: FfiConverterOptionalString.readFromCursor(c), name: FfiConverterString.readFromCursor(c), summary: FfiConverterString.readFromCursor(c), input: FfiConverterOptionalString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), step: FfiConverterOptionalTypeStepView.readFromCursor(c) });
+                case 4: return new ChatItemView.CommandFailed({command: FfiConverterString.readFromCursor(c) });
+                case 5: return new ChatItemView.ToolResult({call: FfiConverterOptionalString.readFromCursor(c), text: FfiConverterString.readFromCursor(c), error: FfiConverterBool.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), declined: FfiConverterBool.readFromCursor(c) });
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
             }
         }
@@ -1401,15 +1559,23 @@ const FfiConverterTypeChatItemView = (() => {
                     FfiConverterString.writeIntoCursor(inner.summary, c);
                     FfiConverterOptionalString.writeIntoCursor(inner.input, c);
                     FfiConverterBool.writeIntoCursor(inner.truncated, c);
+                    FfiConverterOptionalTypeStepView.writeIntoCursor(inner.step, c);
+                    return;
+                }
+                case ChatItemView_Tags.CommandFailed: {
+                    c.writeI32(4);
+                    const inner = value.inner;
+                    FfiConverterString.writeIntoCursor(inner.command, c);
                     return;
                 }
                 case ChatItemView_Tags.ToolResult: {
-                    c.writeI32(4);
+                    c.writeI32(5);
                     const inner = value.inner;
                     FfiConverterOptionalString.writeIntoCursor(inner.call, c);
                     FfiConverterString.writeIntoCursor(inner.text, c);
                     FfiConverterBool.writeIntoCursor(inner.error, c);
                     FfiConverterBool.writeIntoCursor(inner.truncated, c);
+                    FfiConverterBool.writeIntoCursor(inner.declined, c);
                     return;
                 }
                 default:
@@ -1443,6 +1609,13 @@ const FfiConverterTypeChatItemView = (() => {
                     size += FfiConverterString.allocationSize(inner.summary);
                     size += FfiConverterOptionalString.allocationSize(inner.input);
                     size += FfiConverterBool.allocationSize(inner.truncated);
+                    size += FfiConverterOptionalTypeStepView.allocationSize(inner.step);
+                    return size;
+                }
+                case ChatItemView_Tags.CommandFailed: {
+                    const inner = value.inner;
+                    let size = 4;
+                    size += FfiConverterString.allocationSize(inner.command);
                     return size;
                 }
                 case ChatItemView_Tags.ToolResult: {
@@ -1452,6 +1625,7 @@ const FfiConverterTypeChatItemView = (() => {
                     size += FfiConverterString.allocationSize(inner.text);
                     size += FfiConverterBool.allocationSize(inner.error);
                     size += FfiConverterBool.allocationSize(inner.truncated);
+                    size += FfiConverterBool.allocationSize(inner.declined);
                     return size;
                 }
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
@@ -12870,6 +13044,12 @@ const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
 // FfiConverter for ChatSenderView | undefined
 const FfiConverterOptionalTypeChatSenderView = new FfiConverterOptional(FfiConverterTypeChatSenderView);
 
+// FfiConverter for number | undefined
+const FfiConverterOptionalUInt32 = new FfiConverterOptional(FfiConverterUInt32);
+
+// FfiConverter for StepView | undefined
+const FfiConverterOptionalTypeStepView = new FfiConverterOptional(FfiConverterTypeStepView);
+
 // FfiConverter for DaemonInfo | undefined
 const FfiConverterOptionalTypeDaemonInfo = new FfiConverterOptional(FfiConverterTypeDaemonInfo);
 
@@ -13312,6 +13492,8 @@ export default Object.freeze({
     FfiConverterTypeRingSummary,
     FfiConverterTypeRosterRole,
     FfiConverterTypeSpeaker,
+    FfiConverterTypeStepKind,
+    FfiConverterTypeStepView,
     FfiConverterTypeStopOutcome,
     FfiConverterTypeStoreDates,
     FfiConverterTypeTerminalRefView,

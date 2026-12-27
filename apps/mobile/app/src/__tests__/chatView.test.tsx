@@ -2,7 +2,7 @@ import { ChatPreferencesProvider } from '../theme/ChatPreferencesProvider';
 import { appearanceFiles as fs } from '../../test/mocks/appearanceFileSystem';
 import { Stack, router } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, within } from 'expo-router/testing-library';
-import { StyleSheet, Text } from 'react-native';
+import { FlatList, StyleSheet, Text } from 'react-native';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
 import { palettes } from '../theme/palette';
 import TerminalScreen from '../app/terminal/[host]/[id]';
@@ -12,7 +12,7 @@ import type { ChatEvent, Host, ReplyRefusal, RingFailure, Terminal } from '../ri
 import { strings } from '../strings';
 import { clearReplies } from '../ui/replyStore';
 import { STOP_WAIT_MS } from '../ui/useStopAgent';
-import { agent, call, entry, result, user } from '../../test/chat';
+import { agent, call, entry, result, step, user } from '../../test/chat';
 import { featuresWithout, host, snap, terminal } from '../../test/fixtures';
 
 const online = { kind: 'online' as const, since: 1 };
@@ -103,13 +103,13 @@ describe('Chat View', () => {
     expect(screen.getByTestId('chat-agent-a1')).toBeTruthy();
     expect(screen.getByText('tests pass.', { exact: false })).toBeTruthy();
     expect(screen.getByTestId('chat-tool-k1').props.accessibilityLabel).toBe(
-      strings.chat.a11y.tool('Bash', 'npm test', ''),
+      'Bash npm test',
     );
     expect(screen.getByTestId('chat-start').props.children).toBe(strings.chat.start);
     // Expanding the chip shows input and output.
     expect(screen.queryByTestId('chat-tool-detail-k1')).toBeNull();
     fireEvent.press(screen.getByTestId('chat-tool-k1'));
-    expect(screen.getByText(strings.chat.tool.input)).toBeTruthy();
+    expect(within(screen.getByTestId('chat-tool-detail-k1')).getByText('npm test')).toBeTruthy();
     expect(screen.getByText('3 passed')).toBeTruthy();
   });
 
@@ -129,7 +129,7 @@ describe('Chat View', () => {
     emit(fake, { kind: 'reset', session: 's', hasOlder: true, entries: [user('hi', 'u')] });
     expect(screen.queryByTestId('chat-start')).toBeNull();
     emit(fake, { kind: 'append', entries: [call('c9', 'Read', 'src/a.rs', 'k9')] });
-    expect(screen.getByTestId('chat-tool-state-k9').props.children).toBe(strings.chat.tool.running);
+    expect(screen.getByTestId('chat-tool-state-k9').props.children).toBe(strings.chat.steps.running);
     fireEvent(screen.getByTestId('chat-list'), 'onEndReached');
     expect(fake.calls.filter((c) => c === 'loadOlder:key-h:t1')).toHaveLength(1);
     expect(screen.getByTestId('chat-loading-older').props.children).toBe(strings.chat.loadingOlder);
@@ -989,9 +989,7 @@ it('consumes the persisted tool-detail default and displays useful named input f
   live(fake);
   emit(fake, { kind: 'reset', hasOlder: false, entries: [call('tool', 'Bash', 'Run tests', 'c1', '{"command":"npm test","timeout_ms":5000}')] });
   expect(screen.getByTestId('chat-tool-c1').props.accessibilityState.expanded).toBe(true);
-  expect(screen.getByText('command')).toBeTruthy();
   expect(screen.getByText('npm test')).toBeTruthy();
-  expect(screen.getByText('timeout ms')).toBeTruthy();
   fireEvent.press(screen.getByTestId('chat-tool-c1'));
   expect(screen.queryByTestId('chat-tool-detail-c1')).toBeNull();
 });
@@ -1006,4 +1004,45 @@ it('an unreadable prompt has exactly one fallback explanation and one Open termi
   expect(screen.getByTestId('terminal-actions').props.accessibilityLabel).toBe(strings.terminalActions.openA11y);
   fireEvent.press(screen.getByTestId('prompt-open-terminal'));
   expect(screen).toHavePathname('/terminal/key-h/t1/raw');
+});
+
+it('steps fold into one card, and opening one moves the list by what it grew', () => {
+  const fake = start(one(terminal('t1', { agentStatus: 'finished' })));
+  live(fake);
+  emit(fake, {
+    kind: 'reset', session: 's', hasOlder: false,
+    entries: [
+      user('go', 'u'), step('s1', 'read', 'a.rs'), result('s1', 'x'), step('s2', 'run', 'npm test'), result('s2', 'TypeError: no', true),
+      step('s3', 'edit', 'a.rs', { added: 1, removed: 1 }, '-old\n+new'), result('s3', 'ok'), agent('Done', 'a'),
+    ],
+  });
+  const w = strings.chat.steps;
+  expect(screen.getByText(strings.chat.answer(strings.agentName.claude))).toBeTruthy();
+  expect(screen.getByTestId('chat-steps-s1').props.accessibilityLabel).toBe('3 steps, 1 edit · 1 command · 1 file read, 1 failed');
+  expect(screen.queryByTestId('chat-tool-s1')).toBeNull();
+  expect(screen.getByTestId('chat-tool-state-s2').props.children).toBe(w.failed);
+  expect(screen.getByText('TypeError: no')).toBeTruthy();
+
+  const scrolled = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined);
+  const card = () => screen.getByTestId('chat-card-s1');
+  const height = (h: number) => fireEvent(card(), 'layout', { nativeEvent: { layout: { height: h } } });
+  height(100);
+  fireEvent.scroll(screen.getByTestId('chat-list'), { nativeEvent: { contentOffset: { y: 300 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 600 } } });
+  fireEvent.press(screen.getByTestId('chat-steps-s1'));
+  height(260);
+  expect(scrolled).toHaveBeenLastCalledWith({ offset: 460, animated: false });
+  fireEvent.press(screen.getByTestId('chat-tool-s3'));
+  expect(screen.getByText('+ new')).toBeTruthy();
+  height(360);
+  expect(scrolled).toHaveBeenLastCalledWith({ offset: 560, animated: false });
+  // From its end it closes above what is below it: nothing moves. All in it is closed.
+  fireEvent.press(screen.getByTestId('chat-steps-close-s1'));
+  height(100);
+  // Growth that nobody pressed for does not move the list either.
+  height(120);
+  const moved = scrolled.mock.calls;
+  expect(moved.every(([to]) => to.offset === 460 || to.offset === 560)).toBe(true);
+  fireEvent.press(screen.getByTestId('chat-steps-s1'));
+  expect(screen.queryByTestId('chat-tool-detail-s3')).toBeNull();
+  scrolled.mockRestore();
 });

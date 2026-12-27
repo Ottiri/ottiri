@@ -2,9 +2,9 @@
 //! plain state: `workspace/conversing.rs` connects it to the Host and to the window.
 use crate::{
     label,
-    markdown::{self, Block, Kind},
-    tools,
-    workspace::{TalkKind, TalkRow},
+    markdown::{self, Block},
+    steps::{self, Now, Stand as Standing, Step, left_out, push, remark},
+    workspace::{TalkKind, TalkLook, TalkRow},
 };
 use ottiri_hostlink::{ConversationUpdate, HostError, HostErrorCode};
 use ottiri_protocol::{
@@ -22,7 +22,11 @@ use uuid::Uuid;
 
 /// Start over with the newest page at this many entries: at the end of the thread, and at the
 /// latest. Older pages can be loaded again.
-const MANY: usize = 600;
+const MANY: usize = 1200;
+/// Older pages come by themselves up to this many entries, when what is loaded folds into a few
+/// lines, or none of it is the person's.
+const ENOUGH: usize = 600;
+const FEW_ROWS: usize = 24;
 const TOO_MANY: usize = 4000;
 /// Tables are never laid out for less.
 const MIN_COLUMNS: usize = 16;
@@ -39,9 +43,11 @@ pub struct Thread {
     /// Where the page before the first entry starts.
     before: Option<u64>,
     pub fetching: bool,
+    /// The generation and place of the last page that was to come by itself.
+    tried: Option<(u64, u64)>,
     /// The next reset must not keep what is here.
     shed: bool,
-    /// Tool calls that show their input and result.
+    /// The steps, groups and long results that are open.
     open: HashSet<String>,
     /// Each entry's text, taken apart once.
     read: RefCell<HashMap<String, Rc<Vec<Block>>>>,
@@ -99,6 +105,7 @@ impl Thread {
         self.session = update.session;
         self.loaded = true;
         self.fetching = false;
+        self.tried = None;
         let mut old = std::mem::take(&mut self.items);
         self.ids.clear();
         self.add(update.items);
@@ -144,6 +151,21 @@ impl Thread {
         self.shed = true;
     }
 
+    /// Whether an older page should come without being asked for. Each one is tried once.
+    pub fn wants_more(&mut self, rows: usize, own: bool) -> bool {
+        let place = self.before.map(|before| (self.generation, before));
+        let wants = place.is_some()
+            && place != self.tried
+            && self.loaded
+            && !self.fetching
+            && self.items.len() < ENOUGH
+            && (rows < FEW_ROWS || !own);
+        if wants {
+            self.tried = place;
+        }
+        wants
+    }
+
     /// The generation and place to ask an older page for.
     pub fn ask_older(&mut self) -> Option<(u64, u64)> {
         let before = self.before.filter(|_| !self.fetching && self.loaded)?;
@@ -178,10 +200,32 @@ impl Thread {
         self.items.len() > if at_end { MANY } else { TOO_MANY }
     }
 
-    pub fn flip(&mut self, id: &str) {
-        if !self.open.remove(id) {
+    /// Open or close a step (its id), all of a long result (`all ID`), or the group that has a
+    /// step (`fold ID`). `true`: a group was closed.
+    pub fn flip(&mut self, id: &str, open: bool) -> bool {
+        if !open {
             self.open.insert(id.to_owned());
+            return false;
         }
+        let Some(first) = id.strip_prefix("fold ") else {
+            self.open.remove(id);
+            return false;
+        };
+        let mut gone = Vec::new();
+        for part in self.parts() {
+            if let Part::Done(steps) = part
+                && steps.iter().any(|step| step.entry.id == first)
+            {
+                for step in steps {
+                    gone.push(steps::fold(&step.entry.id));
+                    gone.push(step.entry.id.clone());
+                }
+            }
+        }
+        for id in &gone {
+            self.open.remove(id);
+        }
+        true
     }
 
     /// Its end now. `None`: not loaded, or the agent has no session yet.
@@ -229,146 +273,156 @@ impl Thread {
         blocks.or_insert_with(|| Rc::new(read())).clone()
     }
 
-    /// The thread as the window shows it. `replies` that are not in it yet come last.
-    pub fn rows(&self, agent: &str, replies: &[Reply]) -> Vec<TalkRow> {
-        let mut rows = Vec::new();
-        if self.before.is_some() {
-            rows.push(TalkRow {
-                kind: TalkKind::Older,
-                id: "older".into(),
-                busy: self.fetching,
-                ..Default::default()
-            });
-        }
+    /// What was said, and what was done between.
+    fn parts(&self) -> Vec<Part<'_>> {
         let mut results = HashMap::new();
+        let mut calls = HashSet::new();
         for entry in &self.items {
-            if let ChatItem::ToolResult {
-                call: Some(call), ..
-            } = &entry.item
-            {
-                results.insert(call.as_str(), entry);
+            match &entry.item {
+                ChatItem::ToolResult {
+                    call: Some(call), ..
+                } => drop(results.insert(call.as_str(), entry)),
+                ChatItem::ToolCall {
+                    call: Some(call), ..
+                } => drop(calls.insert(call.as_str())),
+                _ => {}
             }
         }
-        let calls: HashSet<_> = self
-            .items
-            .iter()
-            .filter_map(|entry| match &entry.item {
-                ChatItem::ToolCall { call, .. } => call.as_deref(),
-                _ => None,
-            })
-            .collect();
-        let mut author = String::new();
+        let mut parts = Vec::new();
         for entry in &self.items {
-            let start = rows.len();
-            let (who, mine) = match &entry.item {
-                ChatItem::User {
-                    text,
-                    truncated,
-                    from,
-                } if from.is_none() && stopped(text) => {
-                    rows.push(remark(&entry.id, "Stopped by you"));
-                    (agent.to_owned(), false)
+            let step = match &entry.item {
+                ChatItem::User { .. } => {
+                    parts.push(Part::Said(entry));
+                    continue;
                 }
-                ChatItem::User {
-                    text,
-                    truncated,
-                    from,
-                } => {
-                    let blocks =
-                        self.blocks(&entry.id, || markdown::prose(said(text, from.as_ref())));
-                    push_said(&mut rows, &entry.id, &blocks);
-                    cut(&mut rows, &entry.id, *truncated);
-                    (sender(from.as_ref()), from.is_none())
-                }
-                ChatItem::Agent { text, truncated } => {
-                    let blocks = self.blocks(&entry.id, || markdown::read(text, self.columns));
-                    push_said(&mut rows, &entry.id, &blocks);
-                    cut(&mut rows, &entry.id, *truncated);
-                    (agent.to_owned(), false)
-                }
-                ChatItem::ToolCall {
-                    call,
-                    name,
-                    summary,
-                    input,
-                    truncated,
-                } => {
-                    let result = call.as_deref().and_then(|call| results.get(call));
-                    let failed = result.is_some_and(|entry| {
-                        matches!(entry.item, ChatItem::ToolResult { error: true, .. })
-                    });
-                    let open = self.open.contains(&entry.id);
-                    rows.push(TalkRow {
-                        kind: TalkKind::Tool,
-                        id: entry.id.as_str().into(),
-                        name: label(name).into(),
-                        note: label(summary).into(),
-                        warns: failed,
-                        open,
-                        ..Default::default()
-                    });
-                    if open {
-                        if let Some(input) = input {
-                            self.detail(&mut rows, &entry.id, "Input", input, *truncated);
-                        }
-                        match result.map(|entry| (&entry.id, &entry.item)) {
-                            Some((
-                                id,
-                                ChatItem::ToolResult {
-                                    text, truncated, ..
-                                },
-                            )) => {
-                                self.detail(&mut rows, id, "Result", text, *truncated);
-                            }
-                            _ => rows.push(remark(&entry.id, "No result yet")),
-                        }
+                ChatItem::Agent { text, .. } => {
+                    if !text.trim().is_empty() {
+                        parts.push(Part::Said(entry));
                     }
-                    (agent.to_owned(), false)
+                    continue;
                 }
-                ChatItem::ToolResult {
-                    call,
-                    text,
-                    error,
-                    truncated,
-                } => {
+                ChatItem::CommandFailed { command } => {
+                    blame(&mut parts, command);
+                    continue;
+                }
+                ChatItem::ToolCall { call, .. } => {
+                    let result = call.as_deref().and_then(|call| results.get(call));
+                    Step::new(entry, result.copied())
+                }
+                ChatItem::ToolResult { call, .. } => {
                     if call.as_deref().is_some_and(|call| calls.contains(call)) {
                         continue;
                     }
-                    // Its call is on an older page.
-                    let open = self.open.contains(&entry.id);
-                    rows.push(TalkRow {
-                        kind: TalkKind::Tool,
-                        id: entry.id.as_str().into(),
-                        name: "Result".into(),
-                        note: label(text.lines().next().unwrap_or_default()).into(),
-                        warns: *error,
-                        open,
-                        ..Default::default()
-                    });
-                    if open {
-                        self.detail(&mut rows, &entry.id, "Result", text, *truncated);
+                    // Its call is on an older page, and it comes with that.
+                    if self.before.is_some() {
+                        continue;
                     }
-                    (agent.to_owned(), false)
+                    Step::new(entry, Some(entry))
                 }
             };
-            if rows.len() == start {
-                continue;
+            match parts.last_mut() {
+                Some(Part::Done(steps)) => steps.push(step),
+                _ => parts.push(Part::Done(vec![step])),
             }
-            let by = format!("{mine}{who}");
-            // Each message of a person is one of its own.
-            let said = matches!(&entry.item, ChatItem::User { text, from, .. } if from.is_some() || !stopped(text));
-            if said || author != by {
-                rows[start].who = who.into();
-                author = by;
+        }
+        for part in &mut parts {
+            if let Part::Done(steps) = part {
+                steps.iter_mut().for_each(Step::settle);
             }
-            for row in &mut rows[start..] {
-                row.mine = mine;
+        }
+        parts
+    }
+
+    /// When the step that runs began, on the clock of its Host.
+    pub fn runs_since(&self, now: &Now) -> Option<u64> {
+        let mut parts = self.parts();
+        let Some(Part::Done(steps)) = parts.last_mut() else {
+            return None;
+        };
+        steps::go_on(steps, now);
+        let step = steps.iter().find(|step| step.stand == Standing::Running)?;
+        step.entry.at_ms
+    }
+
+    /// The thread as the window shows it. `replies` that are not in it yet come last.
+    pub fn rows(&self, agent: &str, now: &Now, replies: &[Reply]) -> Vec<TalkRow> {
+        // The first row is always one of its own: what is loaded comes below it.
+        let mut rows = vec![TalkRow {
+            kind: match self.before {
+                Some(_) => TalkKind::Older,
+                None => TalkKind::Top,
+            },
+            id: "older".into(),
+            busy: self.fetching,
+            ..Default::default()
+        }];
+        let mut parts = self.parts();
+        if let Some(Part::Done(steps)) = parts.last_mut() {
+            steps::go_on(steps, now);
+        }
+        let blocks = |of: &str, read: &dyn Fn() -> Vec<Block>| self.blocks(of, read);
+        let drawn = steps::Drawn {
+            now,
+            open: &|id| self.open.contains(id),
+            blocks: &blocks,
+        };
+        for (at, part) in parts.iter().enumerate() {
+            let start = rows.len();
+            let entry = match part {
+                Part::Done(steps) => {
+                    rows.extend(drawn.rows(steps));
+                    continue;
+                }
+                Part::Said(entry) => entry,
+            };
+            let (look, who, truncated) = match &entry.item {
+                ChatItem::User {
+                    text, from: None, ..
+                } if stopped(text) => {
+                    rows.push(remark(&entry.id, "Stopped by you"));
+                    (TalkLook::Plain, String::new(), false)
+                }
+                ChatItem::User {
+                    text,
+                    truncated,
+                    from,
+                } => {
+                    let read = || markdown::prose(said(text, from.as_ref()));
+                    push_said(&mut rows, &entry.id, &self.blocks(&entry.id, read));
+                    let look = match from {
+                        None => TalkLook::Mine,
+                        Some(_) => TalkLook::Other,
+                    };
+                    (look, sender(from.as_ref()), *truncated)
+                }
+                ChatItem::Agent { text, truncated } => {
+                    let read = || markdown::read(text, self.columns);
+                    push_said(&mut rows, &entry.id, &self.blocks(&entry.id, read));
+                    // The last text of a turn is what the person waited for.
+                    let look = match parts.get(at + 1) {
+                        None if now.over() => TalkLook::Latest,
+                        Some(Part::Said(next)) if asked(next) => TalkLook::Answer,
+                        _ => TalkLook::Plain,
+                    };
+                    let who = match look {
+                        TalkLook::Plain => String::new(),
+                        _ => format!("{agent} · Answer"),
+                    };
+                    (look, who, *truncated)
+                }
+                _ => continue,
+            };
+            if truncated {
+                rows.push(left_out(&entry.id));
             }
+            let time = matches!(look, TalkLook::Mine | TalkLook::Other);
+            let time = entry.at_ms.filter(|_| time).map(clock);
+            dress(&mut rows[start..], look, who, time.unwrap_or_default());
         }
         for reply in replies {
             let id = reply.id.to_string();
             let start = rows.len();
-            push_blocks(&mut rows, &id, "", &markdown::prose(&reply.text));
+            push(&mut rows, &id, "", &markdown::prose(&reply.text));
             let (note, warns) = reply.stand.told();
             rows.push(TalkRow {
                 kind: TalkKind::Reply,
@@ -379,45 +433,83 @@ impl Thread {
                 reuses: reply.stand.over(),
                 ..Default::default()
             });
-            rows[start].who = "You".into();
-            for row in &mut rows[start..] {
-                row.mine = true;
-            }
+            dress(
+                &mut rows[start..],
+                TalkLook::Mine,
+                "You".into(),
+                String::new(),
+            );
         }
-        if !rows.is_empty() {
-            rows.push(TalkRow {
+        match rows.len() {
+            1 if self.before.is_none() => rows.clear(),
+            _ => rows.push(TalkRow {
                 kind: TalkKind::End,
                 ..Default::default()
-            });
+            }),
         }
         rows
     }
+}
 
-    fn detail(&self, rows: &mut Vec<TalkRow>, id: &str, name: &str, text: &str, more: bool) {
-        rows.push(remark(id, name));
-        let of = format!("{name} {id}");
-        let blocks = self.blocks(&of, || tools::readable(text.trim_matches('\n'), more));
-        push_blocks(rows, id, &of, &blocks);
-        cut(rows, id, more);
+/// Something said, or the steps between two such texts.
+enum Part<'a> {
+    Said(&'a ChatEntry),
+    Done(Vec<Step<'a>>),
+}
+
+/// Mark the step that ran `command`, which failed: the last one that names it, or the last one.
+fn blame(parts: &mut [Part], command: &str) {
+    let steps = || {
+        let parts = parts.iter().enumerate().rev();
+        parts.flat_map(|(part, it)| {
+            let steps = match it {
+                Part::Done(steps) => steps.as_slice(),
+                Part::Said(_) => &[],
+            };
+            let steps = steps.iter().enumerate().rev();
+            steps.map(move |(at, step)| ((part, at), step))
+        })
+    };
+    let found = steps().find(|(_, step)| step.ran(command));
+    let found = found.or_else(|| steps().find(|(_, step)| !step.waits_only()));
+    let Some((part, at)) = found.map(|it| it.0) else {
+        return;
+    };
+    if let Part::Done(steps) = &mut parts[part] {
+        steps[at].failed = true;
     }
 }
 
-fn remark(id: &str, text: &str) -> TalkRow {
-    TalkRow {
-        kind: TalkKind::Note,
-        id: id.into(),
-        note: text.into(),
-        ..Default::default()
+/// Whether somebody said this to the agent.
+fn asked(entry: &ChatEntry) -> bool {
+    matches!(&entry.item, ChatItem::User { text, from, .. } if from.is_some() || !stopped(text))
+}
+
+/// Give the rows of one message its form, and its first row the author.
+fn dress(rows: &mut [TalkRow], look: TalkLook, who: String, time: String) {
+    for row in rows.iter_mut() {
+        row.look = look;
+    }
+    if let Some(row) = rows.first_mut() {
+        (row.starts, row.who, row.time) = (true, who.into(), time.into());
+    }
+    if let Some(row) = rows.last_mut() {
+        row.ends = true;
     }
 }
 
-fn cut(rows: &mut Vec<TalkRow>, id: &str, truncated: bool) {
-    if truncated {
-        rows.push(remark(
-            id,
-            "The Host left out the rest. The terminal has it.",
-        ));
-    }
+/// The time of day here, with the date when it is not today.
+fn clock(ms: u64) -> String {
+    use chrono::{DateTime, Local};
+    let then = i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis);
+    let Some(then) = then.map(|then| then.with_timezone(&Local)) else {
+        return String::new();
+    };
+    let today = then.date_naive() == Local::now().date_naive();
+    let form = if today { "%H:%M" } else { "%-d %b, %H:%M" };
+    then.format(form).to_string()
 }
 
 /// What was said, without the line that names the sender for the agent.
@@ -430,38 +522,9 @@ fn said<'a>(text: &'a str, from: Option<&ChatSender>) -> &'a str {
 /// A message, which can be copied.
 fn push_said(rows: &mut Vec<TalkRow>, id: &str, blocks: &[Block]) {
     let start = rows.len();
-    push_blocks(rows, id, id, blocks);
+    push(rows, id, id, blocks);
     if let Some(first) = rows.get_mut(start) {
         first.copies = format!("said {id}").into();
-    }
-}
-
-/// `of`: the name these blocks are kept by, or nothing when they are not kept.
-fn push_blocks(rows: &mut Vec<TalkRow>, id: &str, of: &str, blocks: &[Block]) {
-    let mut follows = false;
-    for (number, block) in blocks.iter().enumerate() {
-        let copies = block.source.is_some() && !of.is_empty();
-        rows.push(TalkRow {
-            kind: match block.kind {
-                Kind::Text => TalkKind::Text,
-                Kind::Heading => TalkKind::Heading,
-                Kind::Code => TalkKind::Code,
-                Kind::Rule => TalkKind::Rule,
-            },
-            id: id.into(),
-            text: block.text.clone(),
-            name: block.mark.as_str().into(),
-            depth: block.depth.into(),
-            quote: block.quote.into(),
-            follows,
-            goes_on: block.goes_on,
-            copies_code: match copies {
-                true => format!("code {number} {of}").into(),
-                false => Default::default(),
-            },
-            ..Default::default()
-        });
-        follows = block.goes_on;
     }
 }
 
@@ -1019,29 +1082,232 @@ mod tests {
         assert!(thread.apply(other).unwrap().other && thread.items.is_empty());
     }
 
+    fn call(id: &str, kind: &str, target: &str) -> serde_json::Value {
+        json!({"id": id, "kind": "tool-call", "call": id, "name": "x", "summary": "x",
+               "input": json!({"command": target}).to_string(), "step": {"kind": kind, "target": target}})
+    }
+    fn result(id: &str, text: &str, error: bool) -> serde_json::Value {
+        json!({"id": format!("9{id}"), "kind": "tool-result", "call": id, "text": text, "error": error})
+    }
+    /// The rows between the first and the last one, in words.
+    fn seen(thread: &Thread, now: &Now) -> Vec<String> {
+        let rows = thread.rows("Claude", now, &[]);
+        assert!(matches!(rows[0].kind, TalkKind::Older | TalkKind::Top));
+        assert_eq!(rows.last().unwrap().kind, TalkKind::End);
+        let parts = |row: &TalkRow| {
+            let words = [&row.who, &row.tag, &row.name, &row.note, &row.counts];
+            let words = words.map(|it| it.to_string()).into_iter();
+            let words: Vec<_> = words.filter(|it| !it.is_empty()).collect();
+            format!("{:?} {}", row.kind, words.join("|"))
+        };
+        rows[1..rows.len() - 1].iter().map(parts).collect()
+    }
+
     #[test]
-    fn a_call_and_its_result_are_one_line() {
+    fn a_long_turn_loads_what_was_before_it() {
+        let steps = |from: usize, count: usize| {
+            let calls = (from..from + count).map(|n| call(&n.to_string(), "run", "x"));
+            serde_json::Value::Array(calls.collect())
+        };
+        let first = |items, before| ConversationUpdate {
+            before,
+            ..update(1, true, items)
+        };
+        let mut thread = Thread::default();
+        thread.apply(first(steps(900, 50), Some(900))).unwrap();
+        assert!(thread.wants_more(3, false));
+        // Only once for each page, so an error does not repeat for ever.
+        assert!(!thread.wants_more(3, false));
+        let asked = thread.ask_older().unwrap();
+        thread.older(asked, Some(page(1, steps(700, 200), Some(700))));
+        assert!(!thread.wants_more(40, true), "enough to read");
+        assert!(thread.wants_more(40, false), "nothing of the person");
+        let asked = thread.ask_older().unwrap();
+        thread.older(asked, Some(page(1, steps(300, 400), Some(300))));
+        assert!(!thread.wants_more(3, false), "it has to end somewhere");
+        // The result of a call that is not loaded says nothing.
+        let mut thread = Thread::default();
+        let gone = json!([result("0", "x", false), agent("1", "done")]);
+        thread.apply(first(gone.clone(), Some(5))).unwrap();
+        assert_eq!(seen(&thread, &Now::default()), ["Text Claude · Answer"]);
+        let mut thread = Thread::default();
+        thread.apply(first(gone, None)).unwrap();
+        assert_eq!(seen(&thread, &Now::default()).len(), 2);
+    }
+
+    #[test]
+    fn steps_between_two_texts_fold() {
+        let mut long = call("6", "edit", "/w/src/a.rs");
+        long["step"]["added"] = json!(3);
+        long["step"]["removed"] = json!(1);
+        long["input"] = json!(" a\n-b\n+c\n+d\n@\n+e");
         let mut thread = thread(json!([
             {"id": "0", "kind": "tool-result", "call": "gone", "text": "of an older page"},
             user("1", "go\nnow"),
             agent("2", "**fine**"),
-            {"id": "3", "kind": "tool-call", "call": "c", "name": "Bash", "summary": "ls\u{202e}",
-             "input": "{}"},
-            {"id": "4", "kind": "tool-result", "call": "c", "text": "a\u{1b}[0m\nb", "error": true},
+            call("3", "run", "cd /w && npm test"),
+            result("3", "ok\nTypeError: no\nend", true),
+            agent("4", " "),
+            call("5", "read", "/w/src/a.rs"),
+            result("5", "x", false),
+            long,
+            result("6", "changed", false),
+            call("7", "run", "sleep 9"),
         ]));
-        let rows = thread.rows("Claude", &[]);
-        let kinds: Vec<_> = rows.iter().map(|row| row.kind).collect();
-        use TalkKind::*;
-        assert_eq!(kinds, [Older, Tool, Text, Text, Tool, End]);
-        let who: Vec<_> = rows.iter().map(|row| row.who.as_str()).collect();
-        assert_eq!(who, ["", "Claude", "You", "Claude", "", ""]);
-        assert!(rows[4].warns && rows[4].note == "ls");
-        thread.flip("3");
-        let rows = thread.rows("Claude", &[]);
-        assert_eq!(rows.len(), 10);
-        assert_eq!(rows[8].text, slint::StyledText::from_plain_text("a[0m\nb"));
-        thread.flip("3");
-        assert_eq!(thread.rows("Claude", &[]).len(), 6);
+        let mut now = Now {
+            works: true,
+            cwd: "/w".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            seen(&thread, &now),
+            [
+                "Text You",
+                "Text ",
+                "Fold 3 steps|1 edit · 1 command · 1 file read",
+                "Step Failed|npm test",
+                "Cause TypeError: no",
+                "Step Running|sleep 9",
+            ]
+        );
+        now = Now {
+            works: false,
+            asks: true,
+            ..now
+        };
+        assert_eq!(
+            seen(&thread, &now).last().unwrap(),
+            "Step Waits for you|Wants to run|sleep 9"
+        );
+        now.asks = false;
+        assert!(!thread.flip("fold 3", false));
+        thread.flip("6", false);
+        assert_eq!(
+            seen(&thread, &now)[2..],
+            [
+                "Fold 4 steps|1 edit · 2 commands · 1 file read",
+                "Step Failed|npm test",
+                "Cause TypeError: no",
+                "Step Read|src/a.rs",
+                "Step Edited|src/a.rs|+3 −1",
+                "Text ",
+                "Diff  ",
+                "Diff -",
+                "Diff +",
+                "Diff @",
+                "Diff +",
+                "Step Ran|sleep 9",
+                "Close Close 4 steps",
+            ]
+        );
+        // Earlier steps come into the group, and it stays open. Closing it closes all in it.
+        assert!(thread.flip("fold 3", true));
+        assert_eq!(seen(&thread, &now).len(), 5);
+        // Somebody reads a step that a closed group would hide.
+        thread.flip("5", false);
+        assert_eq!(seen(&thread, &now).last().unwrap(), "Close Close 4 steps");
+    }
+
+    #[test]
+    fn a_failed_command_marks_the_step_that_ran_it() {
+        let failed = |id: &str, command: &str| json!({"id": id, "kind": "command-failed", "command": command});
+        let of = |command: &str| {
+            let thread = thread(json!([
+                call("1", "run", "a \"x\"\n  b"),
+                result("1", "", false),
+                call("2", "wait", ""),
+                failed("3", command),
+                result("2", "", false),
+            ]));
+            let rows = seen(&thread, &Now::default());
+            rows.iter()
+                .map(|row| row.contains("Failed"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("a \"x\" b"), [true, false]);
+        // Nobody names it. Waiting is not what failed.
+        assert_eq!(of("else"), [true, false]);
+        let thread = thread(json!([failed("1", "of an older page")]));
+        assert!(thread.rows("Claude", &Now::default(), &[]).len() == 2);
+    }
+
+    #[test]
+    fn the_last_text_of_a_turn_is_its_answer() {
+        let mut thread = thread(json!([
+            user("1", "go"),
+            agent("2", "I look"),
+            call("3", "read", "a"),
+            agent("4", "Found"),
+            user("5", "more"),
+            agent("6", "Done"),
+        ]));
+        let looks = |thread: &Thread, works: bool| {
+            let now = Now {
+                works,
+                ..Default::default()
+            };
+            let rows = thread.rows("Claude", &now, &[]);
+            let rows = rows.iter().filter(|row| row.kind == TalkKind::Text);
+            rows.map(|row| (row.look, row.who.to_string()))
+                .collect::<Vec<_>>()
+        };
+        use TalkLook::*;
+        let who = |look: TalkLook, who: &str| (look, who.to_owned());
+        let answer = "Claude · Answer";
+        let mut all = vec![
+            who(Mine, "You"),
+            who(Plain, ""),
+            who(Answer, answer),
+            who(Mine, "You"),
+            who(Latest, answer),
+        ];
+        assert_eq!(looks(&thread, false), all);
+        // It may say more.
+        all[4] = who(Plain, "");
+        assert_eq!(looks(&thread, true), all);
+        let no = user("7", "[Request interrupted by user]");
+        thread.apply(update(1, false, json!([no]))).unwrap();
+        assert_eq!(looks(&thread, false), all);
+    }
+
+    #[test]
+    fn an_old_host_does_not_say_what_a_step_is() {
+        let old = |id: &str| {
+            json!({"id": id, "kind": "tool-call", "name": "Bash", "summary": "ls\u{202e}",
+                   "input": "{\"command\":\"ls\"}"})
+        };
+        let mut thread = thread(json!([old("1"), old("2"), old("3")]));
+        assert_eq!(seen(&thread, &Now::default()), ["Fold 3 steps"]);
+        thread.flip("fold 1", false);
+        thread.flip("3", false);
+        assert_eq!(
+            seen(&thread, &Now::default())[3..],
+            [
+                "Step Bash|ls",
+                "Code ",
+                "Note No result",
+                "Close Close 3 steps"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_result_opens_in_two_steps() {
+        let lines: Vec<_> = (1..=30).map(|n| format!("line {n}")).collect();
+        let mut thread = thread(json!([
+            call("1", "run", "x"),
+            result("1", &lines.join("\n"), false)
+        ]));
+        thread.flip("1", false);
+        let now = Now::default();
+        assert_eq!(
+            seen(&thread, &now),
+            ["Step Ran|x", "Code ", "More Show all 30 lines"]
+        );
+        let copies = thread.rows("Claude", &now, &[])[2].copies_code.to_string();
+        assert_eq!(thread.copied(&copies).unwrap(), lines.join("\n"));
+        thread.flip("all 1", false);
+        assert_eq!(seen(&thread, &now)[2], "More Show less");
     }
 
     #[test]
@@ -1052,9 +1318,9 @@ mod tests {
         talk.now(id, ReplyState::Sent);
         let no = user("3", "[Request interrupted by user for tool use]");
         thread.apply(update(1, false, json!([no]))).unwrap();
-        let rows = thread.rows("Claude", &[]);
+        let rows = thread.rows("Claude", &Now::default(), &[]);
         assert_eq!((rows[3].kind, rows[3].who.as_str()), (TalkKind::Note, ""));
-        assert!(rows[3].note == "Stopped by you" && !rows[3].mine);
+        assert!(rows[3].note == "Stopped by you" && rows[3].look == TalkLook::Plain);
         // It is not what became of a message that was sent.
         talk.arrived(&thread, false);
         assert_eq!(talk.replies.len(), 1);
@@ -1076,7 +1342,7 @@ mod tests {
         let from = json!({"kind": "user", "hostName": "tower"});
         let item = json!({"id": "1", "kind": "user", "text": "From …:\nhello", "from": from});
         let thread = thread(json!([item]));
-        let rows = thread.rows("Claude", &[]);
+        let rows = thread.rows("Claude", &Now::default(), &[]);
         assert_eq!(rows[1].who, "You, from tower");
         assert_eq!(rows[1].text, slint::StyledText::from_plain_text("hello"));
     }
@@ -1279,12 +1545,12 @@ mod tests {
         thread.apply(update(1, true, first)).unwrap();
         let asked = thread.ask_older().unwrap();
         thread.older(asked, Some(page(1, json!([user("1:20", "a")]), Some(20))));
-        thread.flip("50");
-        let shown = thread.rows("Claude", &[]);
+        thread.flip("50", false);
+        let shown = thread.rows("Claude", &Now::default(), &[]);
         let again = json!([call(2, 50), agent("2:60", "b")]);
         thread.apply(update(2, true, again)).unwrap();
         assert_eq!(ids(&thread), ["20", "50", "60"]);
-        assert!(thread.rows("Claude", &[]) == shown);
+        assert!(thread.rows("Claude", &Now::default(), &[]) == shown);
         assert_eq!(thread.ask_older(), Some((2, 20)));
         // A file that was written anew has other words at the same place.
         let other = json!([agent("3:50", "else"), agent("3:60", "c")]);
@@ -1293,7 +1559,7 @@ mod tests {
         let text = slint::StyledText::from_markdown("c").unwrap();
         assert!(
             thread
-                .rows("Claude", &[])
+                .rows("Claude", &Now::default(), &[])
                 .iter()
                 .any(|row| row.text == text)
         );

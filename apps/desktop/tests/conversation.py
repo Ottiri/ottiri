@@ -234,7 +234,8 @@ def conversation(desk):
     time.sleep(3)
     assert written == file.stat().st_mtime_ns, 'it is written again without a change'
     desk.click(*TAKE_BACK)
-    draft(claude, words)
+    # At once: a while later the Host gives it back by itself.
+    until(lambda: kept(claude).get('draft', '') == words, 'the text is taken back', 3)
     assert not kept(claude)['replies'] and prompts(words) == said
     desk.shot('claude-taken-back')
     desk.xd('key', 'ctrl+a', 'BackSpace')
@@ -522,17 +523,17 @@ def over_ssh_too(tmp, viewer, daemon, shots):
 
 
 # In the 1440x900 window.
-TOOL = (596, 727)
+TOOL = (596, 674)
 EARLIER = (570, 152)
-TAKE_BACK = (1256, 769)
-USE_AGAIN = (1186, 769)
-NEWEST = (861, 775)
+TAKE_BACK = (1177, 738)
+USE_AGAIN = (1117, 738)
+NEWEST = (935, 773)
 YES = (876, 662)
-SSH_YES = (876, 598)
+SSH_YES = (876, 643)
 # In the 720x560 window.
 STOP = (1128, 860)
 SMALL_STOP = (630, 525)
-SMALL_YES = (491, 370)
+SMALL_YES = (491, 315)
 
 
 def main():

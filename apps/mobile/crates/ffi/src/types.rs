@@ -1056,14 +1056,73 @@ pub enum ChatItemView {
         summary: String,
         input: Option<String>,
         truncated: bool,
+        /// The same call for people. A Host before 0.3.12 sends none.
+        step: Option<StepView>,
     },
-    /// A tool's output; `error` when the tool failed.
+    /// A command of the newest call before this that holds `command` did not succeed.
+    CommandFailed { command: String },
+    /// A tool's output; `error` when the tool failed, `declined` when the person said no to it
+    /// or stopped it.
     ToolResult {
         call: Option<String>,
         text: String,
         error: bool,
         truncated: bool,
+        declined: bool,
     },
+}
+
+/// What a tool call does (ottiri-protocol's `Step`). `added` and `removed`: the call's `input`
+/// is the change itself, a line each with `+`, `-`, a space or `@` before it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StepView {
+    pub kind: StepKind,
+    pub target: String,
+    pub about: Option<String>,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+}
+
+/// ottiri-protocol's `StepKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum StepKind {
+    Read,
+    Search,
+    Run,
+    Edit,
+    Write,
+    Web,
+    WebSearch,
+    Agent,
+    Wait,
+    Plan,
+    Question,
+    Other,
+}
+
+impl From<msg::Step> for StepView {
+    fn from(s: msg::Step) -> Self {
+        StepView {
+            kind: match s.kind {
+                msg::StepKind::Read => StepKind::Read,
+                msg::StepKind::Search => StepKind::Search,
+                msg::StepKind::Run => StepKind::Run,
+                msg::StepKind::Edit => StepKind::Edit,
+                msg::StepKind::Write => StepKind::Write,
+                msg::StepKind::Web => StepKind::Web,
+                msg::StepKind::WebSearch => StepKind::WebSearch,
+                msg::StepKind::Agent => StepKind::Agent,
+                msg::StepKind::Wait => StepKind::Wait,
+                msg::StepKind::Plan => StepKind::Plan,
+                msg::StepKind::Question => StepKind::Question,
+                msg::StepKind::Other => StepKind::Other,
+            },
+            target: s.target,
+            about: s.about,
+            added: s.added,
+            removed: s.removed,
+        }
+    }
 }
 
 impl From<&msg::ChatItem> for ChatItemView {
@@ -1086,23 +1145,28 @@ impl From<&msg::ChatItem> for ChatItemView {
                 summary,
                 input,
                 truncated,
+                step,
             } => ChatItemView::ToolCall {
                 call,
                 name,
                 summary,
                 input,
                 truncated,
+                step: step.map(Into::into),
             },
+            msg::ChatItem::CommandFailed { command } => ChatItemView::CommandFailed { command },
             msg::ChatItem::ToolResult {
                 call,
                 text,
                 error,
                 truncated,
+                declined,
             } => ChatItemView::ToolResult {
                 call,
                 text,
                 error,
                 truncated,
+                declined,
             },
         }
     }

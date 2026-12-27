@@ -54,7 +54,7 @@ def questions(desk, talks, project, untrusted):
         'writebig': ('Write', {'file_path': str(project/'big.py'),
                                'content': '\n'.join(f'line_{n} = "value number {n}"' for n in range(60))}),
         # A variable: Claude offers Yes and No, which both fit into its small terminal.
-        'fourlines': ('Bash', {'command': 'f=four\nmkdir made\ntouch made/two\ntouch made/three\ntouch made/five\ntouch made/six\ntouch made/seven\ntouch made/$f', 'description': 'Make a folder'}),
+        'fourlines': ('Bash', {'command': 'f=four\nmkdir made\ntouch made/two\ntouch made/three\ntouch made/five\ntouch made/six\ntouch made/seven\ntouch made/eight\ntouch made/nine\ntouch made/$f', 'description': 'Make a folder'}),
         'sevenlines': ('Bash', {'command': SCRIPT, 'description': 'Make three folders'}),
     }
 
@@ -183,12 +183,12 @@ def typing(desk, talks):
     talks.finished(claude, 'lookaround')
     time.sleep(1.5)
     desk.shot('button')
-    opened = lambda: desk.ink(500, 412, 330, 180)
+    opened = lambda: desk.ink(540, 448, 290, 180)
     before = opened()
-    ring = desk.ink(496, 384, 330, 28)
+    ring = desk.ink(496, 412, 330, 32)
     for _ in range(6):
         desk.xd('key', 'shift+Tab', 'sleep', '.2')
-        if desk.ink(496, 384, 330, 28) != ring:
+        if desk.ink(496, 412, 330, 32) != ring:
             break
     desk.xd('key', 'space', 'sleep', '.4')
     during = opened()
@@ -294,12 +294,12 @@ def earlier(desk, talks):
     desk.submit('some words')
     talks.finished(claude, 'some words')
     passages(desk, talks, claude, [f'## Passage {n:04d}\n\n' + 'Some words to read. ' * (10 + n % 7 * 25) + '\n\n```\na\nb\n```'
-                                   for n in range(300)])
-    desk.says('Passage 0299')
+                                   for n in range(1500)])
+    desk.says('Passage 1499')
     # A new window loads the last page only.
     stop(desk.window)
     desk.open()
-    desk.says('Passage 0299')
+    desk.says('Passage 1499')
     time.sleep(2)
     for n in range(3):
         desk.xd('mousemove', 900, 500, 'click', 1, 'sleep', '.2', 'key', 'Home')
@@ -318,12 +318,12 @@ def earlier(desk, talks):
 
 
 # In the 1440x900 window: a word of the first message, and the button of the question.
-WORD = (536, 172)
+WORD = (570, 195)
 OPEN = (566, 742)
 TRUST_OPEN = (590, 384)
 # In the 720x498 window.
 SMALL_OPEN = (413, 382)
-SMALL_YES = (491, 340)
+SMALL_YES = (491, 357)
 SMALL_GATE = (462, 450, 184, 24)
 PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier', 'unsent', 'commands'
 

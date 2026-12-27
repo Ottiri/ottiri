@@ -168,7 +168,7 @@ def panel(desk, tmp):
     opens = []
     # The link is one line of the last answer.
     for y in range(780, 200, -9):
-        desk.click(560, y)
+        desk.click(700, y)
         time.sleep(.12)
         if len(opened.read()) > opened.seen:
             opens.append(opened.next('the link in the Conversation'))

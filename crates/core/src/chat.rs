@@ -12,11 +12,12 @@ use crate::claude::encode_project_name;
 use crate::ctx::HostCtx;
 use crate::last_line::{file_id, open_confined};
 use crate::sessions::valid_session_id;
+use crate::steps;
 use crate::time::iso_to_unix_ms;
 use ottiri_protocol::msg::{
-    ChatEntry, ChatItem, Speaker, CHAT_PAGE_MAX_BYTES, CHAT_TEXT_MAX_CHARS,
-    CHAT_TOOL_INPUT_MAX_CHARS, CHAT_TOOL_NAME_MAX_CHARS, CHAT_TOOL_RESULT_MAX_CHARS,
-    CHAT_TOOL_SUMMARY_MAX_CHARS,
+    ChatEntry, ChatItem, Speaker, CHAT_PAGE_MAX_BYTES, CHAT_STEP_TEXT_MAX_CHARS,
+    CHAT_TEXT_MAX_CHARS, CHAT_TOOL_INPUT_MAX_CHARS, CHAT_TOOL_NAME_MAX_CHARS,
+    CHAT_TOOL_RESULT_MAX_CHARS, CHAT_TOOL_SUMMARY_MAX_CHARS,
 };
 use ottiri_protocol::LaunchSpec;
 use serde_json::Value;
@@ -136,7 +137,7 @@ fn cap(s: &str, max: usize) -> (String, bool) {
 
 /// `s` on one line (whitespace and control characters collapsed to one space, the ends
 /// trimmed), at most `max` characters. Reads only as much of `s` as it needs.
-fn one_line(s: &str, max: usize) -> String {
+pub(crate) fn one_line(s: &str, max: usize) -> String {
     let mut out = String::new();
     let mut n = 0;
     let mut space = false;
@@ -177,7 +178,21 @@ fn text_item(from: Speaker, text: &str) -> Option<ChatItem> {
     })
 }
 
-fn tool_call(call: Option<&str>, name: &str, summary: &str, input: Option<&str>) -> ChatItem {
+/// `args`: what the step is read from.
+fn tool_call(
+    call: Option<&str>,
+    name: &str,
+    summary: &str,
+    input: Option<&str>,
+    args: &Value,
+) -> ChatItem {
+    let told = steps::tell(name, args);
+    // Around a Codex script there is nothing else to say about it.
+    let summary = match name {
+        "exec" => told.step.target.as_str(),
+        _ => summary,
+    };
+    let input = told.input.as_deref().or(input);
     let input = input.map(|i| cap(i, CHAT_TOOL_INPUT_MAX_CHARS));
     ChatItem::ToolCall {
         call: call.map(|c| cap(c, CHAT_TOOL_NAME_MAX_CHARS).0),
@@ -185,16 +200,27 @@ fn tool_call(call: Option<&str>, name: &str, summary: &str, input: Option<&str>)
         summary: one_line(summary, CHAT_TOOL_SUMMARY_MAX_CHARS),
         truncated: input.as_ref().is_some_and(|i| i.1),
         input: input.map(|i| i.0),
+        step: Some(told.step),
     }
 }
 
 fn tool_result(call: Option<&str>, text: &str, error: bool) -> ChatItem {
+    // Claude Code's and Codex's words for a call that a person refused or stopped.
+    let declined = [
+        "The user doesn't want to proceed with this tool use.",
+        "The user doesn't want to take this action right now.",
+        "[Request interrupted by user",
+        "aborted by user after ",
+    ]
+    .iter()
+    .any(|s| text.starts_with(s));
     let (text, truncated) = cap(text, CHAT_TOOL_RESULT_MAX_CHARS);
     ChatItem::ToolResult {
         call: call.map(|c| cap(c, CHAT_TOOL_NAME_MAX_CHARS).0),
         text,
-        error,
+        error: error || declined,
         truncated,
+        declined,
     }
 }
 
@@ -268,7 +294,7 @@ fn tool_summary(input: &Value) -> String {
 }
 
 /// An argv as one command line: the script of `sh -c`/`bash -lc`, else the words joined.
-fn command_line(argv: &[Value]) -> Option<String> {
+pub(crate) fn command_line(argv: &[Value]) -> Option<String> {
     let words: Vec<&str> = argv.iter().filter_map(Value::as_str).collect();
     match words[..] {
         [] => None,
@@ -352,6 +378,7 @@ fn claude_items(json: &Value) -> Vec<ChatItem> {
                     p.get("name").and_then(Value::as_str).unwrap_or("tool"),
                     &tool_summary(input),
                     (!input.is_null()).then(|| input.to_string()).as_deref(),
+                    input,
                 ));
             }
             Some("tool_result") => {
@@ -385,9 +412,58 @@ fn patch_files(patch: &str) -> String {
 }
 
 /// A Codex tool output: plain text, or JSON `{output, metadata: {exit_code}}`, or an object
-/// `{content, success}`, or (0.174) a list of content entries. A non-zero exit code or
-/// `success: false` is an error; a list of content entries never is.
+/// `{content, success}`, or (0.174) a list of content entries. A non-zero exit code,
+/// `success: false` or a script that failed is an error; a command that failed inside a script
+/// has a line of its own ([`codex_failed_command`]).
 fn codex_output(output: Option<&Value>) -> (String, bool) {
+    let (text, error) = codex_output_text(output);
+    // What `exec` and `wait` put before the output.
+    let Some((head, body)) = text.split_once("\nOutput:\n") else {
+        return (text, error);
+    };
+    let mut lines = head.lines();
+    let state = lines.next().unwrap_or_default();
+    let script = state == "Script completed"
+        || state == "Script failed"
+        || state.starts_with("Script running with cell ID ");
+    if !script || !lines.all(|l| l.starts_with("Wall time ")) {
+        return (text, error);
+    }
+    let body = body.strip_prefix("Script error:\n").unwrap_or(body);
+    // `text(result)`: the output is one of its fields.
+    let whole = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+        let named = v.get("chunk_id").is_some() || v.get("wall_time_seconds").is_some();
+        let out = v.get("output").filter(|_| named)?.as_str()?;
+        Some(out.to_string())
+    });
+    let body = whole.as_deref().unwrap_or(body);
+    // The model's scripts often print this last.
+    let body = body.strip_suffix("exit_code=0").unwrap_or(body);
+    (body.to_string(), error || state == "Script failed")
+}
+
+/// A command that Codex ran for the agent and that did not succeed.
+fn codex_failed_command(json: &Value) -> Option<ChatItem> {
+    let p = json.get("payload")?;
+    let item = p.get("item")?;
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    if s(json, "type")? != "event_msg"
+        || s(p, "type")? != "item_completed"
+        || s(item, "type")? != "CommandExecution"
+        || s(item, "status")? != "failed"
+        // The person's own `!command`.
+        || s(item, "source").as_deref() == Some("user_shell")
+    {
+        return None;
+    }
+    let command = command_line(item.get("command")?.as_array()?)?;
+    let code = item.get("exit_code").and_then(Value::as_i64).unwrap_or(-1);
+    steps::failed(&command, code).then(|| ChatItem::CommandFailed {
+        command: one_line(&command, CHAT_STEP_TEXT_MAX_CHARS),
+    })
+}
+
+fn codex_output_text(output: Option<&Value>) -> (String, bool) {
     match output {
         Some(Value::String(s)) => {
             if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(s) {
@@ -409,10 +485,7 @@ fn codex_output(output: Option<&Value>) -> (String, bool) {
             o.get("success").and_then(Value::as_bool) == Some(false),
         ),
         // Codex 0.174: content entries, the text ones (`input_text`) joined as they are, the
-        // images as `[image]`. No error: these outputs carry no status. A trailing
-        // `exit_code=<n>` block is text the model's own `exec` script chose to print (real
-        // rollouts show it missing, `undefined` or JSON), and the `CommandExecution` item that
-        // has a status names no `call_id`, so it cannot be matched to the call from one line.
+        // images as `[image]`. They carry no status.
         Some(Value::Array(parts)) => {
             let mut text = String::new();
             for p in parts {
@@ -460,6 +533,9 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
     if codex_interrupted(json) {
         return text_item(Speaker::User, INTERRUPTED).into_iter().collect();
     }
+    if let Some(failed) = codex_failed_command(json) {
+        return vec![failed];
+    }
     if json.get("type").and_then(Value::as_str) != Some("response_item") {
         return vec![];
     }
@@ -482,7 +558,7 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
                 Some(v) => Some(v.to_string()),
                 None => None,
             };
-            tool_call(call, name, &tool_summary(&args), input.as_deref())
+            tool_call(call, name, &tool_summary(&args), input.as_deref(), &args)
         }
         Some("local_shell_call") => {
             let action = p.get("action").unwrap_or(&Value::Null);
@@ -491,7 +567,7 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
                 .and_then(Value::as_array)
                 .and_then(|a| command_line(a))
                 .unwrap_or_default();
-            tool_call(call, "shell", &summary, Some(&action.to_string()))
+            tool_call(call, "shell", &summary, Some(&action.to_string()), action)
         }
         Some("custom_tool_call") => {
             let name = s("name").unwrap_or("tool");
@@ -501,7 +577,7 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
             } else {
                 input.to_string()
             };
-            tool_call(call, name, &summary, Some(input))
+            tool_call(call, name, &summary, Some(input), &input.into())
         }
         Some("function_call_output" | "custom_tool_call_output") => {
             let (text, error) = codex_output(p.get("output"));
@@ -558,7 +634,7 @@ fn fit_line(es: &mut Vec<ChatEntry>, budget: usize) {
     let share = budget / es.len();
     // A JSON character takes at most 6 bytes (`\u001f`); room for the id and field names.
     let short = 64;
-    let long = share.saturating_sub(6 * 3 * short + 512) / 6;
+    let long = share.saturating_sub(6 * 4 * short + 512) / 6;
     let cut = |s: &mut String, max: usize, t: &mut bool| {
         let (c, was) = cap(s, max);
         if was {
@@ -581,6 +657,7 @@ fn fit_line(es: &mut Vec<ChatEntry>, budget: usize) {
                 summary,
                 input,
                 truncated,
+                step,
             } => {
                 let mut ignored = false;
                 if let Some(c) = call {
@@ -591,7 +668,12 @@ fn fit_line(es: &mut Vec<ChatEntry>, budget: usize) {
                 if let Some(i) = input {
                     cut(i, long, truncated);
                 }
+                if let Some(s) = step {
+                    cut(&mut s.target, short, &mut ignored);
+                    s.about = None;
+                }
             }
+            ChatItem::CommandFailed { command } => cut(command, short, &mut false),
             ChatItem::ToolResult {
                 call,
                 text,
@@ -1166,17 +1248,21 @@ mod tests {
     }
 
     fn claude(v: &Value) -> Vec<ChatItem> {
-        items_from_line(ChatAgent::Claude, v, 1, 0)
-            .into_iter()
-            .map(|e| e.item)
-            .collect()
+        stepless(
+            items_from_line(ChatAgent::Claude, v, 1, 0)
+                .into_iter()
+                .map(|e| e.item)
+                .collect(),
+        )
     }
 
     fn codex(v: &Value) -> Vec<ChatItem> {
-        items_from_line(ChatAgent::Codex, v, 1, 0)
-            .into_iter()
-            .map(|e| e.item)
-            .collect()
+        stepless(
+            items_from_line(ChatAgent::Codex, v, 1, 0)
+                .into_iter()
+                .map(|e| e.item)
+                .collect(),
+        )
     }
 
     fn u(t: &str) -> ChatItem {
@@ -1201,7 +1287,18 @@ mod tests {
             summary: summary.into(),
             input: Some(input.into()),
             truncated: false,
+            step: None,
         }
+    }
+
+    /// The items without their steps, which have tests of their own.
+    fn stepless(mut items: Vec<ChatItem>) -> Vec<ChatItem> {
+        for i in &mut items {
+            if let ChatItem::ToolCall { step, .. } = i {
+                assert!(step.take().is_some());
+            }
+        }
+        items
     }
 
     fn res(id: &str, text: &str, error: bool) -> ChatItem {
@@ -1210,6 +1307,7 @@ mod tests {
             text: text.into(),
             error,
             truncated: false,
+            declined: false,
         }
     }
 
@@ -1409,7 +1507,12 @@ mod tests {
             "call_id": "c4", "input": patch}));
         assert_eq!(
             codex(&custom),
-            vec![call("c4", "apply_patch", "src/a.rs, b.md", patch)]
+            vec![call(
+                "c4",
+                "apply_patch",
+                "src/a.rs, b.md",
+                "@src/a.rs\n-x\n+y\n@b.md\n+hi"
+            )]
         );
         // Outputs: JSON-wrapped with an exit code, plain, and {content, success}.
         let wrapped = rollout_item(json!({"type": "function_call_output", "call_id": "c1",
@@ -1450,7 +1553,10 @@ mod tests {
             .map(|e| match &e.item {
                 ChatItem::User { text, .. } => ("user", text.clone(), false),
                 ChatItem::Agent { text, .. } => ("agent", text.clone(), false),
-                ChatItem::ToolCall { name, .. } => ("call", name.clone(), false),
+                ChatItem::ToolCall { step, .. } => {
+                    ("call", step.as_ref().unwrap().target.clone(), false)
+                }
+                ChatItem::CommandFailed { command } => ("failed", command.clone(), true),
                 ChatItem::ToolResult { text, error, .. } => ("result", text.clone(), *error),
             })
             .collect()
@@ -1508,7 +1614,7 @@ mod tests {
             brief(&fwd.items),
             [
                 ("user", "Run the shell command `./busy.sh 60` and wait until it prints slept (it takes 60 seconds), then reply with only the word done."),
-                ("call", "Bash"),
+                ("call", "./busy.sh 60"),
                 ("result", "slept"),
                 ("user", "say only word threea"),
                 ("user", "say only word threeb"),
@@ -1554,7 +1660,7 @@ mod tests {
             brief(&fwd.items),
             [
                 ("user", "Run the bash command /work/demo/bin/slow in the foreground (not in the background) and wait for it. Then reply with exactly: LONG0001"),
-                ("call", "Bash"),
+                ("call", "/work/demo/bin/slow"),
                 ("result", "slow done"),
                 ("user", mid),
                 ("agent", "LONG0001\nMID0001"),
@@ -1702,28 +1808,27 @@ mod tests {
             ("agent", "ready", false),
             ("user", "Create the file /tmp/sample13-dev-e2e/outside/y.txt containing hi. If the sandbox blocks the write, request approval to run it outside the sandbox.", false),
             ("agent", "I’ll write the requested file; if the sandbox denies it, I’ll request approval for the same write outside the sandbox.", false),
-            ("call", "exec", false),
-            // Three text blocks, joined as they are; the trailing `exit_code=1` is text the
-            // model's script printed, not a status.
-            ("result", "Script completed\nWall time 0.2 seconds\nOutput:\nbwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\nexit_code=1", false),
-            ("call", "exec", false),
-            ("result", "aborted by user after 30.2s", false),
+            ("call", "mkdir -p /tmp/sample13-dev-e2e/outside && printf hi > /tmp/sample13-dev-e2e/outside/y.txt", false),
+            ("failed", "mkdir -p /tmp/sample13-dev-e2e/outside && printf hi > /tmp/sample13-dev-e2e/outside/y.txt", true),
+            ("result", "bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\nexit_code=1", false),
+            ("call", "mkdir -p /tmp/sample13-dev-e2e/outside && printf hi > /tmp/sample13-dev-e2e/outside/y.txt", false),
+            ("result", "aborted by user after 30.2s", true),
             ("user", INTERRUPTED, false),
             ("user", "say only word zero", false),
             ("agent", "zero", false),
             ("user", "Run the shell command `./busy.sh 25` and wait until it prints slept (it takes 25 seconds), then reply with only the word done.", false),
-            ("call", "exec", false),
-            ("result", "Script running with cell ID 1\nWall time 10.7 seconds\nOutput:\n", false),
+            ("call", "./busy.sh 25", false),
+            ("result", "", false),
             ("user", "say only word two", false),
-            ("call", "wait", false),
-            ("result", "Script completed\nWall time 12.3 seconds\nOutput:\nslept\nexit_code=0", false),
+            ("call", "", false),
+            ("result", "slept\n", false),
             ("agent", "done", false),
         ]
         .into_iter()
         .map(|(k, t, e)| (k, t.to_string(), e))
         .collect();
         // The injected context (role `user` response items), the `response_item` repeats of
-        // the messages, reasoning and command items are not shown.
+        // the messages, reasoning and commands that went well are not shown.
         let fwd = read_forward(&mut f, ChatAgent::Codex, 1, 0, n, 500, None);
         assert!(!fwd.more);
         assert_eq!(brief(&fwd.items), want);
@@ -1882,6 +1987,7 @@ mod tests {
             summary,
             input,
             truncated,
+            ..
         }] = &claude(&tool_use(&id, &name, json!({"command": huge})))[..]
         else {
             panic!()
@@ -1929,6 +2035,7 @@ mod tests {
                 ChatItem::User { text, .. } | ChatItem::Agent { text, .. } => text.clone(),
                 ChatItem::ToolCall { summary, .. } => format!("call {summary}"),
                 ChatItem::ToolResult { text, .. } => format!("result {text}"),
+                ChatItem::CommandFailed { command } => format!("failed {command}"),
             })
             .collect()
     }

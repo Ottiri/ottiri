@@ -1,5 +1,7 @@
 // Every user-visible string of the app; do not inline strings in components.
 
+import type { StepKind } from './ring/types';
+
 export const strings = {
   appName: 'Ottiri',
 
@@ -236,18 +238,53 @@ export const strings = {
     truncated: 'Message shortened. Open it in Ottiri on your computer to read the full text.',
     showMore: 'Show more',
     showLess: 'Show less',
-    tool: {
+    you: 'You',
+    answer: (agent: string) => `${agent} · Answer`,
+    // What an agent did between two of its texts.
+    steps: {
       running: 'Running',
       failed: 'Failed',
-      input: 'Input',
-      output: 'Output',
+      stopped: 'Stopped',
+      waits: 'Waits for you',
+      result: 'Result',
+      // Done, and to be done.
+      verbs: {
+        read: ['Read', 'Read'],
+        search: ['Searched for', 'Search for'],
+        run: ['Ran', 'Run'],
+        edit: ['Edited', 'Edit'],
+        write: ['Wrote', 'Write'],
+        web: ['Opened', 'Open'],
+        'web-search': ['Searched the web for', 'Search the web for'],
+        agent: ['Asked an agent', 'Ask an agent'],
+        wait: ['Waited', 'Wait'],
+        plan: ['Planned', 'Plan'],
+        question: ['Asked you', 'Ask you'],
+        other: ['Used', 'Use'],
+      } satisfies Record<StepKind, readonly [string, string]>,
+      wantsTo: (does: string) => `Wants to ${does.charAt(0).toLowerCase()}${does.slice(1)}`,
+      count: {
+        edit: ['edit', 'edits'],
+        write: ['new file', 'new files'],
+        run: ['command', 'commands'],
+        read: ['file read', 'files read'],
+        search: ['search', 'searches'],
+        web: ['web page', 'web pages'],
+        agent: ['agent', 'agents'],
+        other: ['other', 'others'],
+      } satisfies Record<string, readonly [string, string]>,
+      number: (n: number) => (n === 1 ? '1 step' : `${n} steps`),
+      close: (n: number) => `Close ${n} steps`,
+      showAll: (lines: number) => `Show all ${lines} lines`,
+      noOutput: 'No output',
+      noResult: 'No result',
+      noResultYet: 'No result yet',
+      leftOut: 'The computer left out the rest. Terminal View has it.',
     },
     image: 'Image',
     a11y: {
       user: (text: string) => `You: ${text}`,
       agent: (agent: string, text: string) => `${agent}: ${text}`,
-      tool: (name: string, summary: string, state: string) =>
-        state ? `Tool ${name}. ${summary}. ${state}.` : `Tool ${name}. ${summary}.`,
     },
     toTerminal: 'Terminal',
     // A message the Host typed for another agent or `ottirid mcp`.

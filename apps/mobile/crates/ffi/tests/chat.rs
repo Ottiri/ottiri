@@ -109,6 +109,7 @@ fn text(e: &ChatEntryView) -> String {
         ChatItemView::Agent { text, .. } => format!("a:{text}"),
         ChatItemView::ToolCall { name, summary, .. } => format!("call:{name}:{summary}"),
         ChatItemView::ToolResult { text, error, .. } => format!("res:{text}:{error}"),
+        ChatItemView::CommandFailed { command } => format!("failed:{command}"),
     }
 }
 
@@ -312,7 +313,7 @@ fn chat_load_older_pages_to_start() {
     let w = World::new();
     let cwd = w.home.project("p");
     let sid = sid();
-    for n in 0..120 {
+    for n in 0..320 {
         w.home.say(&cwd, &sid, n % 2 == 0, &format!("m{n}"));
     }
     let id = w.desk().open_session("claude", &cwd, Some(&sid), "t");
@@ -340,8 +341,8 @@ fn chat_load_older_pages_to_start() {
             }
         }
     }
-    assert_eq!(olders, 2, "50 + 50 + 20");
-    let want: Vec<String> = (0..120)
+    assert_eq!(olders, 2, "50 + 200 + 70");
+    let want: Vec<String> = (0..320)
         .map(|n| format!("{}:m{n}", if n % 2 == 0 { "u" } else { "a" }))
         .collect();
     assert_eq!(chat.shown(), want);

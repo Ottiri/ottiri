@@ -3,19 +3,36 @@ import { ListView } from "std-widgets.slint";
 import { Tone, Theme, Icons, Icon, Action } from "parts.slint";
 import { Decision, Item } from "overview.slint";
 
-export enum TalkKind { older, text, heading, code, rule, tool, note, reply, question, end }
+export enum TalkKind { top, older, text, heading, code, rule, note, fold, step, cause, diff, more, close, reply, question, end }
+// What a row is part of: a text on its way, a message of the person or of somebody else, an
+// answer, the newest answer, or what the agent did.
+export enum TalkLook { plain, mine, other, answer, latest, work }
+export enum TalkState { none, failed, stopped, running, waits }
+export enum TalkIcon { tool, read, search, run, edit, write, web, agent, plan, question, wait, done, failed }
 
 export struct TalkRow {
     kind: TalkKind,
-    // The entry or reply it belongs to.
+    // The entry or reply it belongs to, or what a press opens.
     id: string,
-    // The author, on the first row of what they said.
+    look: TalkLook,
+    // The first and the last row of a message or of a group of steps.
+    starts: bool,
+    ends: bool,
+    // A step inside an open group.
+    deep: bool,
+    // The author and the time, on the first row of what they said.
     who: string,
-    mine: bool,
+    time: string,
     text: styled-text,
-    // The mark of a list item, or the name of a tool.
+    // The mark of a list item or of a changed line, or the verb of a step.
     name: string,
     note: string,
+    // How a step went, in a word, and in a color.
+    tag: string,
+    state: TalkState,
+    // The lines that a change adds and removes.
+    counts: string,
+    icon: TalkIcon,
     warns: bool,
     open: bool,
     depth: int,
@@ -88,8 +105,58 @@ component Copy inherits Rectangle {
     }
 }
 
+global Steps {
+    pure public function icon(of: TalkIcon) -> string {
+        if of == TalkIcon.read { return "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v5h6M8 13h8M8 17h6"; }
+        if of == TalkIcon.search { return Icons.search; }
+        if of == TalkIcon.run { return Icons.terminal; }
+        if of == TalkIcon.edit { return "M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5zM14.5 5.5l4 4"; }
+        if of == TalkIcon.write { return "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM12 11v6M9 14h6"; }
+        if of == TalkIcon.web { return "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zM2 12h20M12 2a15 15 0 0 1 0 20a15 15 0 0 1 0-20"; }
+        if of == TalkIcon.agent { return Icons.agent; }
+        if of == TalkIcon.plan { return "M3 17l2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"; }
+        if of == TalkIcon.question { return Icons.question; }
+        if of == TalkIcon.wait { return "M12 2.5a9.5 9.5 0 1 0 9.5 9.5"; }
+        if of == TalkIcon.done { return Icons.check; }
+        if of == TalkIcon.failed { return "M8 2.5h8L21.5 8v8L16 21.5H8L2.5 16V8zM15 9l-6 6M9 9l6 6"; }
+        "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
+    }
+}
+
+// A line of a group that opens something: a step, all steps, or the rest of a result.
+component Press inherits Rectangle {
+    in property <TalkRow> of;
+    in property <string> name;
+    in property <bool> expandable: true;
+    out property <bool> hovered: touch.has-hover;
+    private property <string> pressed-id;
+    callback flip(string, bool);
+    callback focused();
+    border-width: keys.has-focus ? 1px : 0px; border-color: Theme.mint; border-radius: 7px;
+    accessible-role: button; accessible-label: root.name;
+    accessible-expandable: root.expandable; accessible-expanded: root.of.open;
+    accessible-action-default => { root.press(); }
+    accessible-action-expand => { root.press(); }
+    function press() { root.flip(root.of.id, root.of.open); }
+    keys := FocusScope {
+        changed has-focus => { if self.has-focus { root.focused(); } }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { if !event.repeat { root.press(); } return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        // Rows can move under a held button.
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.pressed-id = root.of.id; } }
+        clicked => { if root.pressed-id == root.of.id { root.press(); } }
+    }
+}
+
 component Line inherits Rectangle {
     in property <TalkRow> of;
+    // How long the step that runs has been running.
+    in property <string> running;
     in property <Item> item;
     in property <bool> answerable;
     in property <string> mono-face;
@@ -105,32 +172,69 @@ component Line inherits Rectangle {
     // The Host gave nothing to answer it with.
     private property <bool> elsewhere: root.item.cut || root.item.options.length == 0;
     callback older();
-    callback flip(string);
+    // What a press opens or closes, and whether it is open.
+    callback flip(string, bool);
+    // Something in it got the focus.
+    callback focused();
     // 0: take back. 1: use its text again. 2: throw it away.
     callback press(string, int);
     callback answer(int);
     callback open-link(string);
     callback open-terminal();
     callback copy(string);
-    private property <length> wide: min(root.width - 48px, 850px);
+    private property <length> wide: min(root.width - 48px, 720px);
     private property <length> left: (root.width - root.wide) / 2;
     private property <bool> code: root.of.kind == TalkKind.code;
     private property <bool> words: root.of.kind == TalkKind.text || root.of.kind == TalkKind.heading || root.code;
+    private property <bool> card: root.of.look == TalkLook.mine || root.of.look == TalkLook.other;
+    private property <bool> answers: root.of.look == TalkLook.answer || root.of.look == TalkLook.latest;
+    private property <bool> work: root.of.look == TalkLook.work;
+    // A line that is pressed fills the group from side to side.
+    private property <bool> pressed: root.of.kind == TalkKind.fold || root.of.kind == TalkKind.step || root.of.kind == TalkKind.close;
+    private property <bool> failed: root.of.state == TalkState.failed || root.of.kind == TalkKind.cause;
     private property <length> inset: root.of.depth * 20px + root.of.quote * 14px;
+    private property <length> above: !root.of.starts ? 0px : root.card ? 24px : root.answers ? 10px : 0px;
+    private property <length> below: !root.of.ends ? 0px : root.card ? 16px : root.answers ? 8px : 14px;
+    private property <length> step-left: root.of.deep ? 20px : 10px;
     height: box.preferred-height;
 
-    if root.of.who != "": Rectangle {
-        x: root.left; y: 24px; width: 30px; height: 30px; border-radius: 9px;
-        background: root.of.mine ? Theme.raised : #c5b7f921;
-        Icon { commands: root.of.mine ? Icons.person : Icons.agent; tint: root.of.mine ? Theme.mint : Theme.purple; }
+    // Each row draws its part of the form around the whole message or group.
+    if root.card || root.work: Rectangle {
+        x: root.left; y: root.above; width: root.wide; height: root.height - root.above - root.below; clip: true;
+        Rectangle {
+            y: root.of.starts ? 0px : -20px; height: parent.height + (root.of.starts ? 0px : 20px) + (root.of.ends ? 0px : 20px);
+            background: root.of.look == TalkLook.mine ? #203b34 : root.of.look == TalkLook.other ? Theme.panel : transparent;
+            border-radius: root.work ? 9px : 10px; border-width: root.of.look == TalkLook.mine ? 0px : 1px;
+            border-color: root.of.look == TalkLook.other ? #6d6496 : Theme.line;
+        }
+        if root.work && root.failed: Rectangle {
+            x: 1px; width: parent.width - 2px; y: root.of.starts ? 1px : 0px; height: parent.height - self.y - (root.of.ends ? 1px : 0px); background: #2b261d;
+            border-top-left-radius: root.of.starts ? 8px : 0px; border-top-right-radius: self.border-top-left-radius;
+            border-bottom-left-radius: root.of.ends ? 8px : 0px; border-bottom-right-radius: self.border-bottom-left-radius;
+        }
+        if root.of.kind == TalkKind.close || (root.of.kind == TalkKind.fold && root.of.open): Rectangle {
+            x: 1px; y: root.of.kind == TalkKind.close ? 0px : parent.height - 1px; width: parent.width - 2px; height: 1px; background: Theme.line;
+        }
     }
-    if root.of.kind != TalkKind.older && root.of.kind != TalkKind.end && root.of.kind != TalkKind.question: Rectangle {
-        x: root.left + 14.5px; y: root.of.who != "" ? 60px : 0px; width: 1px; height: max(0px, parent.height - self.y); background: #263232;
+    if root.answers: Rectangle {
+        x: root.left; y: root.above; width: 3px; height: root.height - root.above - root.below;
+        background: root.of.look == TalkLook.latest ? Theme.mint : #4c5f5e;
+        border-top-left-radius: root.of.starts ? 2px : 0px; border-top-right-radius: self.border-top-left-radius;
+        border-bottom-left-radius: root.of.ends ? 2px : 0px; border-bottom-right-radius: self.border-bottom-left-radius;
     }
     box := VerticalLayout {
-        x: root.left + 42px; width: root.wide - 42px; height: self.preferred-height; alignment: start;
-        padding-top: root.of.who != "" ? 24px : 0px;
-        if root.of.who != "": Text { height: 26px; text: root.of.who; color: Theme.fg; font-size: 13px; font-weight: 700; overflow: elide; vertical-alignment: center; }
+        x: root.left; width: root.wide; height: self.preferred-height; alignment: start;
+        padding-top: root.above + (root.card && root.of.starts ? 9px : 0px);
+        padding-bottom: root.below + (root.card && root.of.ends ? 9px : root.work && root.of.ends && !root.pressed ? 7px : 0px);
+        padding-left: root.card ? 14px : root.answers ? 16px : root.work && !root.pressed ? root.step-left + 38px : 0px;
+        padding-right: root.card ? 14px : root.work && !root.pressed ? 10px : 0px;
+        if root.of.who != "": byline := HorizontalLayout {
+            height: 24px; spacing: 8px;
+            private property <color> tint: root.of.look == TalkLook.other ? Theme.purple : root.of.look == TalkLook.answer ? Theme.muted : Theme.mint;
+            VerticalLayout { alignment: center; Icon { commands: root.of.look == TalkLook.mine ? Icons.person : Icons.agent; size: 15px; tint: byline.tint; } }
+            Text { text: root.of.who; color: byline.tint; font-size: 12.5px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: root.of.time; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+        }
 
         if root.words: Rectangle {
             height: words.preferred-height;
@@ -147,12 +251,12 @@ component Line inherits Rectangle {
                 padding-left: root.inset + (root.code ? 12px : 0px) - (root.of.name != "" ? 20px : 0px); padding-right: root.code ? 32px : 0px;
                 padding-top: root.of.follows ? 0px : root.code ? 13px : root.of.kind == TalkKind.heading ? 10px : 4px;
                 padding-bottom: root.of.goes-on ? 0px : root.code ? 13px : 4px;
-                if root.of.name != "": Text { width: 20px; text: root.of.name; color: Theme.muted; font-size: 14px; }
+                if root.of.name != "": Text { width: 20px; text: root.of.name; color: Theme.muted; font-size: 15px; }
                 StyledText {
                     horizontal-stretch: 1;
                     text: root.of.text; selectable: true;
-                    default-color: root.of.quote > 0 ? Theme.muted : root.code ? #cfdbd7 : Theme.fg;
-                    default-font-size: root.of.kind == TalkKind.heading ? 17px : root.code ? 12.5px : 14px;
+                    default-color: root.of.quote > 0 || (root.work && !root.code) ? Theme.muted : root.code ? #cfdbd7 : Theme.fg;
+                    default-font-size: root.work ? (root.code ? 12px : 12.5px) : root.of.kind == TalkKind.heading ? 18px : root.code ? 12.5px : 15px;
                     default-font-family: root.code ? root.mono-face : "Inter";
                     link-color: Theme.mint;
                     selection-background-color: #3f6d5f; selection-foreground-color: #ffffff;
@@ -160,37 +264,75 @@ component Line inherits Rectangle {
                 }
             }
         }
+        if root.of.kind == TalkKind.diff: Rectangle {
+            height: changed-lines.preferred-height;
+            Rectangle {
+                y: root.of.follows ? 0px : 4px; height: parent.height - self.y - (root.of.goes-on ? 0px : 4px); background: #0b1112;
+                border-top-left-radius: root.of.follows ? 0px : 7px; border-top-right-radius: self.border-top-left-radius;
+                border-bottom-left-radius: root.of.goes-on ? 0px : 7px; border-bottom-right-radius: self.border-bottom-left-radius;
+            }
+            if root.of.name == "+" || root.of.name == "-": Rectangle {
+                y: root.of.follows ? 0px : 12px; height: parent.height - self.y - (root.of.goes-on ? 0px : 12px);
+                background: root.of.name == "+" ? #1b3a30 : #3a2523;
+            }
+            changed-lines := HorizontalLayout {
+                width: parent.width; padding-left: 12px; padding-right: 12px;
+                padding-top: root.of.follows ? 1px : 13px; padding-bottom: root.of.goes-on ? 1px : 13px;
+                StyledText {
+                    text: root.of.text; selectable: true; default-font-size: 12px; default-font-family: root.mono-face;
+                    default-color: root.of.name == "@" ? Theme.muted : #cfdbd7;
+                    selection-background-color: #3f6d5f; selection-foreground-color: #ffffff;
+                }
+            }
+        }
         if root.of.kind == TalkKind.rule: Rectangle { height: 21px; Rectangle { height: 1px; background: Theme.line; } }
-        if root.of.kind == TalkKind.note: Text { height: 24px; text: root.of.note; color: Theme.muted; font-size: 12px; vertical-alignment: bottom; overflow: elide; }
-        if root.of.kind == TalkKind.tool: Rectangle {
-            height: 30px;
-            private property <string> pressed-id;
-            tool := Rectangle {
-                x: -7px; width: parent.width + 7px; height: 28px; border-radius: 7px; clip: true;
-                background: touch.has-hover ? Theme.panel : transparent;
-                border-width: tool-keys.has-focus ? 1px : 0px; border-color: Theme.mint;
-                accessible-role: button; accessible-expandable: true; accessible-expanded: root.of.open;
-                accessible-label: root.of.name + " " + root.of.note + (root.of.warns ? ", failed" : "");
-                accessible-action-default => { root.flip(root.of.id); }
-                accessible-action-expand => { root.flip(root.of.id); }
+        if root.of.kind == TalkKind.note: Text { height: 24px; text: root.of.note; color: Theme.muted; font-size: root.work ? 12.5px : 12px; vertical-alignment: center; overflow: elide; }
+        if root.of.kind == TalkKind.cause: Text { height: 22px; text: root.of.note; color: Theme.muted; font-size: 12px; vertical-alignment: top; overflow: elide; }
+        if root.of.kind == TalkKind.fold: folded := Press {
+            height: 34px; of: root.of; flip(id, open) => { root.flip(id, open); } focused => { root.focused(); }
+            name: root.of.name + (root.of.note != "" ? ", " + root.of.note : "");
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px; spacing: 9px;
+                VerticalLayout { alignment: center; Icon { commands: root.of.open ? Icons.chevron : Icons.closed; size: 13px; } }
+                VerticalLayout { alignment: center; Icon { commands: Steps.icon(root.of.icon); size: 15px; } }
+                Text { text: root.of.name; color: folded.hovered ? Theme.fg : #c9d6d2; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                Text { text: root.of.note; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            }
+        }
+        if root.of.kind == TalkKind.step: stepped := Press {
+            private property <color> tint: root.failed ? Theme.amber : root.of.state == TalkState.running ? Theme.purple : root.of.state == TalkState.waits ? Theme.amber : Theme.muted;
+            private property <bool> strong: root.failed || root.of.state == TalkState.running || root.of.state == TalkState.waits;
+            height: 32px; of: root.of; flip(id, open) => { root.flip(id, open); } focused => { root.focused(); }
+            background: self.hovered && !root.failed ? #17202180 : transparent;
+            name: (root.of.name != "" ? root.of.name + " " : "") + root.of.note + (root.of.tag != "" ? ", " + root.of.tag : "");
+            HorizontalLayout {
+                padding-left: root.step-left; padding-right: 10px; spacing: 9px;
+                VerticalLayout { alignment: center; Icon { commands: root.of.open ? Icons.chevron : Icons.closed; size: 13px; } }
+                VerticalLayout { alignment: center; Icon { commands: Steps.icon(root.of.icon); size: 15px; tint: stepped.tint; } }
+                if root.of.tag != "" && root.of.state != TalkState.waits: Text { text: root.of.tag; color: stepped.tint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                 HorizontalLayout {
-                    padding-left: 7px; padding-right: 8px; spacing: 7px;
-                    VerticalLayout { alignment: center; Icon { commands: root.of.open ? Icons.chevron : Icons.closed; size: 13px; } }
-                    Text { text: root.of.name; color: root.of.warns ? Theme.amber : #c9d6d2; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-                    Text { text: root.of.note; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                    if root.of.warns: Text { text: "Failed"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
+                    horizontal-stretch: 1; spacing: 5px;
+                    if root.of.name != "": Text { text: root.of.name; color: stepped.hovered ? Theme.fg : #c9d6d2; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: root.of.note; color: stepped.strong || stepped.hovered ? Theme.fg : Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                 }
-                tool-keys := FocusScope {
-                    key-pressed(event) => {
-                        if event.text == Key.Return || event.text == " " { if !event.repeat { root.flip(root.of.id); } return accept; }
-                        reject
-                    }
-                }
-                touch := TouchArea {
-                    mouse-cursor: pointer;
-                    pointer-event(event) => { if event.kind == PointerEventKind.down { pressed-id = root.of.id; } }
-                    clicked => { if pressed-id == root.of.id { root.flip(root.of.id); } }
-                }
+                if root.of.counts != "": Text { text: root.of.counts; color: Theme.muted; font-size: 12px; font-family: root.mono-face; vertical-alignment: center; }
+                if root.of.state == TalkState.running && root.running != "": Text { text: root.running; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                if root.of.state == TalkState.waits && root.of.tag != "": Text { text: root.of.tag; color: Theme.amber; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+        if root.of.kind == TalkKind.more: HorizontalLayout {
+            alignment: start; padding-bottom: 4px;
+            Press {
+                width: rest.preferred-width + 8px; height: 26px; of: root.of; name: root.of.note; expandable: false; flip(id, open) => { root.flip(id, root.of.note == "Show less"); } focused => { root.focused(); }
+                rest := Text { x: 4px; height: 100%; text: root.of.note; color: parent.hovered ? #adf2d8 : Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+        if root.of.kind == TalkKind.close: closes := Press {
+            height: 32px; of: root.of; name: root.of.note; expandable: false; flip(id, open) => { root.flip(id, true); } focused => { root.focused(); }
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px; spacing: 9px;
+                VerticalLayout { alignment: center; Icon { commands: "M18 15l-6-6-6 6"; size: 13px; } }
+                Text { text: root.of.note; color: closes.hovered ? Theme.fg : Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
             }
         }
         if root.of.kind == TalkKind.reply: HorizontalLayout {
@@ -201,7 +343,7 @@ component Line inherits Rectangle {
             if root.of.reuses: Small { text: "Dismiss"; about: root.of.id; clicked => { root.press(root.of.id, 2); } }
         }
         if root.of.kind == TalkKind.older: HorizontalLayout {
-            padding-top: 18px; alignment: start;
+            padding-top: 18px; padding-bottom: 18px; alignment: start;
             Action { text: root.of.busy ? "Loading…" : "Earlier messages"; enabled: !root.of.busy; clicked => { root.older(); } }
         }
         if root.of.kind == TalkKind.question: Rectangle {
@@ -248,15 +390,16 @@ component Line inherits Rectangle {
                 if root.elsewhere: HorizontalLayout { alignment: start; Action { text: "Open terminal"; icon: Icons.terminal; primary: true; clicked => { root.open-terminal(); } } }
             }
         }
+        if root.of.kind == TalkKind.top: Rectangle { height: 16px; }
         if root.of.kind == TalkKind.end: Rectangle { height: 24px; }
     }
     // In the space at the right of the text.
     if root.of.copies != "": Copy {
-        x: root.left + root.wide; y: root.of.who != "" ? 25px : root.of.kind == TalkKind.heading ? 9px : 2px;
+        x: root.left + root.wide; y: root.above + (root.card ? 9px : root.answers || root.of.kind != TalkKind.heading ? 0px : 9px);
         what: root.of.copies; name: "Copy message"; copy(what) => { root.copy(what); }
     }
     if root.of.copies-code != "": Copy {
-        x: root.left + root.wide - self.width - 5px; y: (root.of.who != "" ? 50px : 0px) + 9px;
+        x: root.left + root.wide - self.width - (root.card ? 19px : root.work ? 15px : 5px); y: root.above + (root.card && root.of.starts ? 9px : 0px) + (root.of.who != "" ? 24px : 0px) + 9px;
         what: root.of.copies-code; name: "Copy code"; copy(what) => { root.copy(what); }
     }
 }
@@ -291,7 +434,7 @@ export component Conversation inherits Rectangle {
     // The newest message is in view, and stays in view.
     out property <bool> at-end: true;
     callback older();
-    callback flip(string);
+    callback flip(string, bool);
     callback press(string, int);
     callback answer(int);
     callback open-link(string);
@@ -299,10 +442,27 @@ export component Conversation inherits Rectangle {
     // How wide a character of code is, for the size of its typeface.
     in property <float> mono-advance: 0.6;
     // How many of them fit in a line.
-    out property <int> columns: max(0, floor((min(root.width - 48px, 850px) - 42px - 44px) / (12.5px * root.mono-advance)));
+    out property <int> columns: max(0, floor((min(root.width - 48px, 720px) - 16px - 44px) / (12.5px * root.mono-advance)));
     callback measured(int);
     changed columns => { root.measured(root.columns); }
     private property <int> starting;
+    // How long the step that runs has been running.
+    in property <string> running;
+    // The first row with a message of the person, and the last one with a failed step. -1: none.
+    in property <int> first-own: -1;
+    in property <int> last-failed: -1;
+    // The message of the person before or after a row, -1 when there is none.
+    callback own(int, bool) -> int;
+    // The row at the top is asked to go on from there. Only the rows know where they are.
+    private property <int> asked-top;
+    private property <bool> goes-down;
+    private property <bool> has-older: root.rows.length > 0 && root.rows[0].kind == TalkKind.older;
+    // It is on a page that is not loaded yet.
+    private property <bool> seeking;
+    private property <int> seeks;
+    // A row that comes to the top once it has its place.
+    private property <int> goal: -1;
+    private property <int> settles;
     callback edited(string);
     callback send();
     callback stop-agent();
@@ -343,26 +503,36 @@ export component Conversation inherits Rectangle {
         input.paste();
         if root.draft == before { root.paste-other(); }
     }
+    pure function jumps(event: KeyEvent) -> bool {
+        return event.modifiers.alt && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.meta && (event.text == Key.UpArrow || event.text == Key.DownArrow);
+    }
     pure function pastes(event: KeyEvent) -> bool {
         return (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && (event.text == "v" || event.text == "V"))
             || (event.modifiers.shift && !event.modifiers.control && event.text == Key.Insert);
     }
     // The last row: its end, or its start when it is larger than the window.
     public function to-end() {
-        root.starting = 0;
+        root.starting = 0; root.seeking = false;
+        root.settles = 0; root.goal = -1;
         root.at-end = true;
         if root.rows.length > 0 { list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant); }
     }
     // Rows come above the first message. The list leaves what it shows in its place when they
     // come before its first visible row, so the button above it goes out of view for that.
     public function before-older() {
-        root.moved = max(0px, list.content-y + 55px);
+        root.moved = max(0px, list.content-y + 73px);
         list.content-y -= root.moved;
     }
-    // `lost`: the first message does not name its author any more, and is less high.
-    public function after-older(lost: bool) {
-        list.content-y = min(0px, list.content-y + root.moved + (lost ? 50px : 0px));
+    // `came`: there is more now, so a search for a message of the person goes on.
+    public function after-older(came: bool) {
+        list.content-y = min(0px, list.content-y + root.moved);
         root.at-end = false;
+        if root.seeking { root.seeking = came; root.seeks = came ? 3 : 0; }
+    }
+    // The rows need a moment to get their places.
+    Timer {
+        interval: 40ms; running: root.seeks > 0;
+        triggered => { root.seeks -= 1; if root.seeks == 0 && root.seeking { root.seeking = false; root.go-to-own(false); } }
     }
     // The list only guesses how high the rows are that it has not shown. The first one is at
     // the top once they are laid out.
@@ -376,9 +546,35 @@ export component Conversation inherits Rectangle {
         interval: 40ms; running: root.starting > 0;
         triggered => { root.starting -= 1; root.to-start(); }
     }
+    // Bring a row to the top.
+    public function go-to(row: int) {
+        root.starting = 0; root.seeking = false;
+        root.at-end = false;
+        root.goal = row;
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+        root.settles = 3;
+    }
+    Timer {
+        interval: 20ms; running: root.settles > 0;
+        triggered => { root.settles -= 1; if root.settles == 0 { root.goal = -1; root.look(); } }
+    }
+    public function go-to-own(next: bool) {
+        if (next && root.at-end) || (!next && root.seeking && root.rows[0].busy) { return; }
+        root.goes-down = next;
+        root.asked-top += 1;
+    }
+    function go-from(top: int) {
+        let row = root.own(root.goal >= 0 ? root.goal : top, root.goes-down);
+        if row >= 0 { root.go-to(row); } else if root.goes-down { root.to-end(); }
+        else if root.has-older { root.at-end = false; root.settles = 0; root.goal = -1; root.seeking = true; root.older(); root.seeking = root.rows[0].busy; }
+        else { root.to-start(); root.starting = 4; }
+    }
+    // A closed group whose first line is above.
+    public function show-row(row: int) { list.ensure-row-visible(row, ScrollBehavior.instant); }
     public function look() { root.at-end = list.content-y <= list.visible-height - list.content-height + 8px; }
     function scroll(by: length) {
-        root.starting = 0;
+        root.starting = 0; root.seeking = false;
+        root.settles = 0; root.goal = -1;
         // A long question first, which has its own few lines.
         if root.asks && root.at-end && root.asked-beyond > 0px {
             let to = clamp(root.asked-y - clamp(by, -60px, 60px), -root.asked-beyond, 0px);
@@ -391,6 +587,7 @@ export component Conversation inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if root.replies && root.pastes(event) { root.paste(); return accept; }
+            if root.jumps(event) { root.go-to-own(event.text == Key.DownArrow); return accept; }
             if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
             if event.text == Key.Escape { root.open-terminal(); return accept; }
             if event.text == Key.PageUp { root.scroll(40px - list.visible-height); return accept; }
@@ -413,12 +610,26 @@ export component Conversation inherits Rectangle {
             scrolled => { root.look(); }
             changed visible-height => { if root.at-end { root.to-end(); } }
             changed visible-width => { if root.at-end { root.to-end(); } }
-            for row in root.rows: Line {
-                of: row; item: root.item; answerable: root.answerable; mono-face: root.mono-face; width: list.visible-width;
+            for row[index] in root.rows: Line {
+                private property <length> top: self.y + list.content-y;
+                private property <bool> tops: self.top <= 1px && self.top + self.height > 1px;
+                private property <int> settles: root.settles;
+                private property <int> asked-top: root.asked-top;
+                changed asked-top => { if self.tops { root.go-from(index); } }
+                changed settles => { if root.goal == index { list.content-y = min(0px, 0px - self.y); } }
+                // The line with the focus stays in view, and a part of the next one, which can get
+                // the focus only there.
+                focused => {
+                    if self.top + self.height + 44px > list.visible-height { list.content-y -= min(self.top + self.height + 44px - list.visible-height, max(0px, self.top)); }
+                    else if self.top < 44px { list.content-y = min(0px, list.content-y + 44px - self.top); }
+                    root.look();
+                }
+                of: row; running: root.running; item: root.item; answerable: root.answerable; mono-face: root.mono-face; width: list.visible-width;
                 room: list.height; asked-y <=> root.asked-y; asked-beyond <=> root.asked-beyond; asked-at <=> root.asked-at; asked <=> root.asked;
                 // The button goes away with the focus that a press gave it.
                 older => { root.older(); root.take-keys(); }
-                flip(id) => { root.flip(id); }
+                // The line at the end of a group goes away with the focus.
+                flip(id, open) => { if row.kind == TalkKind.close { root.take-keys(); } root.flip(id, open); }
                 press(id, what) => { root.press(id, what); }
                 answer(option) => { root.answer(option); }
                 open-link(url) => { root.open-link(url); }
@@ -427,12 +638,19 @@ export component Conversation inherits Rectangle {
             }
         }
         if root.empty != "": Text { x: 30px; y: 0; width: root.width - 60px; height: list.height; text: root.empty; color: Theme.muted; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+        // Over the end of the list, which fades below the buttons.
         if !root.at-end && root.rows.length > 0: Rectangle {
-            y: list.height - 46px; width: 104px; height: 34px;
-            Action { width: 100%; text: "Newest"; icon: Icons.chevron; clicked => { root.to-end(); root.take-keys(); } }
+            y: list.height - self.height; width: list.visible-width; height: 64px;
+            background: @linear-gradient(180deg, #10171800 0%, #101718 45%);
+            HorizontalLayout {
+                y: parent.height - 42px; height: 36px; alignment: center; spacing: 8px;
+                if (root.first-own >= 0 || root.has-older) && list.content-y < -8px: Action { width: self.min-width; text: "Your message"; icon: "M18 15l-6-6-6 6"; clicked => { root.go-to-own(false); root.take-keys(); } }
+                if root.last-failed >= 0: Action { width: self.min-width; text: "Failed"; icon: Steps.icon(TalkIcon.failed); name: "Last failed step"; clicked => { root.go-to(root.last-failed); root.take-keys(); } }
+                Action { width: self.min-width; text: "Newest"; icon: Icons.chevron; clicked => { root.to-end(); root.take-keys(); } }
+            }
         }
         foot := VerticalLayout {
-            x: (root.width - self.width) / 2; y: root.height - self.height; width: min(root.width - 36px, 862px); height: self.preferred-height;
+            x: (root.width - self.width) / 2; y: root.height - self.height; width: min(root.width - 36px, 744px); height: self.preferred-height;
             padding-bottom: 14px; spacing: 7px;
             if root.trouble != "": HorizontalLayout {
                 spacing: 14px;
@@ -500,6 +718,11 @@ export component Conversation inherits Rectangle {
                             // These move through the conversation, not through the few lines here.
                             if event.text == Key.PageUp { root.scroll(40px - list.visible-height); return accept; }
                             if event.text == Key.PageDown { root.scroll(list.visible-height - 40px); return accept; }
+                            if root.jumps(event) { root.go-to-own(event.text == Key.DownArrow); return accept; }
+                            if root.draft == "" && !event.modifiers.control && !event.modifiers.shift {
+                                if event.text == Key.End { root.to-end(); return accept; }
+                                if event.text == Key.Home { root.to-start(); root.starting = 4; return accept; }
+                            }
                             reject
                         }
                     }

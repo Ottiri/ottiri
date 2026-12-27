@@ -35,6 +35,7 @@ import {
   RosterRole,
   Tier as FfiTier,
   Speaker as FfiSpeaker,
+  StepKind as FfiStepKind,
   UpdateSide,
   checkDeviceCode as ffiCheckDeviceCode,
   checkTerminalName as ffiCheckTerminalName,
@@ -48,6 +49,7 @@ import {
   type PendingOpView,
   type ChatEntryView,
   type ChatSenderView,
+  type StepView,
   type GrantorView,
   type RequestedRightView,
   type RightsView,
@@ -100,6 +102,8 @@ import {
   type ChatEvent,
   type ChatItem,
   type ChatState,
+  type ChatStep,
+  type StepKind,
   type ChatSubscription,
   type DeviceStatus,
   type Favourite,
@@ -634,6 +638,25 @@ function status(s: FfiDeviceStatus): DeviceStatus {
   }
 }
 
+const STEP_KINDS: Record<FfiStepKind, StepKind> = {
+  [FfiStepKind.Read]: 'read',
+  [FfiStepKind.Search]: 'search',
+  [FfiStepKind.Run]: 'run',
+  [FfiStepKind.Edit]: 'edit',
+  [FfiStepKind.Write]: 'write',
+  [FfiStepKind.Web]: 'web',
+  [FfiStepKind.WebSearch]: 'web-search',
+  [FfiStepKind.Agent]: 'agent',
+  [FfiStepKind.Wait]: 'wait',
+  [FfiStepKind.Plan]: 'plan',
+  [FfiStepKind.Question]: 'question',
+  [FfiStepKind.Other]: 'other',
+};
+
+function chatStep(s: StepView): ChatStep {
+  return { kind: STEP_KINDS[s.kind] ?? 'other', target: s.target, about: s.about, added: s.added, removed: s.removed };
+}
+
 function chatItem(i: ChatEntryView['item']): ChatItem {
   switch (i.tag) {
     case ChatItemView_Tags.User:
@@ -654,7 +677,10 @@ function chatItem(i: ChatEntryView['item']): ChatItem {
         summary: i.inner.summary,
         input: i.inner.input,
         truncated: i.inner.truncated,
+        ...(i.inner.step ? { step: chatStep(i.inner.step) } : {}),
       };
+    case ChatItemView_Tags.CommandFailed:
+      return { kind: 'command-failed', command: i.inner.command };
     default:
       return {
         kind: 'tool-result',
@@ -662,6 +688,7 @@ function chatItem(i: ChatEntryView['item']): ChatItem {
         text: i.inner.text,
         error: i.inner.error,
         truncated: i.inner.truncated,
+        ...(i.inner.declined ? { declined: true } : {}),
       };
   }
 }

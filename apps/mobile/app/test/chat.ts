@@ -1,4 +1,4 @@
-import type { ChatEntry, ChatItem, ChatSender } from '../src/ring/types';
+import type { ChatEntry, ChatItem, ChatSender, ChatStep, StepKind } from '../src/ring/types';
 
 let n = 0;
 
@@ -20,3 +20,6 @@ export const call = (c: string, name: string, summary: string, id?: string, inpu
   entry({ kind: 'tool-call', call: c, name, summary, input, truncated: false }, id);
 export const result = (c: string | undefined, text: string, error = false, id?: string) =>
   entry({ kind: 'tool-result', call: c, text, error, truncated: false }, id);
+/** A call as a Host of today describes it: its id is also the call's. */
+export const step = (id: string, kind: StepKind, target: string, over: Partial<ChatStep> = {}, input?: string) =>
+  entry({ kind: 'tool-call', call: id, name: 'Tool', summary: target, input, truncated: false, step: { kind, target, ...over } }, id);

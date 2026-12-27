@@ -2096,7 +2096,7 @@ impl HostHandle {
                 terminal,
                 gen,
                 before,
-                limit: None,
+                limit: Some(ottiri_protocol::msg::CHAT_PAGE_MAX),
             },
             &[ottiri_protocol::cap::SESSION_STREAM],
             crate::conversation::UNSUPPORTED,

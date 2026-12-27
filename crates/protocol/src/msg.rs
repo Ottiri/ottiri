@@ -717,13 +717,15 @@ pub const CHAT_PAGE_MAX_BYTES: usize = 256 * 1024;
 /// The most characters (Unicode scalar values) of a user or agent text.
 pub const CHAT_TEXT_MAX_CHARS: usize = 32 * 1024;
 /// The most characters of a tool call's input (compact JSON or raw text).
-pub const CHAT_TOOL_INPUT_MAX_CHARS: usize = 2048;
+pub const CHAT_TOOL_INPUT_MAX_CHARS: usize = 4096;
 /// The most characters of a tool result's text.
 pub const CHAT_TOOL_RESULT_MAX_CHARS: usize = 4096;
 /// The most characters of a tool's name and of a call id.
 pub const CHAT_TOOL_NAME_MAX_CHARS: usize = 128;
 /// The most characters of a tool call's one-line summary.
 pub const CHAT_TOOL_SUMMARY_MAX_CHARS: usize = 200;
+/// The most characters of a [`Step`]'s `target`, and of its `about`.
+pub const CHAT_STEP_TEXT_MAX_CHARS: usize = 400;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -767,8 +769,22 @@ pub enum ChatItem {
         input: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        /// The same call for people. Absent from a Daemon before 0.3.12, and when this side does
+        /// not know the kind.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_step"
+        )]
+        step: Option<Step>,
     },
+    /// A command that the agent ran did not succeed. Codex notes that apart from the call, and
+    /// names no call: it belongs to the newest call before it that holds `command` (one line,
+    /// at most [`CHAT_STEP_TEXT_MAX_CHARS`]), else to the newest call before it. A client that
+    /// does not know this kind skips it.
+    CommandFailed { command: String },
     /// A tool's output, cut to [`CHAT_TOOL_RESULT_MAX_CHARS`]; `error` when the tool failed.
+    /// `declined`: it did not run, or not to its end, because the person said no or stopped it.
     ToolResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
@@ -777,7 +793,57 @@ pub enum ChatItem {
         error: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        declined: bool,
     },
+}
+
+/// What a tool call does, in terms that every agent shares.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub kind: StepKind,
+    /// The files (whole paths, `, ` between them), the command on one line, the words searched
+    /// for, the address, or the name of another tool.
+    pub target: String,
+    /// What the agent said that it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// How many lines an `edit` or `write` adds and removes. The call's `input` is then the
+    /// change itself: each line starts with `+`, `-` or a space, or with `@` for the file or
+    /// place that follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum StepKind {
+    Read,
+    Search,
+    Run,
+    Edit,
+    Write,
+    /// Opened a web page.
+    Web,
+    WebSearch,
+    /// Gave work to another agent of its own.
+    Agent,
+    /// Waited for something that runs.
+    Wait,
+    /// Wrote down its plan.
+    Plan,
+    /// Asked the person.
+    Question,
+    Other,
+}
+
+/// A step this side cannot read (a newer kind) reads as absent; the call itself stays.
+fn lenient_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Step>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// A [`ChatItem`] with its place in the conversation. `id` is unique within a subscription's
@@ -2481,6 +2547,13 @@ mod tests {
                     summary: "npm test".into(),
                     input: Some(r#"{"command":"npm test"}"#.into()),
                     truncated: false,
+                    step: Some(Step {
+                        kind: StepKind::Run,
+                        target: "npm test".into(),
+                        about: None,
+                        added: None,
+                        removed: None,
+                    }),
                 },
             },
             ChatEntry {
@@ -2491,6 +2564,7 @@ mod tests {
                     text: "3 passed".into(),
                     error: true,
                     truncated: true,
+                    declined: false,
                 },
             },
             ChatEntry {
@@ -2522,7 +2596,7 @@ mod tests {
                 concat!(
                     r#"{{"t":"session.append","terminal":"{}","gen":2,"reset":true,"session":"s1","items":["#,
                     r#"{{"id":"2:0","atMs":1700000000000,"kind":"user","text":"fix it"}},"#,
-                    r#"{{"id":"2:90.1","kind":"tool-call","call":"toolu_1","name":"Bash","summary":"npm test","input":"{{\"command\":\"npm test\"}}"}},"#,
+                    r#"{{"id":"2:90.1","kind":"tool-call","call":"toolu_1","name":"Bash","summary":"npm test","input":"{{\"command\":\"npm test\"}}","step":{{"kind":"run","target":"npm test"}}}},"#,
                     r#"{{"id":"2:200","kind":"tool-result","call":"toolu_1","text":"3 passed","error":true,"truncated":true}},"#,
                     r#"{{"id":"2:300","kind":"agent","text":"Done.","truncated":true}}],"before":12}}"#
                 ),
@@ -2582,6 +2656,7 @@ mod tests {
             7,
             {"kind":"agent","text":"no id"},
             {"id":"1:3","kind":"tool-result","text":"out","future":true},
+            {"id":"1:4","kind":"tool-call","name":"x","summary":"y","step":{"kind":"newer","target":"z"}},
         ]);
         let raw = json!({"t":"session.append","terminal":id,"gen":1,"reset":false,
                          "session":"s","items":items});
@@ -2591,14 +2666,19 @@ mod tests {
             panic!()
         };
         let ids: Vec<_> = got.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["1:0", "1:3"]);
+        assert_eq!(ids, ["1:0", "1:3", "1:4"]);
+        assert!(matches!(
+            &got[2].item,
+            ChatItem::ToolCall { step: None, .. }
+        ));
         assert_eq!(
             got[1].item,
             ChatItem::ToolResult {
                 call: None,
                 text: "out".into(),
                 error: false,
-                truncated: false
+                truncated: false,
+                declined: false
             }
         );
         let page: SessionPage =

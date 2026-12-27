@@ -163,6 +163,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `agents.py` | Agents, their status and prompts | Claude Code, Codex, Pi |
 | `asks.py` | Permission prompts in the Inbox | Claude Code, Codex |
 | `conversation.py`, `conversation_input.py` | The Conversation view | Claude Code, Codex |
+| `steps.py` | The steps of an agent in the Conversation: folded, opened, failed, running | Claude Code, Codex |
 | `access.py`, `options.py`, `search.py` | Agent access, startup options, search | Claude Code |
 | `attention.py VIEWER DAEMON SERVER` | Desktop notifications | Claude Code, the example `notification_server` |
 | `status.py DAEMON` | Status that is read from the screen | Claude Code, Codex |

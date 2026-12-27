@@ -20,6 +20,7 @@ jest.mock('ottiri-ffi', () => {
     AgentState: { Working: 0, NeedsYou: 1, Finished: 2, Ended: 3 },
     KeyProtection: { StrongBox: 0, Tee: 1, SecureEnclave: 2, Software: 3 },
     RosterRole: { Desktop: 0, Daemon: 1, Mobile: 2 },
+    StepKind: { Read: 0, Search: 1, Run: 2, Edit: 3, Write: 4, Web: 5, WebSearch: 6, Agent: 7, Wait: 8, Plan: 9, Question: 10, Other: 11 },
     DeviceStatus_Tags: tags(['Unpaired', 'Paired', 'KeysUnavailable']),
     PresenceView_Tags: tags(['Online', 'NeverConnected', 'Closed', 'Unreachable', 'Unknown']),
     Link_Tags: tags(['Idle', 'Connecting', 'Connected', 'Waiting', 'Removed', 'Stopped']),

@@ -16,6 +16,7 @@ jest.mock('ottiri-ffi', () => {
     KeyProtection: { StrongBox: 0, Tee: 1, SecureEnclave: 2, Software: 3 },
     RosterRole: { Desktop: 0, Daemon: 1, Mobile: 2 },
     Speaker: { User: 0, Agent: 1 },
+    StepKind: { Read: 0, Search: 1, Run: 2, Edit: 3, Write: 4, Web: 5, WebSearch: 6, Agent: 7, Wait: 8, Plan: 9, Question: 10, Other: 11 },
     UpdateSide: { App: 0, Daemon: 1 },
     UsageRead: { StatuslineSetup: 0, ClaudeRateLimits: 1, CodexUsage: 2 },
     FfiError: { instanceOf: () => false },

@@ -27,12 +27,16 @@ import {
   replyGate,
   senderA11y,
   senderLabel,
+  wantsMore,
   type ChatModel,
   type ChatRow,
   type PendingReply,
 } from '../../../ui/chat';
 import { agentName, findTerminal } from '../../../ui/inbox';
+import { Icon, type IconName } from '../../../ui/Icon';
 import { Markdown } from '../../../ui/Markdown';
+import type { AgentNow } from '../../../ui/steps';
+import { StepsCard } from '../../../ui/StepsCard';
 import { artifactRoute, terminalViewAvailable, terminalViewRoute } from '../../../ui/routes';
 import { OpenArtifact } from '../../../ui/artifacts';
 import { NewArtifact } from '../../../ui/NewArtifact';
@@ -119,6 +123,14 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
 
   const [model, dispatch] = useReducer(chatReducer, initialChat);
   const sub = useRef<ChatSubscription | null>(null);
+
+  const { works, asks, cwd } = {
+    // The turn is over while it only waits for its own background work.
+    works: t?.agentStatus === 'working' && !t.background,
+    asks: t?.agentStatus === 'needs-you' || !!t?.prompt,
+    cwd: t?.cwd ?? '',
+  };
+  const now = useMemo<AgentNow>(() => ({ works, asks, cwd }), [works, asks, cwd]);
 
   // Following only while this screen has the focus; what it showed stays.
   useFocusEffect(
@@ -250,7 +262,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
         model={model}
         pending={pending}
         agent={agent}
-        working={t.agentStatus === 'working'}
+        now={now}
         onOlder={loadOlder}
         replies={replies}
       />
@@ -275,7 +287,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
         model={model}
         pending={pending}
         agent={agent}
-        working={t.agentStatus === 'working'}
+        now={now}
         onOlder={loadOlder}
         replies={replies}
       />
@@ -393,40 +405,83 @@ function Conversation({
   model,
   pending,
   agent,
-  working,
+  now,
   onOlder,
   replies,
 }: {
   model: ChatModel;
   pending: PendingReply[];
   agent: string;
-  working: boolean;
+  now: AgentNow;
   onOlder: (retry?: boolean) => void;
   replies: Replies;
 }) {
   const { palette } = useAppearance();
   const styles = stylesFor(palette);
-  const conv = useMemo(() => chatRows(model.entries, working), [model.entries, working]);
+  const conv = useMemo(() => chatRows(model.entries, now, model.hasOlder), [model.entries, now, model.hasOlder]);
   // This phone's replies after the conversation, the newest first (an inverted list).
   const rows = useMemo<Item[]>(
     () => [...pending.map((p) => ({ kind: 'pending' as const, key: `pending-${p.key}`, p })).reverse(), ...conv],
     [pending, conv],
   );
-  // A page with nothing to show (its scan found no message) but older history: an empty
-  // list never reaches its end, so ask for the older page right away.
-  const empty = rows.length === 0;
+  // A page can fold into a few lines, or show nothing at all: a list that does not grow never
+  // reaches its end again, so ask for the older page right away.
+  const more = wantsMore(model, conv);
   useEffect(() => {
-    if (empty) {
+    if (more) {
       // Stops by itself after a failure (canLoadOlder): only a successful page continues.
       onOlder();
     }
-  }, [empty, onOlder]);
+  }, [more, model.entries, onOlder]);
   const list = useRef<FlatList<Item>>(null);
   // The newest row when the user scrolled away from it; a newer one shows the button.
   const [seenNewest, setSeenNewest] = useState<string | null>(null);
-  const newest = rows[0]?.key ?? null;
+  // More steps come into the card that is there: the last entry says that something is new.
+  const newest = pending.at(-1)?.key ?? model.entries.at(-1)?.id ?? null;
+  // What is open, by name. It outlives a row that scrolled away.
+  const { preferences } = useChatPreferences();
+  const [flipped, setFlipped] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const said = useCallback((id: string) => flipped.get(id), [flipped]);
+  const expand = preferences.expandTools;
+  // The list counts from its newest end, so what opens in a card would push the pressed line
+  // up. The list moves by as much as the card grew.
+  const offset = useRef(0);
+  const seen = useRef(0);
+  const goal = useRef<number | null>(null);
+  const heights = useRef(new Map<string, number>());
+  const pressed = useRef<string | null>(null);
+  const flip = useCallback((key: string, ids: string[], open: boolean, below: boolean) => {
+    pressed.current = below ? key : null;
+    setFlipped((cur) => new Map([...cur, ...ids.map((id) => [id, open] as const)]));
+  }, []);
+  const measured = useCallback((key: string, height: number) => {
+    const grown = height - (heights.current.get(key) ?? height);
+    heights.current.set(key, height);
+    if (pressed.current === key && grown !== 0) {
+      pressed.current = null;
+      const to = Math.max(0, offset.current + grown);
+      offset.current = to;
+      goal.current = to;
+      // The first can come before the taller card is on the screen, and then ends at the old
+      // length of the list: again until the list is there.
+      const move = (tries: number) => {
+        if (goal.current !== to) {
+          return;
+        }
+        list.current?.scrollToOffset({ offset: to, animated: false });
+        if (tries > 0 && Math.abs(seen.current - to) > 1) {
+          requestAnimationFrame(() => move(tries - 1));
+        } else {
+          goal.current = null;
+        }
+      };
+      move(30);
+    }
+  }, []);
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      seen.current = e.nativeEvent.contentOffset.y;
+      offset.current = goal.current ?? seen.current;
       const up = e.nativeEvent.contentOffset.y > SCROLLED_UP;
       setSeenNewest((cur) => (up ? (cur ?? newest) : null));
     },
@@ -437,10 +492,20 @@ function Conversation({
     ({ item }: { item: Item }) =>
       item.kind === 'pending' ? (
         <PendingRow p={item.p} replies={replies} />
+      ) : item.kind === 'steps' ? (
+        <View testID={`chat-card-${item.key}`} onLayout={(e) => measured(item.key, e.nativeEvent.layout.height)}>
+          <StepsCard
+            steps={item.steps}
+            cwd={now.cwd}
+            said={said}
+            expand={expand}
+            flip={(ids, open, below) => flip(item.key, ids, open, below)}
+          />
+        </View>
       ) : (
         <Row row={item} agent={agent} />
       ),
-    [agent, working, replies],
+    [agent, now.cwd, replies, said, expand, flip, measured],
   );
   const footer = model.loadingOlder ? (
     <Note testID="chat-loading-older" text={strings.chat.loadingOlder} />
@@ -465,7 +530,11 @@ function Conversation({
         onEndReached={() => onOlder()}
         onEndReachedThreshold={0.5}
         onScroll={onScroll}
-        scrollEventThrottle={100}
+        scrollEventThrottle={16}
+        // The finger decides.
+        onScrollBeginDrag={() => {
+          goal.current = null;
+        }}
         ListFooterComponent={footer}
         contentContainerStyle={styles.list}
         // With the keyboard open, a tap on a reply's Cancel, Edit or Try again acts at once
@@ -489,14 +558,12 @@ function Conversation({
   );
 }
 
-const Row = memo(function Row({ row, agent }: { row: ChatRow; agent: string }) {
+const Row = memo(function Row({ row, agent }: { row: Exclude<ChatRow, { kind: 'steps' }>; agent: string }) {
   switch (row.kind) {
     case 'user':
       return <UserRow row={row} />;
     case 'agent':
       return <AgentRow row={row} agent={agent} />;
-    case 'tool':
-      return <ToolRow row={row} />;
     case 'stopped':
       return <StoppedRow />;
   }
@@ -601,6 +668,22 @@ function Truncated({ id }: { id: string }) {
   );
 }
 
+/** Who said it, and when. */
+function Byline({ icon, name, color, atMs }: { icon: IconName; name: string; color: string; atMs?: number }) {
+  const { palette } = useAppearance();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <Icon name={icon} size={15} color={color} />
+      <Text style={{ flex: 1, fontSize: 13, fontWeight: '600', color }}>{name}</Text>
+      {atMs !== undefined ? (
+        <Text style={{ fontSize: 13, color: palette.text2 }}>
+          {new Date(atMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 function UserRow({ row }: { row: Extract<ChatRow, { kind: 'user' }> }) {
   const { palette } = useAppearance();
   const styles = stylesFor(palette);
@@ -629,6 +712,7 @@ function UserRow({ row }: { row: Extract<ChatRow, { kind: 'user' }> }) {
   return (
     <View testID={`chat-user-${row.key}`} accessible accessibilityLabel={strings.chat.a11y.user(text)} style={styles.userWrap}>
       <View style={styles.user}>
+        <Byline icon="person" name={strings.chat.you} color={palette.accentText} atMs={row.atMs} />
         <Text selectable style={styles.userText}>
           {text}
         </Text>
@@ -645,7 +729,14 @@ function AgentRow({ row, agent }: { row: Extract<ChatRow, { kind: 'agent' }>; ag
   const head = useMemo(() => collapsed(row.text), [row.text]);
   const text = head !== null && !open ? head : row.text;
   return (
-    <View testID={`chat-agent-${row.key}`} accessibilityLabel={strings.chat.a11y.agent(agent, row.text)} style={styles.agent}>
+    <View
+      testID={`chat-agent-${row.key}`}
+      accessibilityLabel={strings.chat.a11y.agent(agent, row.text)}
+      style={[styles.agent, row.answer ? styles.answer : null, row.answer === 'latest' ? { borderLeftColor: palette.accent } : null]}
+    >
+      {row.answer ? (
+        <Byline icon="agent" name={strings.chat.answer(agent)} color={row.answer === 'latest' ? palette.accentText : palette.text2} />
+      ) : null}
       <Markdown text={text} />
       {head !== null ? (
         <Pressable testID={`chat-more-${row.key}`} accessibilityRole="button" onPress={() => setOpen(!open)}>
@@ -653,72 +744,6 @@ function AgentRow({ row, agent }: { row: Extract<ChatRow, { kind: 'agent' }>; ag
         </Pressable>
       ) : null}
       {row.truncated ? <Truncated id={row.key} /> : null}
-    </View>
-  );
-}
-
-function toolDetails(input: string | undefined): { label: string; value: string }[] {
-  if (!input) return [];
-  try {
-    const value: unknown = JSON.parse(input);
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      return Object.entries(value).map(([key, value]) => ({
-        label: key.replace(/_/g, ' '), value: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
-      }));
-    }
-  } catch { /* Plain-text tool input is already useful. */ }
-  return [{ label: '', value: input }];
-}
-
-function ToolRow({ row }: { row: Extract<ChatRow, { kind: 'tool' }> }) {
-  const { palette } = useAppearance();
-  const styles = stylesFor(palette);
-  const { preferences } = useChatPreferences();
-  const [open, setOpen] = useState(preferences.expandTools);
-  const details = useMemo(() => toolDetails(row.input), [row.input]);
-  const state = row.error ? strings.chat.tool.failed : row.running ? strings.chat.tool.running : '';
-  const label = row.name ? `${row.name} · ${row.summary}` : (row.output ?? '').split('\n')[0];
-  return (
-    <View style={styles.toolWrap}>
-      <Pressable
-        testID={`chat-tool-${row.key}`}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={strings.chat.a11y.tool(row.name, row.summary, state)}
-        onPress={() => setOpen(!open)}
-        style={[styles.tool, row.error ? styles.toolError : null]}
-      >
-        <Text style={styles.toolText} numberOfLines={1}>
-          {open ? '▾ ' : '▸ '}{label}
-        </Text>
-        {state ? (
-          <Text testID={`chat-tool-state-${row.key}`} style={row.error ? styles.failed : styles.running}>
-            {state}
-          </Text>
-        ) : null}
-      </Pressable>
-      {open ? (
-        <View testID={`chat-tool-detail-${row.key}`} style={styles.toolDetail}>
-          {row.input !== undefined ? (
-            <>
-              <Text style={styles.toolLabel}>{strings.chat.tool.input}</Text>
-              {details.map(({ label, value }, index) => <View key={index} style={{ gap: 4 }}>
-                {label ? <Text style={styles.toolLabel}>{label}</Text> : null}
-                <Text selectable style={styles.mono}>{value}</Text>
-              </View>)}
-            </>
-          ) : null}
-          {row.output !== undefined ? (
-            <>
-              <Text style={styles.toolLabel}>{strings.chat.tool.output}</Text>
-              <Text selectable style={styles.mono}>
-                {displayText(row.output)}
-              </Text>
-            </>
-          ) : null}
-          {row.inputTruncated || row.outputTruncated ? <Truncated id={row.key} /> : null}
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -746,8 +771,8 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   start: { paddingVertical: 12, color: palette.text2, textAlign: 'center', fontSize: 12 },
   list: { padding: 12, gap: 10 },
   userWrap: { alignItems: 'flex-end', gap: 2 },
-  user: { maxWidth: '85%', backgroundColor: palette.userBubble, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 12 },
-  userText: { color: palette.userText, fontSize: 15, lineHeight: 21 },
+  user: { width: '85%', gap: 4, backgroundColor: palette.userBubble, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 },
+  userText: { color: palette.userText, fontSize: 16, lineHeight: 24 },
   fromBubble: {
     maxWidth: '85%',
     gap: 4,
@@ -759,34 +784,16 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
     paddingVertical: 10,
   },
   fromLabel: { color: palette.access, fontSize: 12, fontWeight: '600' },
-  fromText: { color: palette.text, fontSize: 15, lineHeight: 21 },
+  fromText: { color: palette.text, fontSize: 16, lineHeight: 24 },
   pending: { opacity: 0.75 },
   pendingPhoto: { width: 120, height: 120, borderRadius: 12, backgroundColor: palette.surface2 },
   pendingState: { color: palette.text2, fontSize: 12, textAlign: 'right', maxWidth: '85%' },
   pendingWarn: { color: palette.accentText, fontSize: 12, textAlign: 'right', maxWidth: '85%' },
   pendingActions: { flexDirection: 'row', gap: 16 },
   agent: { gap: 4 },
+  answer: { borderLeftWidth: 3, borderLeftColor: palette.border, paddingLeft: 12 },
   link: { minHeight: 48, color: palette.accent, paddingVertical: 12 },
   truncated: { color: palette.accentText, fontSize: 12 },
-  toolWrap: { gap: 4 },
-  tool: { minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    alignSelf: 'flex-start',
-    maxWidth: '100%',
-    backgroundColor: palette.code,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 12,
-  },
-  toolError: { backgroundColor: palette.dangerTint },
-  toolText: { fontFamily: MONO, fontSize: 13, color: palette.text, flexShrink: 1 },
-  running: { fontSize: 12, color: palette.accentText },
-  failed: { fontSize: 12, color: palette.danger },
-  toolDetail: { backgroundColor: palette.surface2, borderRadius: 6, padding: 8, gap: 4 },
-  toolLabel: { fontSize: 12, fontWeight: '600', color: palette.text2 },
-  mono: { fontFamily: MONO, fontSize: 12, color: palette.text },
   jump: {
     position: 'absolute',
     bottom: 16,

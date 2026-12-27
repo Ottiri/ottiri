@@ -235,12 +235,24 @@ impl Shown {
                     }
                 }
                 ChatItem::Agent { text, .. } | ChatItem::ToolResult { text, .. } => self.text(text),
-                ChatItem::ToolCall { summary, input, .. } => {
+                ChatItem::ToolCall {
+                    summary,
+                    input,
+                    step,
+                    ..
+                } => {
                     self.text(summary);
                     if let Some(i) = input.as_mut() {
                         self.text(i);
                     }
+                    if let Some(s) = step.as_mut() {
+                        self.text(&mut s.target);
+                        if let Some(a) = s.about.as_mut() {
+                            self.text(a);
+                        }
+                    }
                 }
+                ChatItem::CommandFailed { command } => self.text(command),
             }
         }
     }

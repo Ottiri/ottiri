@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     conversation::Thread,
     hosts::Heard,
+    steps::Now,
     talks::{self, Talks},
 };
 use ottiri_protocol::{
@@ -78,6 +79,11 @@ pub(super) struct Conversing {
     due: bool,
     saving: bool,
     prompt: String,
+    /// What the agent on the screen is at.
+    now: Now,
+    /// When the step that runs began, on the clock of its Host.
+    runs_since: Option<u64>,
+    ticks: bool,
 }
 
 impl Conversing {
@@ -180,6 +186,17 @@ impl App {
             ui.invoke_talk_write(draft.map(|talk| talk.draft.as_str()).unwrap_or("").into());
             post(App::complete);
         }
+        talk.now = Now {
+            works: info.is_some_and(|info| {
+                info.exit_code.is_none()
+                    && info.agent_status == Some(AgentStatus::Working)
+                    && info.background.is_none()
+            }),
+            asks: info.is_some_and(|info| {
+                info.permission_prompt.is_some() || info.agent_status == Some(AgentStatus::NeedsYou)
+            }),
+            cwd: info.map(|info| info.spec.cwd.clone()).unwrap_or_default(),
+        };
         let mut elsewhere = false;
         let gate = match info {
             _ if !online => "Its Host is offline",
@@ -357,6 +374,7 @@ impl App {
             false => String::new(),
         };
         let rows = self.rows(&talk, &key, &agent);
+        talk.runs_since = talk.thread.runs_since(&talk.now);
         let new_prompt = asks && talk.prompt != prompt;
         talk.prompt = prompt;
         ui.set_talk_trouble(match &talk.failed {
@@ -376,7 +394,9 @@ impl App {
         ui.set_talk_why(kept.why.as_str().into());
         drop(talk);
         let at_end = ui.get_talk_at_end();
-        let changed = splice(&self.talk_rows, rows);
+        let few = (rows.len(), rows.iter().any(own));
+        let changed = self.set_rows(rows);
+        self.tick();
         // Nobody who reads a long question is moved without a reason.
         if to_end || new_prompt || (at_end && changed) {
             ui.invoke_talk_to_end();
@@ -392,13 +412,17 @@ impl App {
                 });
             }
         }
+        // Steps fold, so a page of them can be one line in an empty view.
+        if online && self.talk.borrow_mut().thread.wants_more(few.0, few.1) {
+            self.load_older();
+        }
     }
 
     /// The thread, what is not in it yet, and the question that the agent asks.
     fn rows(&self, talk: &Conversing, key: &Key, agent: &str) -> Vec<TalkRow> {
         let kept = talk.talks.get(key);
         let replies = kept.map(|talk| talk.replies.as_slice()).unwrap_or_default();
-        let mut rows = talk.thread.rows(agent, replies);
+        let mut rows = talk.thread.rows(agent, &talk.now, replies);
         let item = self.ui.get_talk_item();
         if !item.prompt.is_empty() && item.online {
             rows.pop_if(|row| row.kind == TalkKind::End);
@@ -853,11 +877,15 @@ impl App {
         }
     }
 
-    pub(super) fn flip_tool(&self, id: &str) {
+    pub(super) fn flip_tool(&self, id: &str, open: bool) {
         self.activity();
-        self.talk.borrow_mut().thread.flip(id);
+        let closed = self.talk.borrow_mut().thread.flip(id, open);
         // The line that was pressed stays where it is.
         self.show_rows_in_place();
+        // Of a group that was closed at its end, the first line can be above.
+        if closed && let Some(row) = self.talk_rows.iter().position(|row| row.id == id) {
+            self.ui.invoke_talk_show_row(row as i32);
+        }
         Self::look_again();
     }
 
@@ -874,11 +902,55 @@ impl App {
             let Some(key) = &talk.of else { return };
             self.rows(&talk, key, &self.ui.get_session_kind())
         };
-        splice(&self.talk_rows, rows);
+        self.set_rows(rows);
+    }
+
+    /// Show `rows`, and say where the buttons over the list lead. Whether anything changed.
+    fn set_rows(&self, rows: Vec<TalkRow>) -> bool {
+        let place = |at: Option<usize>| at.map_or(-1, |at| at as i32);
+        let failed = |row: &TalkRow| row.kind == TalkKind::Step && row.state == TalkState::Failed;
+        self.ui.set_talk_first_own(place(rows.iter().position(own)));
+        self.ui
+            .set_talk_last_failed(place(rows.iter().rposition(failed)));
+        splice(&self.talk_rows, rows)
+    }
+
+    /// The row of the person's message before or after another one. -1: there is none.
+    pub(super) fn own_message(&self, row: i32, next: bool) -> i32 {
+        let mut rows = self.talk_rows.iter().zip(0..);
+        let found = match next {
+            true => rows.find(|(it, at)| *at > row && own(it)),
+            false => rows
+                .take_while(|(_, at)| *at < row)
+                .filter(|it| own(&it.0))
+                .last(),
+        };
+        found.map_or(-1, |it| it.1)
+    }
+
+    /// Say how long the step that runs has been running, each second.
+    fn tick(&self) {
+        let mut talk = self.talk.borrow_mut();
+        let since = talk.runs_since.filter(|_| self.conversing());
+        let text = since.map(|since| lasted(now().saturating_sub(since)));
+        self.ui
+            .set_talk_running(text.unwrap_or_default().as_str().into());
+        if since.is_some() && !std::mem::replace(&mut talk.ticks, true) {
+            slint::Timer::single_shot(Duration::from_secs(1), || {
+                post(|app| {
+                    app.talk.borrow_mut().ticks = false;
+                    app.tick();
+                });
+            });
+        }
     }
 
     pub(super) fn older(&self) {
         self.activity();
+        self.load_older();
+    }
+
+    fn load_older(&self) {
         let mut talk = self.talk.borrow_mut();
         let Some((key, follower)) = talk
             .followed
@@ -898,6 +970,11 @@ impl App {
                 if !app.talk.borrow().follows(follower) {
                     return;
                 }
+                // Who is at the end stays there. Everybody else keeps the line they read.
+                if app.ui.get_talk_at_end() {
+                    app.take_older(asked, page);
+                    return app.show_thread(false);
+                }
                 app.ui.invoke_talk_before_older();
                 slint::Timer::single_shot(PLACED, move || {
                     post(move |app| app.show_older(follower, asked, page));
@@ -906,43 +983,67 @@ impl App {
         });
     }
 
+    /// Whether it brought anything.
+    fn take_older(&self, asked: (u64, u64), page: Result<SessionPage, HostError>) -> bool {
+        if let Err(error) = &page
+            && error.message != ottiri_protocol::msg::SESSION_CHANGED
+        {
+            self.hint(&format!("Earlier messages not loaded: {}", error.message));
+        }
+        let page = page.ok();
+        let came = page.is_some();
+        self.talk.borrow_mut().thread.older(asked, page);
+        came
+    }
+
     fn show_older(&self, follower: Uuid, asked: (u64, u64), page: Result<SessionPage, HostError>) {
+        if !self.talk.borrow().follows(follower) {
+            return;
+        }
+        let came = self.take_older(asked, page);
         let rows = {
-            let mut talk = self.talk.borrow_mut();
-            if !talk.follows(follower) {
-                return;
-            }
-            if let Err(error) = &page
-                && error.message != ottiri_protocol::msg::SESSION_CHANGED
-            {
-                self.hint(&format!("Earlier messages not loaded: {}", error.message));
-            }
-            talk.thread.older(asked, page.ok());
-            let Some(key) = talk.of.clone() else { return };
-            self.rows(&talk, &key, &self.ui.get_session_kind())
+            let talk = self.talk.borrow();
+            let Some(key) = &talk.of else { return };
+            self.rows(&talk, key, &self.ui.get_session_kind())
         };
-        let named = |row: Option<TalkRow>| row.is_some_and(|row| !row.who.is_empty());
-        let was = named(self.talk_rows.row_data(1));
-        let first = put_before(&self.talk_rows, rows);
-        let lost = was && !named(self.talk_rows.row_data(first));
-        self.ui.invoke_talk_after_older(lost);
+        put_before(&self.talk_rows, &rows);
+        self.set_rows(rows);
+        self.ui.invoke_talk_after_older(came);
         Self::look_again();
     }
 }
 
-/// Bring a model up to date whose first row is a button, for more rows above the others. Its
-/// other rows stay the same items, so that the list keeps them where they are.
-/// Where the one that was the first below the button is now.
-fn put_before(model: &VecModel<TalkRow>, rows: Vec<TalkRow>) -> usize {
-    let first = (rows.len() + 1).saturating_sub(model.row_count());
-    if (2..=rows.len()).contains(&first) {
-        for (index, row) in rows[..first].iter().enumerate() {
-            model.insert(index, row.clone());
-        }
-        model.remove(first);
+/// Put the rows that are new above the others into a model whose first row is one of its own.
+/// The others stay the same items, so that the list keeps them where they are. The first group
+/// of steps can have become part of a longer one: `splice` brings that up to date.
+fn put_before(model: &VecModel<TalkRow>, rows: &[TalkRow]) {
+    let old: Vec<_> = model.iter().collect();
+    let ends = old.iter().rev().zip(rows.iter().rev());
+    let same = ends.take_while(|(a, b)| a == b).count();
+    if same == 0 || old.len() == rows.len() {
+        return;
     }
-    splice(model, rows);
-    first
+    let (gone, new) = (old.len() - same, rows.len() - same);
+    for (index, row) in rows[..new].iter().enumerate() {
+        model.insert(index, row.clone());
+    }
+    for _ in 0..gone {
+        model.remove(new);
+    }
+}
+
+/// Where a message of the person starts.
+fn own(row: &TalkRow) -> bool {
+    row.starts && row.look == TalkLook::Mine
+}
+
+/// "0:07", "12:40" or "1:02:03".
+fn lasted(ms: u64) -> String {
+    let (minutes, seconds) = (ms / 60_000, ms / 1000 % 60);
+    match minutes / 60 {
+        0 => format!("{minutes}:{seconds:02}"),
+        hours => format!("{hours}:{:02}:{seconds:02}", minutes % 60),
+    }
 }
 
 /// Whether a key stands for text, not for a function, a modifier or a control character.
@@ -1011,37 +1112,39 @@ mod tests {
 
     #[test]
     fn earlier_rows_come_before_the_others() {
-        let row = |id: &str, who: &str| TalkRow {
+        let row = |id: &str, note: &str| TalkRow {
             id: id.into(),
-            who: who.into(),
+            note: note.into(),
             ..Default::default()
         };
-        let model = VecModel::from(vec![row("older", ""), row("3", "Claude"), row("4", "")]);
-        let more = vec![
-            row("older", ""),
-            row("1", "You"),
-            row("2", "Claude"),
-            row("3", ""),
-            row("4", ""),
-        ];
-        assert_eq!(put_before(&model, more.clone()), 3);
+        let model = VecModel::from(vec![row("older", ""), row("3", ""), row("4", "")]);
+        let mut more = vec![row("older", ""), row("1", ""), row("2", "")];
+        more.extend([row("3", ""), row("4", "")]);
+        put_before(&model, &more);
         assert!(model.iter().eq(more));
-        // The first page has no button above it.
-        let all = vec![
-            row("0", "You"),
-            row("1", "You"),
-            row("2", "Claude"),
-            row("3", ""),
-            row("4", ""),
-        ];
-        assert_eq!(put_before(&model, all.clone()), 1);
-        let model = VecModel::from(vec![row("older", ""), row("3", "Claude"), row("4", "")]);
-        assert_eq!(put_before(&model, all.clone()), 3);
+        // The first group got more steps.
+        let model = VecModel::from(vec![row("older", ""), row("3", "3 steps"), row("4", "")]);
+        let all = vec![row("top", ""), row("1", "5 steps"), row("4", "")];
+        put_before(&model, &all);
+        splice(&model, all.clone());
         assert!(model.iter().eq(all.clone()));
         // It was emptied meanwhile.
         let model = VecModel::default();
-        put_before(&model, all.clone());
+        put_before(&model, &all);
+        splice(&model, all.clone());
         assert!(model.iter().eq(all));
+    }
+
+    #[test]
+    fn a_step_says_how_long_it_runs() {
+        for (ms, said) in [
+            (0, "0:00"),
+            (7_900, "0:07"),
+            (760_000, "12:40"),
+            (3_723_000, "1:02:03"),
+        ] {
+            assert_eq!(lasted(ms), said);
+        }
     }
 
     #[test]

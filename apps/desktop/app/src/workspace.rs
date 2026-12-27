@@ -62,7 +62,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -2581,7 +2581,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_choose_conversation, |app, chosen| app
         .choose_conversation(chosen));
     on!(on_talk_older, |app| app.older());
-    on!(on_talk_flip, |app, id| app.flip_tool(&id));
+    on!(on_talk_flip, |app, id, open| app.flip_tool(&id, open));
+    on!(on_talk_own, |app, row, next| app.own_message(row, next));
     on!(on_talk_press, |app, id, what| app.press_reply(&id, what));
     on!(on_talk_link, |app, url| {
         app.activity();

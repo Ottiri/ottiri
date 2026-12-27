@@ -30,9 +30,10 @@ jest.mock('ottiri-ffi', () => {
     KeyProtection: { StrongBox: 0, Tee: 1, SecureEnclave: 2, Software: 3 },
     RosterRole: { Desktop: 0, Daemon: 1, Mobile: 2 },
     Speaker: { User: 0, Agent: 1 },
+    StepKind: { Read: 0, Search: 1, Run: 2, Edit: 3, Write: 4, Web: 5, WebSearch: 6, Agent: 7, Wait: 8, Plan: 9, Question: 10, Other: 11 },
     UpdateSide: { App: 0, Daemon: 1 },
     ChatEvent_Tags: tags(['Reset', 'Append', 'Older', 'OlderFailed', 'State']),
-    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult']),
+    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed']),
     ChatState_Tags: tags(['Connecting', 'Live', 'Unsupported', 'Unavailable', 'Gone']),
     DeviceStatus_Tags: tags(['Unpaired', 'Paired', 'KeysUnavailable']),
     HostSession_Tags: tags(['Offline', 'Opening', 'Ready', 'NeedsUpdate', 'Refused', 'Failed']),
@@ -186,4 +187,30 @@ it('forwards optional completion records and negotiated feature provenance throu
   expect(got.at(-1)?.hosts[0]).toMatchObject({ features: { completionAttention: true }, stale: true,
     terminals: [{ completionAttention }] });
   client.dispose();
+});
+
+it('brings what a step does, a no, and a failed command, and an older core says none of it', () => {
+  const { got, ca } = setup();
+  const entry = (id: string, tag: string, inner: object) => ({ id, atMs: BigInt(5), item: { tag, inner } });
+  const call = { name: 'Edit', summary: 'a', truncated: false };
+  const result = { text: '', error: false, truncated: false };
+  ca.l.onChat({
+    tag: 'Append',
+    inner: {
+      entries: [
+        entry('1', 'ToolCall', { ...call, step: { kind: 6, target: 'tides', about: 'Look it up', added: 1, removed: 0 } }),
+        entry('2', 'ToolCall', call),
+        entry('3', 'ToolResult', { ...result, declined: true }),
+        entry('4', 'ToolResult', result),
+        entry('5', 'CommandFailed', { command: 'npm test' }),
+      ],
+    },
+  });
+  const [e] = got.a;
+  const items = e.kind === 'append' ? e.entries.map((x) => x.item) : [];
+  expect(items[0]).toMatchObject({ kind: 'tool-call', step: { kind: 'web-search', target: 'tides', about: 'Look it up', added: 1, removed: 0 } });
+  expect(items[1]).not.toHaveProperty('step');
+  expect(items[2]).toMatchObject({ kind: 'tool-result', declined: true });
+  expect(items[3]).not.toHaveProperty('declined');
+  expect(items[4]).toEqual({ kind: 'command-failed', command: 'npm test' });
 });
