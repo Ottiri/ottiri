@@ -76,9 +76,13 @@ def feed(pair, dest, public, unkeyed, signers):
     keys = [key for file in public for key in file.read_text().split()]
     if not unkeyed and not all(key.encode() in body for key in keys for body in programs.values()):
         raise SystemExit('Build both programs with OTTIRI_UPDATE_PUBKEY set to these keys')
+    said = sp.check_output([str((pair/'ottirid').resolve()), '--version'], text=True, timeout=30)
+    version = re.search(r'\b\d+\.\d+\.\d+\b', said)
+    if not version:
+        raise SystemExit('ottirid does not say its version')
     commit, target = commit.decode(), dest/'v1/linux-x86_64'
     release = json.dumps(dict(
-        product='ottiri', platform='linux-x86_64', commit=commit, time=int(moment),
+        product='ottiri', platform='linux-x86_64', commit=commit, time=int(moment), version=version[0],
         programs=[dict(name=name, size=len(body), sha256=hashlib.sha256(body).hexdigest())
                   for name, body in programs.items()]))
     with tempfile.TemporaryDirectory(prefix='ottiri-sign-') as tmp:

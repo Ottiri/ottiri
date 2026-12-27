@@ -1,5 +1,6 @@
 // The panel beside the terminal: what changed in the project, and its files. Reading only.
-import { LineEdit, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Tone, Theme, Icons, Icon } from "parts.slint";
 
 export struct FileRow {
@@ -157,10 +158,10 @@ export component FilesPanel inherits Rectangle {
             x: 18px; y: bar.height; width: parent.width - 36px; height: 38px;
             text: root.branch; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center;
         }
-        search := LineEdit {
+        search := Field {
             x: 12px; y: bar.height + 8px; width: parent.width - 24px; height: 32px; visible: !root.page && root.tab == 1;
             enabled: self.visible;
-            placeholder-text: "Find a file"; text <=> root.query; font-size: 13px;
+            placeholder-text: "Find a file"; text <=> root.query;
             edited => { wait.running = false; wait.running = true; }
             key-pressed(event) => {
                 if event.text == Key.Escape { if root.query != "" { root.query = ""; root.searched(""); } keys.focus(); return accept; }

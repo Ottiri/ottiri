@@ -1,6 +1,6 @@
 // Agent access: what one session's agent may do with other sessions, and what it asks for.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Action, Check } from "parts.slint";
+import { Theme, Action, Buttons, Check } from "parts.slint";
 
 export struct AccessRow {
     // Stays with what the line is about while the list changes.
@@ -56,7 +56,7 @@ export component AccessPanel inherits VerticalLayout {
                     spacing: 8px;
                     if row.check != "" && row.title != "": Check { horizontal-stretch: 1; text: row.check; warns: true; controlled: true; about: root.of + row.id; checked: row.on; enabled: !root.busy; flipped => { root.press(row.id, 0); } }
                     if row.first != "": Action { text: row.first; about: root.of + row.id; enabled: !root.busy; clicked => { root.press(row.id, 1); } }
-                    if row.second != "": Action { text: row.second; about: root.of + row.id; enabled: !root.busy; clicked => { root.press(row.id, 2); } }
+                    if row.second != "": Action { text: row.second; danger: row.second == "Remove"; about: root.of + row.id; enabled: !root.busy; clicked => { root.press(row.id, 2); } }
                     if row.check == "" || row.title == "": Rectangle { horizontal-stretch: 1; }
                 }
             }
@@ -71,8 +71,7 @@ export component AccessPanel inherits VerticalLayout {
             text: "It may also answer permission prompts there"; warns: true; checked <=> parent.answers;
             detail: "It can then approve commands without showing you the prompt.";
         }
-        HorizontalLayout {
-            alignment: end; spacing: 10px;
+        Buttons {
             init => { cancel.focus(); }
             cancel := Action { text: "Cancel"; clicked => { root.back(); } }
             Action { text: root.ok; primary: true; enabled: !root.busy; clicked => { root.confirm(answers); } }

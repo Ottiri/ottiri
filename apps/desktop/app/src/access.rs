@@ -469,7 +469,7 @@ fn request_row(world: &World, holder: &Key, request: &RightRequest) -> Row {
         RequestedRight::RingRemove { .. } => (
             "",
             "Agents cannot remove devices through Ottiri. If you agree, remove it yourself \
-             under Hosts, Ring."
+             in Settings, Computers."
                 .into(),
         ),
         RequestedRight::Other { .. } => ("", "Update Ottiri to give this.".into()),

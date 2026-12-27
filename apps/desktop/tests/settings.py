@@ -1,4 +1,4 @@
-"""Linux only: the Settings dialog, and the move of a profile to a newer build and back.
+"""Linux only: Settings, and the move of a profile to a newer build and back.
 
 The other builds are copies of the pair with another build stamp, laid beside it as a person
 would. Nothing is downloaded and only temporary profiles are used."""
@@ -66,14 +66,15 @@ def runs(desk, folder, what):
 
 def offer(desk, name):
     """Open Settings and look at the offer for this computer."""
-    desk.xd('key', 'ctrl+comma')
+    desk.xd('key', 'ctrl+comma', 'sleep', '.3', 'key', 'Down')
     # The button appears when the programs were read.
     time.sleep(4)
     desk.shot(f'{name}-offer')
 
 
-def update(desk):
-    desk.click(896, 449)
+def update(desk, row=0):
+    """**Update** of one computer in the list, with or without a menu beside it."""
+    desk.click(1030, 251 + 58 * row)
 
 
 def go_back(desk, newer, older):
@@ -109,11 +110,11 @@ def settings(desk):
     # Each choice works at once and is kept.
     desk.xd('key', 'ctrl+comma', 'sleep', '4')
     desk.shot('g0-open')
-    desk.click(612, 228)
-    desk.click(612, 228)
+    desk.click(1010, 240)
+    desk.click(1010, 240)
     assert look(desk)['textSize'] == 16
-    desk.click(894, 302)
-    desk.click(502, 344)
+    desk.click(1030, 333)
+    desk.click(536, 395)
     assert (look(desk)['agent'], look(desk)['notify']) == ('', False), look(desk)
     time.sleep(3)
     desk.shot('g1-settings')
@@ -130,11 +131,11 @@ def settings(desk):
     (desk.tmp/'open/ottirid').chmod(0o777)
     newer = build(pair, desk.tmp/'newer', b'0123456789ab', 5000)
     offer(desk, 'g3')
-    # Close has the focus: Return changes nothing.
+    # The list of pages has the keys: Return changes nothing.
     host = desk.host_pid()
-    desk.xd('key', 'Return', 'sleep', 1)
+    desk.xd('key', 'Return', 'sleep', 1, 'key', 'Escape', 'sleep', '.3')
     assert desk.host_pid() == host and shell_pid(desk, river) == before
-    print('PASS only a newer build that nobody else could change is offered, and Return only closes')
+    print('PASS only a newer build that nobody else could change is offered, and Return starts nothing')
 
     offer(desk, 'g4')
     window = desk.window.pid
@@ -152,8 +153,7 @@ def settings(desk):
     print('PASS the upgrade restarts the Host and opens the new window with the same session')
 
     # Settings has no way back; the command for emergencies is below.
-    desk.xd('key', 'ctrl+comma', 'sleep', '4')
-    desk.shot('g6-newest')
+    offer(desk, 'g6-newest')
     desk.xd('key', 'Escape', 'sleep', '.3')
     go_back(desk, newer, pair)
     assert desk.listing() == first

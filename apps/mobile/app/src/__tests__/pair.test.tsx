@@ -352,11 +352,11 @@ it('does not label committed Pairing as failed when subsequent presentation reco
   expect(screen.queryByTestId('pair-error')).toBeNull();
 });
 
-it('points to Hosts → Ring on a machine already in the Ring, and does not invent a computer name', () => {
+it('points to Settings → Computers on a machine already in the Ring, and does not invent a computer name', () => {
   start();
   const intro = screen.getByTestId('pair-intro').props.children;
   expect(intro).toBe(strings.pair.intro);
-  expect(intro).toContain('Hosts → Ring → Pair a phone');
+  expect(intro).toContain('Settings → Computers → Add → Pair a phone');
   expect(intro).not.toContain('Settings → Mobile');
   // The native header carries the title: no second in-page title.
   expect(screen.queryByText(strings.pair.title)).toBeNull();

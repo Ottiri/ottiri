@@ -49,7 +49,7 @@ Then:
 2. **Add another computer.** Install Ottiri there first. Then click the Host count in the top bar and add its SSH alias, or open **Ring** and enter the eight words that it shows.
 3. **Add your phone** under **Ring**, **Pair a phone**.
 
-New versions appear in **Settings**, **Versions**. More help is on [ottiri.com/support](https://ottiri.com/support).
+New versions appear in **Settings**, **Computers**. More help is on [ottiri.com/support](https://ottiri.com/support).
 
 > [!NOTE]
 > Ottiri is young, and protocols and stored data can still change between versions. The phone apps for iOS and Android are in private testing. The hosted Relay needs an access code for now; one computer, several over SSH, or [your own Relay](services/relay/README.md) need none.

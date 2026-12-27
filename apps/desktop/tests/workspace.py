@@ -589,10 +589,31 @@ def second_host(desk, account, tools, *options, env=()):
     return host
 
 
-def add_host(desk, target):
+def open_add(desk):
+    """Settings, Computers, Add."""
     desk.click(1210, 34)
-    desk.click(590, 645)
+    desk.click(1016, 192)
+
+
+def add_ssh(desk, target):
+    """Save an SSH Host. Settings stays open and shows the list."""
+    open_add(desk)
+    # The field is a little lower in a window that is in a Ring.
+    desk.click(640, 487)
     desk.submit(target)
+
+
+def device_menu(desk, row, entry=None, danger=False):
+    """The menu of one computer in Settings, and one of its entries. `danger`: below the line."""
+    desk.click(1066, 251 + 58 * row)
+    time.sleep(.3)
+    if entry is not None:
+        desk.click(970, 296 + 58 * row + 34 * entry + (9 if danger and entry else 0))
+        time.sleep(.3)
+
+
+def add_host(desk, target):
+    add_ssh(desk, target)
     wait_for((desk.tmp/f'links-{target}').exists, f'link to {target}', desk.window)
     time.sleep(1.5)
     desk.xd('key', 'Escape')
@@ -635,9 +656,7 @@ def remote(desk):
 
     def add(target):
         links = desk.tmp/f'links-{target}'
-        desk.click(1210, 34)
-        desk.click(590, 645)
-        desk.submit(target)
+        add_ssh(desk, target)
         wait_for(links.exists, f'link to {target}', desk.window)
         time.sleep(1.5)
         desk.shot(f'hosts-{target}')

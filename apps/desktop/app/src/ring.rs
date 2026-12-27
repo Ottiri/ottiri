@@ -15,7 +15,7 @@ use ottiri_hostlink::{
         adoption::{AdoptionOutcome, CreateDecision, JoinStatus},
         agent_admin::RingAdmin,
         companion_ipc::CompanionClient,
-        hosts::RouteKind,
+        hosts::{RouteKind, relay_host_id},
         recognize,
     },
 };
@@ -96,7 +96,11 @@ pub struct Given {
 pub struct Device {
     pub key: String,
     pub name: String,
+    /// What it is, when it is no computer that sessions can run on.
     pub kind: &'static str,
+    /// The ID of its Host as the Ring names it.
+    pub host: Option<String>,
+    pub phone: bool,
     pub state: &'static str,
     pub online: bool,
     pub this: bool,
@@ -348,6 +352,12 @@ fn devices(view: &RingView) -> Vec<Device> {
     let device = |member: &ottiri_hostlink::ring::MemberView| Device {
         key: member.sign_key.to_string(),
         name: label(&member.name),
+        host: member
+            .daemon_key
+            .as_ref()
+            .or((member.role == Role::Daemon).then_some(&member.sign_key))
+            .map(relay_host_id),
+        phone: member.role == Role::Mobile,
         kind: match member.role {
             Role::Desktop => "Computer",
             Role::Daemon => "Host without a window",

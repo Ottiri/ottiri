@@ -1,9 +1,10 @@
-//! The Settings dialog, and the versions of all computers. The rules are in
+//! The window Settings, and the versions of all computers. The rules are in
 //! [`crate::updates`].
 use super::interrupts::{Interrupted, interrupted, question};
 use super::*;
 use crate::{
     hosts::Reach,
+    ring::Device,
     updates::{self, Asked, Found},
 };
 use ottiri_pair::change::is_newer;
@@ -52,88 +53,137 @@ impl App {
         self.show_builds(&self.hosts.snapshot());
     }
 
-    /// The version of every computer with Ottiri, and which of them are behind.
+    /// Every computer and phone once: how this window reaches it, its version, and what can be
+    /// done with it.
     pub(super) fn show_builds(&self, hosts: &[HostSnapshot]) {
         let updates = self.updates.borrow();
         let found = updates.found.as_ref();
         let newest = found.and_then(|found| found.newest.as_ref());
+        let number = newest.and_then(|newest| newest.version.as_deref());
         let behind = |build: Option<&BuildId>| {
             build
                 .zip(newest)
                 .is_some_and(|(build, newest)| is_newer(&newest.build, build))
         };
-        let text = |build: Option<&BuildId>| build.map_or("unknown".into(), updates::name);
+        // Without an answer from the server there can be a newer one.
+        let known_newest = found.is_some_and(|found| matches!(found.asked, Asked::Answered));
+        // What it runs, and what it can have.
+        let builds = |build: Option<&BuildId>, version: Option<&str>| match newest {
+            Some(newest) if behind(build) => {
+                updates::from_to((build, version), (&newest.build, number))
+            }
+            Some(newest) if known_newest && build.is_some_and(|it| it.same(&newest.build)) => {
+                format!("{} · newest", updates::name(build, version))
+            }
+            _ => updates::name(build, version),
+        };
+        let own = Some(env!("CARGO_PKG_VERSION"));
+        let mut devices = self.ring.view().devices;
+        let known = self.hosts.manager().available_hosts();
         let mut rows = Vec::new();
-        // Its place is kept while the programs are read, so that the dialog does not jump.
-        if found.is_none() {
-            rows.push(BuildRow {
-                host: LOCAL_HOST_ID.into(),
-                name: "This computer".into(),
-                build: "…".into(),
-                ..Default::default()
-            });
-        }
-        if let Some(Found { builds, .. }) = found {
-            let (window, host) = (builds.window.as_ref(), builds.host.as_ref());
-            let same = window.zip(host).is_some_and(|(a, b)| a.same(b));
-            let step = updates.steps.get(LOCAL_HOST_ID);
-            rows.push(BuildRow {
-                host: LOCAL_HOST_ID.into(),
-                name: "This computer".into(),
-                state: step.map_or("", |step| &step.text).into(),
-                working: step.is_some(),
-                build: match same || host.is_none() {
-                    true => text(window).into(),
-                    false => format!("Window {}, Host {}", text(window), text(host)).into(),
-                },
-                offer: behind(window) || behind(host),
-                ..Default::default()
-            });
-        }
         for host in hosts {
             let status = &host.status;
             let id = &status.host;
-            let build = status.daemon_build.as_ref();
-            let old = status.usable() && behind(build);
-            // Why it failed no longer matters once the Host runs the newest build.
-            let step = updates.steps.get(id);
-            let step = step.filter(|step| !step.failed || old || !status.usable());
-            if id == LOCAL_HOST_ID {
-                continue;
-            }
-            let can = status
-                .daemon_capabilities
-                .iter()
-                .any(|it| it == HOST_UPDATE);
-            let state = match step {
-                Some(step) => step.text.clone(),
-                None if !status.usable() => match build {
-                    Some(build) => format!("{}, offline", updates::name(build)),
-                    None => "Offline".into(),
-                },
-                None => String::new(),
+            let this = id == LOCAL_HOST_ID;
+            let aliases = known.iter().find(|row| row.id == *id);
+            let aliases = aliases.map_or(&[][..], |row| &row.aliases);
+            let same = |device: &Device| match this {
+                true => device.this,
+                false => {
+                    !device.this && device.host.as_ref().is_some_and(|it| aliases.contains(it))
+                }
             };
-            rows.push(BuildRow {
-                host: id.into(),
+            let device = devices.iter().position(same).map(|at| devices.remove(at));
+            let version = status.daemon_version.as_deref();
+            let build = status.daemon_build.as_ref();
+            let step = updates.steps.get(id);
+            let (runs, old) = match (this, found) {
+                (false, _) => (builds(build, version), status.usable() && behind(build)),
+                // The programs are still being read.
+                (true, None) => ("…".into(), false),
+                (true, Some(found)) => {
+                    let (window, host) = (found.builds.window.as_ref(), found.builds.host.as_ref());
+                    let same = window.zip(host).is_some_and(|(a, b)| a.same(b));
+                    let text = match same || host.is_none() {
+                        true => builds(window, own),
+                        false => {
+                            let version =
+                                version.filter(|_| build.zip(host).is_some_and(|(a, b)| a.same(b)));
+                            let (window, host) =
+                                (updates::name(window, own), updates::name(host, version));
+                            format!("Window {window}, Host {host}")
+                        }
+                    };
+                    (text, behind(window) || behind(host))
+                }
+            };
+            // Why it failed no longer matters once the Host runs the newest build.
+            let step = step.filter(|step| !step.failed || old || !status.usable());
+            let working = step.is_some_and(|step| !step.failed);
+            let can = this
+                || status
+                    .daemon_capabilities
+                    .iter()
+                    .any(|it| it == HOST_UPDATE);
+            let (line, line_tone) = match (step, &status.last_error) {
+                (Some(step), _) if step.failed => (step.text.clone(), Tone::Amber),
+                (Some(step), _) => (step.text.clone(), Tone::Mint),
+                (None, Some(error)) if !status.usable() => (error.clone(), Tone::Muted),
+                (None, _) if !status.usable() && build.is_none() => Default::default(),
+                (None, _) if old => (runs, Tone::Mint),
+                (None, _) => (runs, Tone::Muted),
+            };
+            let (state, tone) = connection(status);
+            let saved = matches!(self.hosts.reach(id), Reach::Ssh);
+            let reach = match (self.hosts.reach(id), &device) {
+                (Reach::Ring, _) | (_, None) => self.hosts.reach(id).word().into(),
+                (reach, Some(_)) => format!("{}, Ring", reach.word()),
+            };
+            rows.push(ComputerRow {
+                id: id.into(),
+                key: device.map(|device| device.key).unwrap_or_default().into(),
                 name: label(&self.hosts.name(id)).into(),
-                build: text(build).into(),
-                state: label(&state).into(),
-                offer: old && can,
-                hand: old && !can,
-                working: step.is_some_and(|step| !step.failed),
-                failed: step.is_some_and(|step| step.failed),
+                reach: reach.into(),
+                state: state.into(),
+                tone,
+                line: label(&line).into(),
+                line_tone,
+                phone: false,
+                this,
+                offer: old && can && !working,
+                hand: old && !can && !working,
+                away: !status.usable(),
+                saved,
             });
         }
+        // A phone, or a computer that was not reached yet.
+        rows.extend(devices.into_iter().map(|device| ComputerRow {
+            key: device.key.into(),
+            name: device.name.into(),
+            reach: "Ring".into(),
+            state: device.state.into(),
+            tone: if device.online {
+                Tone::Mint
+            } else {
+                Tone::Muted
+            },
+            line: device.kind.into(),
+            phone: device.phone,
+            this: device.this,
+            away: !device.online,
+            ..Default::default()
+        }));
         self.show_question(hosts);
-        self.ui.set_update_waits(
-            rows.iter()
-                .any(|row| (row.offer || row.hand) && !row.working),
-        );
-        let offered = rows.iter().filter(|row| row.offer && !row.working);
-        self.ui.set_several_updates(offered.count() > 1);
-        sync(&self.build_rows, rows);
-        let name = newest.map(|newest| updates::name(&newest.build));
-        self.ui.set_newest_build(name.unwrap_or_default().into());
+        self.ui
+            .set_update_waits(rows.iter().any(|row| row.offer || row.hand));
+        self.ui
+            .set_several_updates(rows.iter().filter(|row| row.offer).count() > 1);
+        sync(&self.computer_rows, rows);
+        let window = found.and_then(|found| found.builds.window.as_ref());
+        self.ui.set_own_build(match window {
+            Some(build) => format!("{} · {}", env!("CARGO_PKG_VERSION"), build.name()).into(),
+            None => env!("CARGO_PKG_VERSION").into(),
+        });
         let beside = "A newer version in the folder next to this one is still offered here.";
         let note = match found.map(|found| &found.asked) {
             None => "Looking for new versions…".into(),
@@ -144,6 +194,28 @@ impl App {
             Some(Asked::Failed(why)) => format!("Could not look for updates: {why}. {beside}"),
         };
         self.ui.set_build_note(label(&note).into());
+    }
+
+    /// The ID that a Host has now. It can change while a menu or a question about it is open.
+    fn now(&self, id: &str) -> String {
+        self.hosts.current(id).unwrap_or_else(|| id.into())
+    }
+
+    /// The row of a Host, or of a device in the Ring.
+    pub(super) fn computer(&self, id: &str) -> ComputerRow {
+        let id = self.now(id);
+        let mut rows = self.computer_rows.iter();
+        rows.find(|row| row.id == id || row.id.is_empty() && row.key == id)
+            .unwrap_or_default()
+    }
+
+    /// How a menu names the newest build.
+    pub(super) fn newest_name(&self) -> String {
+        let updates = self.updates.borrow();
+        let newest = updates.found.as_ref().and_then(|it| it.newest.as_ref());
+        newest.map_or_else(String::new, |it| {
+            updates::name(Some(&it.build), it.version.as_deref())
+        })
     }
 
     pub(super) fn open_settings(&self) {
@@ -202,7 +274,7 @@ impl App {
             Some(folder) => folder.display().to_string(),
             None => "with the new build".into(),
         };
-        let ssh = matches!(self.hosts.reach(host), Reach::Ssh);
+        let ssh = matches!(self.hosts.reach(&self.now(host)), Reach::Ssh);
         let (profile, which) = match ssh {
             true => ("~/.ottiri-local", ""),
             false => (
@@ -233,11 +305,10 @@ impl App {
     pub(super) fn update_asks(&self, host: &str) -> bool {
         let targets = match host {
             "" => {
-                let rows = self.build_rows.iter();
-                let offered = rows.filter(|row| row.offer && !row.working);
-                offered.map(|row| row.host.to_string()).collect()
+                let offered = self.computer_rows.iter().filter(|row| row.offer);
+                offered.map(|row| row.id.to_string()).collect()
             }
-            host => vec![host.to_owned()],
+            host => vec![self.now(host)],
         };
         let hosts = self.hosts.snapshot();
         self.updates.borrow_mut().agreed = false;
@@ -339,7 +410,7 @@ impl App {
             .is_empty();
         if !failed && !agreed && interrupts {
             self.notice(
-                "This computer is not updated yet: sessions work here now. Update it in Settings.",
+                "This computer is not updated yet: sessions work here now. Update it in Settings, Computers.",
             );
         } else if !failed {
             self.update_build(LOCAL_HOST_ID);

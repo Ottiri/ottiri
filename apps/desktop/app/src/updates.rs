@@ -35,6 +35,8 @@ const RETURN: Duration = Duration::from_secs(300);
 #[derive(Clone, Debug)]
 pub struct Newest {
     pub build: BuildId,
+    /// Its number. A build that somebody put here by hand does not say it.
+    pub version: Option<String>,
     /// As ottiri.com describes it, when it is the one offered there.
     release: Option<Release>,
     /// Where it lies on this computer.
@@ -61,6 +63,7 @@ pub struct Found {
 fn newest(local: Option<Pair>, release: Option<Release>) -> Option<Newest> {
     let local = local.map(|pair| Newest {
         build: pair.build,
+        version: None,
         release: None,
         folder: Some(pair.folder),
     });
@@ -73,6 +76,7 @@ fn newest(local: Option<Pair>, release: Option<Release>) -> Option<Newest> {
     };
     Some(Newest {
         build,
+        version: release.version(),
         release: Some(release),
         folder,
     })
@@ -286,9 +290,24 @@ pub fn update_there(host: &Reader, newest: &Newest, say: &dyn Fn(String)) -> Res
     bail!("It did not come back yet. Look at that computer when it stays offline");
 }
 
-/// A build as people tell them apart: its day and its commit.
-pub fn name(build: &BuildId) -> String {
-    build.name()
+/// A build as people tell them apart: its number, or without one its day and its commit.
+pub fn name(build: Option<&BuildId>, version: Option<&str>) -> String {
+    match (version, build) {
+        (Some(version), _) => version.into(),
+        (None, Some(build)) => build.name(),
+        (None, None) => "unknown".into(),
+    }
+}
+
+/// The build that runs and the one that can take its place.
+pub fn from_to(now: (Option<&BuildId>, Option<&str>), newest: (&BuildId, Option<&str>)) -> String {
+    // Two builds with one number differ only in their day and commit.
+    let same = now.1.is_some() && now.1 == newest.1;
+    let (now, to) = match same {
+        true => (name(now.0, None), name(Some(newest.0), None)),
+        false => (name(now.0, now.1), name(Some(newest.0), newest.1)),
+    };
+    format!("{now} → {to}")
 }
 
 #[cfg(test)]
@@ -301,6 +320,21 @@ mod tests {
             dirty: None,
             time,
         }
+    }
+
+    #[test]
+    fn an_update_names_the_numbers_or_else_the_builds() {
+        let (old, new) = (build('a', 1_798_300_000), build('b', 1_798_400_000));
+        let say = |now, to| from_to((Some(&old), now), (&new, to));
+        assert_eq!(say(Some("0.3.13"), Some("0.3.14")), "0.3.13 → 0.3.14");
+        // One laid here by hand has no number, and one with the same number is another build.
+        assert_eq!(
+            say(Some("0.3.13"), None),
+            format!("0.3.13 → {}", new.name())
+        );
+        let both = format!("{} → {}", old.name(), new.name());
+        assert_eq!(say(Some("0.3.13"), Some("0.3.13")), both);
+        assert_eq!(name(None, None), "unknown");
     }
 
     #[test]
@@ -318,6 +352,7 @@ mod tests {
                 platform: PLATFORM.into(),
                 commit: commit.to_string().repeat(12),
                 time,
+                version: None,
                 programs: Vec::new(),
             })
         };
@@ -334,8 +369,11 @@ mod tests {
 
     #[test]
     fn a_build_is_named_by_its_day() {
-        assert_eq!(name(&build('a', 0)), "1970-01-01 · aaaaaaaaaaaa");
-        assert!(name(&build('a', 1_709_164_800)).starts_with("2024-02-29"));
-        assert!(name(&build('a', 1_798_147_745)).starts_with("2026-12-24"));
+        assert_eq!(
+            name(Some(&build('a', 0)), None),
+            "1970-01-01 · aaaaaaaaaaaa"
+        );
+        assert!(name(Some(&build('a', 1_709_164_800)), None).starts_with("2024-02-29"));
+        assert!(name(Some(&build('a', 1_798_147_745)), None).starts_with("2026-12-24"));
     }
 }

@@ -481,7 +481,7 @@ fn standalone_install(running: bool, existing: bool) {
             [
                 code.format().as_str(),
                 format!("Ottiri {} on this machine", env!("CARGO_PKG_VERSION")).as_str(),
-                "Type these eight words on a machine or phone already in your Ring. On a machine, open Settings > Ring > Add a machine.",
+                "Type these eight words on a machine or phone already in your Ring. On a computer, open Settings > Computers > Add.",
                 "These words work once, for 10 minutes, while this command is running.",
                 "Waiting for another device to add this machine...",
                 "Added this machine to your Ring. Your Ring has 2 machines.",

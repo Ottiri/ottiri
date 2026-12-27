@@ -160,7 +160,7 @@ describe('Settings → Notifications', () => {
     render();
     await flush();
     expect(screen.getByTestId('push-status').props.children).toBe(n.needsAccess);
-    expect(n.needsAccess).toMatch(/on your computer.*Hosts → Ring/);
+    expect(n.needsAccess).toMatch(/on your computer.*Settings → Computers/);
   });
 
   it('registered, but the relay limits the Ring: it does not claim to work, it says Hosted is needed', async () => {

@@ -160,7 +160,7 @@ impl ObservedChild {
                     state.events.push((at, "expired"));
                     state.expired = true;
                 } else if line
-                    != "Type these eight words on a machine or phone already in your Ring. On a machine, open Settings > Ring > Add a machine."
+                    != "Type these eight words on a machine or phone already in your Ring. On a computer, open Settings > Computers > Add."
                     && line != "These words work once, for 10 minutes, while this command is running."
                     && line != format!("Ottiri {} on this machine", env!("CARGO_PKG_VERSION"))
                 {

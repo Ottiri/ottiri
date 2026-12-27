@@ -23,7 +23,7 @@ export const strings = {
 
   pair: {
     title: 'Pair with your computer',
-    intro: 'On your computer, open Ottiri and choose Hosts → Ring → Pair a phone. Scan the code, or enter the pairing text.',
+    intro: 'On your computer, open Ottiri and choose Settings → Computers → Add → Pair a phone. Scan the code, or enter the pairing text.',
     scanTab: 'Scan',
     pasteTab: 'Enter text',
     cameraNeeded: 'Allow camera access to scan the pairing code.',
@@ -75,7 +75,7 @@ export const strings = {
   link: {
     connecting: 'Connecting to the Relay…',
     waiting: (s: number) => `Can't reach the Relay. Retrying in ${s}s.`,
-    limited: 'Your Ring has no access to Ottiri’s Relay. Set it up on your computer: open Ottiri, then Hosts → Ring.',
+    limited: 'Your Ring has no access to Ottiri’s Relay. Set it up on your computer: open Ottiri, then Settings → Computers.',
     quota: (time: string) =>
       `Your devices reached the daily message limit of Ottiri’s Relay. It resets at ${time}.`,
     quotaOwnRelay: (time: string) =>
@@ -716,8 +716,8 @@ export const strings = {
       allow: 'Allow notifications',
       permissionOff: "Notifications are off in this phone's settings.",
       openSettings: 'Open settings',
-      needsAccess: 'Notifications need access for your Ring. Set it up on your computer: open Ottiri, then Hosts → Ring.',
-      relayLimited: 'Notifications can’t arrive while your Ring has no access to Ottiri’s Relay. Set it up on your computer: open Ottiri, then Hosts → Ring.',
+      needsAccess: 'Notifications need access for your Ring. Set it up on your computer: open Ottiri, then Settings → Computers.',
+      relayLimited: 'Notifications can’t arrive while your Ring has no access to Ottiri’s Relay. Set it up on your computer: open Ottiri, then Settings → Computers.',
       unavailable: "Notifications aren't available on this phone right now.",
       error: "Couldn't set up notifications. We'll try again later.",
       saveFailed: "Couldn't save the notification setting. Try again.",
@@ -953,7 +953,7 @@ export const strings = {
     until: (date: string) => `Your Ring has access to Ottiri’s Relay until ${date}.`,
     ownRelay: 'Your Ring uses its own Relay.',
     none: 'Your Ring has no access to Ottiri’s Relay yet.',
-    setUp: 'Set it up on your computer: open Ottiri, then Hosts → Ring. This phone needs nothing else.',
+    setUp: 'Set it up on your computer: open Ottiri, then Settings → Computers. This phone needs nothing else.',
     notConnected: 'Not connected to the Relay.',
     unknown: 'Connected to Ottiri’s Relay.',
     check: 'Check again',
@@ -1048,7 +1048,7 @@ export const strings = {
   devices: {
     title: 'Your devices',
     thisPhone: ' · This phone',
-    // The Desktop's labels (Hosts → Ring): member.machine, member.headless, member.phone.
+    // The Desktop's labels (Settings → Computers): member.machine, member.headless, member.phone.
     role: { mobile: 'Phone', daemon: 'Computer without a window', desktop: 'Computer' } as Record<string, string>,
     online: 'Connected to Relay',
     closed: 'Ottiri closed',
@@ -1061,8 +1061,8 @@ export const strings = {
     relayUnavailable: 'Unavailable',
     relayConnected: 'Connected',
     relayNotConnected: 'Not connected',
-    // Phone-pairing instructions point to Hosts → Ring.
-    pairAnother: 'To pair another phone, open Ottiri on your computer, choose Hosts → Ring, then Pair a phone.',
+    // Phone-pairing instructions point to Settings → Computers → Add.
+    pairAnother: 'To pair another phone, open Ottiri on your computer, choose Settings → Computers → Add, then Pair a phone.',
     remove: 'Remove',
     removeConfirmTitle: (name: string) => `Remove ${name}?`,
     removeConfirmBody: (name: string) =>
@@ -1156,7 +1156,7 @@ export const strings = {
   help: {
     title: 'Help and troubleshooting',
     hostOffline: 'A computer is offline',
-    hostOfflineBody: 'Open Ottiri on the offline computer and check Hosts → Ring. This phone can’t start Ottiri there. You can still read previously loaded conversations while it reconnects.',
+    hostOfflineBody: 'Open Ottiri on the offline computer and check Settings → Computers. This phone can’t start Ottiri there. You can still read previously loaded conversations while it reconnects.',
     relay: 'Cannot reach the Relay',
     relayBody: 'Check this phone’s internet connection and the Relay address under Your devices. For a self-hosted Relay, check that the service is running and reachable. Reconnection is automatic.',
     devices: 'Your devices',

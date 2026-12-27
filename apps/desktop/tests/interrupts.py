@@ -68,9 +68,8 @@ def interrupts(desk):
         desk.xd('key', key)
         nothing_happened()
         desk.shot(f'i2-{key}')
-        # Escape closed all of Settings; another one would reach the agent.
-        if key == 'Return':
-            desk.xd('key', 'Escape', 'sleep', '.3')
+        # Both went back to the list.
+        desk.xd('key', 'Escape', 'sleep', '.3')
     print('PASS: the update names the sessions it interrupts, and nothing starts before the answer')
 
     # The smallest window.
@@ -88,7 +87,7 @@ def interrupts(desk):
     desk.shot('i4-over')
     time.sleep(1.5)
     assert desk.host_pid() == host, 'it started without an answer'
-    desk.xd('key', 'shift+Tab', 'sleep', '.2', 'key', 'Return')
+    desk.xd('key', 'Tab', 'sleep', '.2', 'key', 'Return')
     runs(desk, newer, 'the update')
     print('PASS: the question follows the sessions, and the update starts with the answer')
 

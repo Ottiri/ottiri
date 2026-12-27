@@ -3,6 +3,7 @@
 `menus` uses shells on this computer and on one behind a fake `ssh`, `bar` the installed Claude Code CLI
 with a mock model."""
 import argparse
+import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import subprocess as sp
@@ -13,10 +14,12 @@ import time
 from agents import Model, configure, reported
 from files import project as repository
 from pair import stop, wait_for
-from workspace import ACCESS, CHANGES, FILES, OPTIONS, Desk, add_host, folders, second_host
+from workspace import ACCESS, CHANGES, FILES, OPTIONS, Desk, add_host, device_menu, folders, second_host
 
 # The middle of a menu's first entry, seen from where the menu was opened, and the step to the next.
 FIRST, STEP = 23, 34
+# What ends or removes something stands below a line.
+LINE = 9
 
 
 def names(desk):
@@ -148,6 +151,66 @@ def menus(desk):
         desk.click(150, 190)
         assert desk.shell()[0] == first
         print('PASS: an offline Host offers to connect again')
+
+        # Removing it asks first, also from here. Return is on Cancel, and Escape leads back to the list.
+        saved = lambda: [it['sshTarget'] for it in json.loads((desk.profile/'xdg/config/hosts.json').read_text())]
+        for answer in ('Return', 'Escape'):
+            menu(desk, 150, 240)
+            desk.click(210, 240 + FIRST + 2 * STEP + LINE)
+            desk.shot(f'menu-remove-{answer}')
+            desk.xd('key', answer, 'sleep', '.4', 'key', 'Escape', 'sleep', '.4')
+            assert saved() == ['tower'] and desk.shell()[0] == first, answer
+        # The same from the menu inside Settings.
+        desk.click(1210, 34)
+        device_menu(desk, 1, 2, danger=True)
+        desk.shot('settings-remove')
+        desk.xd('key', 'Tab', 'Return', 'sleep', '.6', 'key', 'Escape', 'sleep', '.4')
+        assert saved() == [] and desk.shell()[0] == first
+        print('PASS: an SSH computer is removed after a question, from both menus')
+
+        # The project menu with the keyboard: the second project, then all of them again.
+        desk.create(second)
+        desk.click(235, 34)
+        desk.xd('key', 'Down', 'Down', 'sleep', '.2')
+        desk.shot('menu-projects')
+        desk.xd('key', 'Return', 'sleep', '.6')
+        desk.click(150, 190)
+        one = desk.shell()[0]
+        desk.click(235, 34)
+        desk.shot('menu-projects-marked')
+        desk.xd('key', 'Up', 'Return', 'sleep', '.6')
+        desk.click(150, 190)
+        other = desk.shell()[0]
+        assert sorted((one, other)) == sorted((first, second)), (one, other)
+        desk.click(235, 34)
+        desk.xd('key', 'Home', 'Return', 'sleep', '.6')
+        print('PASS: the project menu works with the keyboard')
+
+        # A click beside a dialog closes it, unless something was typed there.
+        menu(desk, 150, 190, 0)
+        desk.click(60, 700)
+        assert desk.shell()[0] == other, 'the dialog did not close'
+        menu(desk, 150, 190, 0)
+        desk.xd('key', 'ctrl+a')
+        desk.xd('type', '--delay', 8, '--', 'Kept text')
+        desk.click(60, 700)
+        desk.shot('rename-kept')
+        desk.xd('key', 'Return', 'sleep', '.6')
+        assert 'Kept text' in names(desk).values()
+        print('PASS: a click outside closes a dialog, and never loses what was typed')
+
+        # Everything of a menu and of Settings is inside the smallest window.
+        win = desk.windows()[0]
+        desk.xd('windowsize', '--sync', win, 720, 480, 'sleep', 1)
+        desk.click(150, 34)
+        desk.shot('small-projects')
+        desk.xd('key', 'Escape', 'sleep', '.3', 'key', 'ctrl+comma', 'sleep', '.5')
+        desk.shot('small-general')
+        desk.xd('key', 'Down', 'sleep', '.3')
+        desk.shot('small-computers')
+        desk.xd('key', 'Down', 'sleep', '.3')
+        desk.shot('small-keys')
+        desk.xd('key', 'Escape', 'sleep', '.3')
     finally:
         stop(host)
 

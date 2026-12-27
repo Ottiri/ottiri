@@ -1,39 +1,106 @@
-// How this window looks and behaves, and which build each computer runs.
-import { ListView } from "std-widgets.slint";
-import { Theme, Action, Check, Choice, Dialog } from "parts.slint";
+// The window Settings: how this one behaves, every computer with what can be done with it, and
+// the keys.
+import { ScrollView } from "std-widgets.slint";
+import { Field } from "field.slint";
+import { Tone, Theme, Icons, Icon, Action, Buttons, Check, Choice, Dialog } from "parts.slint";
+import { RingState, RingStanding, RingDoing, RingLine, RingStart, RingAdd, RingWait, RingCode, RingMessage, GivenRow, GivenList, GivenLine, Note, Heading } from "ring.slint";
 
-// `offer`: it can be updated from here. `hand`: only on that computer.
-export struct BuildRow { host: string, name: string, build: string, state: string, offer: bool, hand: bool, working: bool, failed: bool }
+export struct ComputerRow {
+    // Of the Host. Empty for a device that has none, such as a phone.
+    id: string,
+    // Of the device in the Ring. Empty when it is not there.
+    key: string,
+    name: string,
+    // How this window reaches it, in a word or two.
+    reach: string,
+    state: string,
+    tone: Tone,
+    // Its version and the one it can have, or what is going on.
+    line: string,
+    line-tone: Tone,
+    phone: bool,
+    this: bool,
+    // `offer`: it can be updated from here. `hand`: only on that computer.
+    offer: bool,
+    hand: bool,
+    // It does not run or cannot be reached.
+    away: bool,
+    // Added here over SSH.
+    saved: bool,
+}
 
 // A session that an update interrupts.
 export struct Interruption { title: string, detail: string }
 
-component Heading inherits Text {
-    color: Theme.muted; font-size: 12px; font-weight: 600;
+export enum Page { general, computers, keys }
+// What the page Computers shows instead of the list.
+export enum Sub { list, add, by-hand, interrupts, disconnect, leave, code, given, line }
+
+component Entry inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> chosen;
+    in property <bool> focused;
+    in property <bool> dot;
+    callback clicked();
+    height: 36px; border-radius: 8px;
+    background: root.chosen ? #243e38 : touch.has-hover ? Theme.raised : transparent;
+    border-width: root.focused ? 1px : 0px; border-color: Theme.mint;
+    accessible-role: tab; accessible-label: root.text + (root.dot ? ", update available" : ""); accessible-item-selected: root.chosen; accessible-item-selectable: true;
+    accessible-action-default => { root.clicked(); }
+    Icon { x: 11px; y: (parent.height - self.height) / 2; commands: root.icon; tint: root.chosen ? Theme.mint : Theme.muted; }
+    Text { x: 37px; height: 100%; width: parent.width - 55px; text: root.text; color: root.chosen ? #dcfff2 : Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    if root.dot: Rectangle { x: parent.width - 18px; y: (parent.height - 7px) / 2; width: 7px; height: 7px; border-radius: 3.5px; background: Theme.mint; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// A question before something ends or is removed. The safe answer has the keyboard.
+component Question inherits VerticalLayout {
+    in property <string> text;
+    in property <string> yes;
+    in property <bool> enabled: true;
+    callback cancel();
+    callback confirm();
+    spacing: 12px; vertical-stretch: 0;
+    init => { no.focus(); }
+    Text { text: root.text; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
+    Buttons {
+        no := Action { text: "Cancel"; clicked => { root.cancel(); } }
+        Action { text: root.yes; primary: true; danger: true; enabled: root.enabled; clicked => { root.confirm(); } }
+    }
 }
 
 export component SettingsDialog inherits Dialog {
+    in-out property <Page> page;
+    in-out property <Sub> sub;
+    // What the question on the screen is about.
+    in-out property <ComputerRow> about;
     in property <length> text-size;
     in property <string> agent;
     in property <bool> notify;
-    in property <[BuildRow]> builds;
-    in property <string> newest;
+    // This window's own build.
+    in property <string> version;
+    in property <[ComputerRow]> computers;
+    in property <bool> update-waits;
     // Where updates come from, or why there are none.
     in property <string> note;
     // What to do on a computer that cannot be updated from here.
     in property <string> by-hand;
     // More than one computer can be updated from here.
     in property <bool> several;
+    // This computer is being updated, and its window has to stay.
     in property <bool> busy;
     in property <string> message;
+    in property <[string]> aliases;
+    in-out property <string> target;
+    in-out property <string> name;
+    in property <string> host-error;
     // An update waits for an answer. `interrupts`: it still interrupts one of these sessions.
     in property <bool> interrupts;
     in property <string> interrupts-text;
     in property <[Interruption]> interrupted;
     in property <int> interrupts-more;
-    // 0 nothing, 1 update by hand, 2 the list of keys, 3 an update that interrupts sessions.
-    private property <int> asking;
-    private property <BuildRow> chosen;
+    callback close();
     callback zoom(int);
     callback choose-agent(string);
     callback flip-notify();
@@ -42,94 +109,295 @@ export component SettingsDialog inherits Dialog {
     callback update-asks(string) -> bool;
     callback update-anyway();
     callback update-not();
-    title: root.asking == 0 ? "Settings" : root.asking == 2 ? "Keys" : root.asking == 3 ? (root.interrupts ? "Interrupt these sessions?" : "Update now?") : "Update " + root.chosen.name;
-    body-height: 0px;
-    steady: true;
-    init => { back.focus(); }
-    if root.asking == 0: VerticalLayout {
-        spacing: 12px;
-        Heading { text: "Terminal text"; }
-        HorizontalLayout {
-            spacing: 8px; alignment: start;
-            Action { text: "−"; clicked => { root.zoom(-1); } }
-            Text { width: 52px; text: round(root.text-size / 1px) + " px"; color: Theme.fg; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
-            Action { text: "+"; clicked => { root.zoom(1); } }
-            Action { text: "Usual size"; clicked => { root.zoom(0); } }
+    callback revive(string);
+    callback add-ssh(string, string) -> bool;
+    callback remove-ssh(string);
+    callback open-menu(ComputerRow, length, length);
+
+    private property <GivenRow> line;
+    private property <bool> taking;
+    private property <bool> waits: RingState.waits;
+    private property <bool> may-give: RingState.may-give;
+    private property <bool> member: RingState.member;
+    private property <string> said: RingState.message;
+    private property <Sub> shown: root.sub;
+    body-width: 800px;
+    body-height: min(root.height - 24px, 580px);
+    body-padding: 0px;
+    click-away: !root.waits && (root.page != Page.computers || root.sub == Sub.list || root.sub == Sub.by-hand);
+    init => { pages.focus(); }
+    dismiss => { if root.page == Page.computers && (root.waits ? RingState.words != "" : root.sub != Sub.list) { root.back(); } else { root.close(); } }
+    away => { root.close(); }
+    // What had the keyboard may be gone with the view. Without one, Escape stops working.
+    changed shown => { if root.shown == Sub.list || root.shown == Sub.by-hand || root.shown == Sub.given { root.take-keys(); } }
+    changed waits => { root.take-keys(); }
+    changed member => { root.take-keys(); }
+    changed may-give => { if !root.may-give && (root.sub == Sub.given || root.sub == Sub.line) { root.sub = Sub.list; } }
+    // It worked: back to where its result is.
+    changed said => {
+        if root.said != "" && !RingState.failed {
+            root.taking = false;
+            if root.sub == Sub.line { root.sub = Sub.given; } else if root.sub == Sub.add || root.sub == Sub.code { root.sub = Sub.list; }
         }
-        Heading { text: "A new session starts with"; }
-        HorizontalLayout {
-            spacing: 8px;
-            for choice in [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }, { id: "pi", name: "Pi" }, { id: "", name: "Shell" }]: Choice {
-                text: choice.name; chosen: root.agent == choice.id; clicked => { root.choose-agent(choice.id); }
-            }
-        }
-        Check { text: "Notifications"; detail: "When a session you are not looking at finishes or needs you"; checked: root.notify; controlled: true; flipped => { root.flip-notify(); } }
-        Rectangle { height: 1px; background: Theme.line; }
-        Heading { text: "Versions"; }
-        ListView {
-            // Four computers and a half, so that it shows that there are more.
-            height: min(root.builds.length, 4.5) * 46px;
-            for row in root.builds: Rectangle {
-                height: 46px;
-                accessible-role: list-item; accessible-label: row.name + ", " + row.build + (row.state == "" ? "" : ", " + row.state);
-                Text { x: 0; y: 4px; width: parent.width - 134px; text: row.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
-                Text { x: 0; y: 23px; width: parent.width - 134px; text: row.state == "" ? row.build : row.state; color: row.failed ? Theme.amber : row.working ? Theme.mint : Theme.muted; font-size: 11.5px; overflow: elide; }
-                if (row.offer || row.hand) && !row.working: Action {
-                    x: parent.width - self.width - 14px; y: 5px; width: self.min-width; text: row.offer ? "Update" : "How to update"; primary: row.offer; about: row.host;
-                    accessible-label: self.text + " " + row.name;
-                    enabled: !root.busy;
-                    clicked => {
-                        back.focus();
-                        if row.offer { if root.update-asks(row.host) { root.asking = 3; } } else { root.chosen = row; root.explain-update(row.host); root.asking = 1; }
-                    }
+    }
+    function back() {
+        if root.waits { RingState.withdraw(); }
+        else if root.sub == Sub.line { if root.taking { root.taking = false; root.take-keys(); } else { root.sub = Sub.given; } }
+        else { if root.sub == Sub.interrupts { root.update-not(); } root.sub = Sub.list; }
+    }
+    function go(page: Page) {
+        if root.sub == Sub.interrupts { root.update-not(); }
+        root.taking = false; root.sub = Sub.list; root.page = page;
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        Rectangle {
+            width: root.width < 760px ? 156px : 184px;
+            // Inside the frame, and round only where the frame is.
+            Rectangle { x: 1px; y: 1px; width: parent.width - 1px; height: parent.height - 2px; background: #131b1c; border-top-left-radius: 11px; border-bottom-left-radius: 11px; }
+            Rectangle { x: parent.width - 1px; y: 1px; width: 1px; height: parent.height - 2px; background: Theme.line; }
+            Text { x: 22px; y: 22px; text: "Settings"; color: Theme.fg; font-size: 19px; font-weight: 700; }
+            pages := FocusScope {
+                x: 11px; y: 62px; width: parent.width - 22px; height: 3 * 40px;
+                key-pressed(event) => {
+                    if event.text == Key.DownArrow { root.go(root.page == Page.general ? Page.computers : Page.keys); return accept; }
+                    if event.text == Key.UpArrow { root.go(root.page == Page.keys ? Page.computers : Page.general); return accept; }
+                    reject
+                }
+                accessible-role: tab-list;
+                for entry[i] in [
+                    { page: Page.general, text: "General", icon: Icons.settings },
+                    { page: Page.computers, text: "Computers", icon: Icons.hosts },
+                    { page: Page.keys, text: "Keys", icon: Icons.keyboard },
+                ]: Entry {
+                    y: i * 40px; width: parent.width;
+                    text: entry.text; icon: entry.icon; chosen: root.page == entry.page; focused: self.chosen && pages.has-focus;
+                    dot: entry.page == Page.computers && root.update-waits;
+                    clicked => { root.go(entry.page); pages.focus(); }
                 }
             }
         }
-        if root.newest != "": Text { text: "Newest: " + root.newest; color: Theme.fg; font-size: 12px; wrap: word-wrap; }
-        if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-    }
-    if root.asking == 2: VerticalLayout {
-        spacing: 7px;
-        for entry in [
-            { keys: "Ctrl+1, 2, 3", what: "Board, Inbox, Terminals" },
-            { keys: "Ctrl+Tab, Ctrl+PageDown", what: "Next session; with Shift, or PageUp, the one before" },
-            { keys: "Ctrl+Shift+T", what: "New session" },
-            { keys: "Ctrl+Shift+W", what: "End the session" },
-            { keys: "Ctrl+Shift+K", what: "Search sessions and projects" },
-            { keys: "Ctrl+Shift+E", what: "Files and changes" },
-            { keys: "Ctrl+Shift+B", what: "The buttons beside the terminal; then the arrow keys" },
-            { keys: "Ctrl+Shift+M", what: "Conversation, and back to the terminal" },
-            { keys: "Escape", what: "From the Conversation to the terminal" },
-            { keys: "Ctrl+,", what: "Settings" },
-            { keys: "Ctrl+C, Ctrl+V", what: "Copy what is selected, paste" },
-            { keys: "Shift+PageUp, PageDown", what: "Look through earlier output" },
-            { keys: "Shift+Home, End", what: "Its start, and the newest output" },
-            { keys: "Ctrl+Plus, Minus, 0", what: "Text size" },
-            { keys: "Ctrl+click", what: "Open a link or a file" },
-            { keys: "Shift with the mouse", what: "Select in a program that uses the mouse" },
-        ]: HorizontalLayout {
-            Text { width: 180px; text: entry.keys; color: Theme.fg; font-size: 13px; font-weight: 600; }
-            Text { text: entry.what; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+        VerticalLayout {
+            padding: 22px; padding-top: 14px; spacing: 12px; horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px; height: 36px;
+                if root.page == Page.computers && !root.waits && root.sub != Sub.list: Action { icon: Icons.left; name: "Back"; bare: true; clicked => { root.back(); } }
+                Text {
+                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.fg; font-size: 16px; font-weight: 700;
+                    text: root.page == Page.general ? "General" : root.page == Page.keys ? "Keys"
+                        : root.waits ? (RingState.doing == RingDoing.phone ? "Add a phone" : RingState.doing == RingDoing.creating ? "Create a Ring" : "Join your other devices")
+                        : root.sub == Sub.add ? "Add a computer or phone"
+                        : root.sub == Sub.by-hand ? "Update " + root.about.name
+                        : root.sub == Sub.interrupts ? (root.interrupts ? "Interrupt these sessions?" : "Update now?")
+                        : root.sub == Sub.disconnect ? "Remove the SSH connection to " + root.about.name + "?"
+                        : root.sub == Sub.leave ? (root.about.this ? "Leave the Ring?" : "Remove " + root.about.name + " from the Ring?")
+                        : root.sub == Sub.code ? "Enter a code"
+                        : root.sub == Sub.given ? "Access for others"
+                        : root.sub == Sub.line ? (!root.taking ? root.line.name : root.line.active ? "Take access back from " + root.line.name + "?" : "Withdraw the code for " + root.line.name + "?")
+                        : "Computers";
+                }
+                if root.page == Page.computers && root.sub == Sub.list && !root.waits && root.several: Action { text: "Update all"; primary: true; enabled: !root.busy; clicked => { root.take-keys(); if root.update-asks("") { root.sub = Sub.interrupts; } } }
+                if root.page == Page.computers && root.sub == Sub.list && !root.waits: Action { text: "Add"; icon: Icons.plus; name: "Add a computer or phone"; clicked => { root.sub = Sub.add; } }
+                Action { icon: Icons.cross; name: "Close"; bare: true; enabled: !root.busy; clicked => { root.close(); } }
+            }
+
+            if root.page == Page.general: VerticalLayout {
+                spacing: 16px; alignment: start; vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 3px; Heading { text: "Text size"; } Note { text: "In the terminal. Ctrl+Plus and Ctrl+Minus do the same."; } }
+                    Action { text: "−"; name: "Smaller text"; clicked => { root.zoom(-1); } }
+                    Text { width: 46px; text: round(root.text-size / 1px) + " px"; color: Theme.fg; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                    Action { text: "+"; name: "Larger text"; clicked => { root.zoom(1); } }
+                    Action { text: "Reset"; name: "Usual text size"; clicked => { root.zoom(0); } }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                VerticalLayout {
+                    spacing: 9px;
+                    Heading { text: "A new session starts with"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for choice in [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }, { id: "pi", name: "Pi" }, { id: "", name: "Shell" }]: Choice {
+                            text: choice.name; chosen: root.agent == choice.id; clicked => { root.choose-agent(choice.id); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Check { text: "Notifications"; detail: "When a session you are not looking at finishes or needs you"; checked: root.notify; controlled: true; flipped => { root.flip-notify(); } }
+                Rectangle { height: 1px; background: Theme.line; }
+                Note { text: "Ottiri " + root.version; }
+            }
+
+            if root.page == Page.keys: ScrollView {
+                vertical-stretch: 1; min-height: 60px;
+                content-width: self.visible-width; content-height: max(self.visible-height, keys.preferred-height);
+                keys := VerticalLayout {
+                    x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; spacing: 8px; alignment: start;
+                    for entry in [
+                        { keys: "Ctrl+1, 2, 3", what: "Board, Inbox, Terminals" },
+                        { keys: "Ctrl+Tab, Ctrl+PageDown", what: "Next session; with Shift, or PageUp, the one before" },
+                        { keys: "Ctrl+Shift+T", what: "New session" },
+                        { keys: "Ctrl+Shift+W", what: "End the session" },
+                        { keys: "Ctrl+Shift+K", what: "Search sessions and projects" },
+                        { keys: "Ctrl+Shift+E", what: "Files and changes" },
+                        { keys: "Ctrl+Shift+B", what: "The buttons beside the terminal; then the arrow keys" },
+                        { keys: "Ctrl+Shift+M", what: "Conversation, and back to the terminal" },
+                        { keys: "Escape", what: "From the Conversation to the terminal" },
+                        { keys: "Ctrl+,", what: "Settings" },
+                        { keys: "Ctrl+C, Ctrl+V", what: "Copy what is selected, paste" },
+                        { keys: "Shift+PageUp, PageDown", what: "Look through earlier output" },
+                        { keys: "Shift+Home, End", what: "Its start, and the newest output" },
+                        { keys: "Ctrl+Plus, Minus, 0", what: "Text size" },
+                        { keys: "Ctrl+click", what: "Open a link or a file" },
+                        { keys: "Shift with the mouse", what: "Select in a program that uses the mouse" },
+                    ]: HorizontalLayout {
+                        Text { width: 180px; text: entry.keys; color: Theme.fg; font-size: 13px; font-weight: 600; }
+                        Text { text: entry.what; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+                    }
+                }
+            }
+
+            if root.page == Page.computers && root.waits: RingWait { }
+            if root.page == Page.computers && root.waits: Rectangle { vertical-stretch: 1000; }
+
+            if root.page == Page.computers && !root.waits && root.sub == Sub.list: VerticalLayout {
+                spacing: 10px; vertical-stretch: 1;
+                // Not a ListView: Tab must reach the rows that are scrolled away too.
+                list := ScrollView {
+                    vertical-stretch: 1000; min-height: 60px;
+                    content-width: self.visible-width; content-height: root.computers.length * 58px;
+                    function reveal(i: int) { self.content-y = clamp(self.content-y, self.visible-height - (i + 1) * 58px, -i * 58px); }
+                    for row[i] in root.computers: Rectangle {
+                        y: i * 58px; width: list.visible-width; height: 58px;
+                        accessible-role: list-item; accessible-label: row.name + ", " + row.reach + ", " + row.state + (row.line == "" ? "" : ", " + row.line);
+                        TouchArea {
+                            pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.open-menu(row, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                        }
+                        if i > 0: Rectangle { x: 0; y: 0; width: parent.width - 14px; height: 1px; background: #243031; }
+                        Icon { x: 3px; y: 20px; size: 18px; commands: row.phone ? Icons.phone : Icons.laptop; tint: row.away ? Theme.muted : Theme.fg; }
+                        HorizontalLayout {
+                            x: 34px; y: 10px; width: parent.width - self.x - buttons.width - 26px; height: 18px; spacing: 8px;
+                            Text { text: row.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; min-width: min(40px, self.preferred-width); horizontal-stretch: 0; }
+                            Rectangle {
+                                width: reach.preferred-width + 10px; horizontal-stretch: 0; border-radius: 5px; border-width: 1px; border-color: Theme.line;
+                                reach := Text { text: row.reach; color: Theme.muted; font-size: 10.5px; }
+                            }
+                            VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
+                            Text { text: row.state; color: row.tone == Tone.amber ? Theme.amber : Theme.muted; font-size: 11.5px; vertical-alignment: center; overflow: elide; min-width: min(30px, self.preferred-width); }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { x: 34px; y: 31px; width: parent.width - self.x - buttons.width - 26px; text: row.line; color: Theme.tone(row.line-tone); font-size: 12px; overflow: elide; }
+                        buttons := HorizontalLayout {
+                            x: parent.width - self.width - 14px; y: 11px; width: self.min-width; height: 36px; spacing: 6px;
+                            if row.offer || row.hand: Action {
+                                text: row.offer ? "Update" : "How to update"; name: self.text + " " + row.name; primary: row.offer && !root.several; about: row.id; enabled: !root.busy;
+                                changed has-keys => { if self.has-keys { list.reveal(i); } }
+                                clicked => {
+                                    root.take-keys();
+                                    if row.offer { if root.update-asks(row.id) { root.sub = Sub.interrupts; } } else { root.about = row; root.explain-update(row.id); root.sub = Sub.by-hand; }
+                                }
+                            }
+                            if row.away && row.id != "": Action {
+                                text: row.this ? "Start" : "Reconnect"; name: self.text + " " + row.name; about: row.id;
+                                changed has-keys => { if self.has-keys { list.reveal(i); } }
+                                clicked => { root.take-keys(); root.revive(row.id); }
+                            }
+                            if row.saved || row.key != "": more := Action {
+                                icon: Icons.more; name: "More for " + row.name; bare: true; about: row.id + row.key;
+                                changed has-keys => { if self.has-keys { list.reveal(i); } }
+                                clicked => { root.open-menu(row, self.absolute-position.x + self.width - 220px, self.absolute-position.y + self.height + 4px); }
+                            }
+                        }
+                    }
+                }
+                if root.message != "": Text { text: root.message; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+                if root.host-error != "": Text { text: root.host-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+                if root.note != "": Note { text: root.note; }
+                RingMessage { }
+                RingLine {
+                    add => { root.sub = Sub.add; }
+                    enter => { root.sub = Sub.code; }
+                    give => { RingState.look-given(); root.sub = Sub.given; }
+                }
+            }
+
+            if root.page == Page.computers && !root.waits && root.sub == Sub.add: ScrollView {
+                vertical-stretch: 1; min-height: 60px;
+                content-width: self.visible-width; content-height: max(self.visible-height, ways.preferred-height);
+                ways := VerticalLayout {
+                    x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; spacing: 14px; alignment: start;
+                    // The answer to what was just pressed comes first, where it is seen.
+                    RingMessage { }
+                    if RingState.member: RingAdd { }
+                    if !RingState.member && RingState.standing != RingStanding.finishing: RingStart { }
+                    if RingState.standing == RingStanding.finishing: Note { text: "Ottiri is checking whether this computer joined your Ring. You do not need to do anything."; }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    VerticalLayout {
+                        spacing: 10px;
+                        init => { if !RingState.member { target.focus(); } }
+                        Heading { text: "Over SSH"; }
+                        Note { text: "Ottiri joins the Host that already runs there and changes nothing on it."; }
+                        HorizontalLayout {
+                            spacing: 9px;
+                            target := Field { text <=> root.target; placeholder-text: "SSH alias or user@host"; accepted => { add.clicked(); } }
+                            Field { text <=> root.name; placeholder-text: "Name (optional)"; accepted => { add.clicked(); } }
+                            add := Action {
+                                text: "Add"; name: "Add over SSH"; primary: true; enabled: root.target != "";
+                                clicked => { if self.enabled && root.add-ssh(root.target, root.name) { root.target = ""; root.name = ""; root.sub = Sub.list; } }
+                            }
+                        }
+                        if root.aliases.length > 0: HorizontalLayout {
+                            alignment: start; spacing: 6px;
+                            for alias in root.aliases: Rectangle {
+                                width: min(alias-text.preferred-width + 16px, 90px); height: 24px; border-radius: 5px; background: alias-touch.has-hover ? #2c3c3a : Theme.raised;
+                                accessible-role: button; accessible-label: "Use " + alias; accessible-action-default => { root.target = alias; }
+                                alias-text := Text { width: parent.width - 16px; text: alias; color: Theme.fg; font-size: 12px; overflow: elide; }
+                                alias-touch := TouchArea { mouse-cursor: pointer; clicked => { root.target = alias; target.focus(); } }
+                            }
+                        }
+                        if root.host-error != "": Text { text: root.host-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+            }
+
+            if root.page == Page.computers && !root.waits && root.sub == Sub.by-hand: TextInput { text: root.by-hand; read-only: true; color: Theme.fg; selection-background-color: #3f6d5f; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+
+            if root.page == Page.computers && !root.waits && root.sub == Sub.interrupts: VerticalLayout {
+                spacing: 10px; vertical-stretch: 0;
+                init => { not.focus(); }
+                Text { text: root.interrupts-text; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
+                for row in root.interrupted: VerticalLayout {
+                    spacing: 2px;
+                    accessible-role: list-item; accessible-label: row.title + ", " + row.detail;
+                    Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                    Text { text: row.detail; color: Theme.muted; font-size: 11.5px; overflow: elide; }
+                }
+                if root.interrupts-more > 0: Note { text: "and " + root.interrupts-more + " more"; }
+                Buttons {
+                    not := Action { text: "Cancel"; clicked => { root.back(); } }
+                    Action { text: root.interrupts ? "Update anyway" : "Update"; primary: true; danger: root.interrupts; clicked => { root.sub = Sub.list; root.update-anyway(); } }
+                }
+            }
+
+            if root.page == Page.computers && !root.waits && root.sub == Sub.disconnect: Question {
+                text: (root.about.key != "" ? "It stays in your Ring, and this window goes on reaching it through the Relay." : "It goes from this list. You can add it again.") + " Nothing changes on that computer, and its sessions keep running.";
+                yes: "Remove"; cancel => { root.back(); }
+                confirm => { root.sub = Sub.list; root.remove-ssh(root.about.id); }
+            }
+            if root.page == Page.computers && !root.waits && root.sub == Sub.leave: Question {
+                text: root.about.this ? "Other devices can no longer see the sessions here. They keep running."
+                    : "It loses access at once. " + (root.about.phone ? "To use it again, pair it again." : root.about.saved ? "Its sessions keep running there, and this window still reaches it over SSH." : "Its sessions keep running there.");
+                yes: root.about.this ? "Leave Ring" : "Remove"; enabled: RingState.ready; cancel => { root.back(); }
+                confirm => { root.sub = Sub.list; RingState.remove(root.about.key); }
+            }
+            if root.page == Page.computers && !root.waits && root.sub == Sub.code: RingCode { cancel => { root.back(); } }
+            if root.page == Page.computers && !root.waits && root.sub == Sub.given: GivenList {
+                vertical-stretch: 1;
+                choose(row) => { root.line = row; root.taking = false; root.sub = Sub.line; root.take-keys(); }
+                rest => { root.take-keys(); }
+            }
+            if root.page == Page.computers && !root.waits && root.sub == Sub.line: GivenLine { line: root.line; taking <=> root.taking; back => { root.back(); } }
+            if root.page == Page.computers && !root.waits && root.sub != Sub.list && root.sub != Sub.add && root.sub != Sub.given: Rectangle { vertical-stretch: 1000; }
         }
-    }
-    if root.asking == 3: VerticalLayout {
-        spacing: 10px;
-        Text { text: root.interrupts-text; color: Theme.fg; font-size: 13px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-        for row in root.interrupted: VerticalLayout {
-            spacing: 2px;
-            accessible-role: list-item; accessible-label: row.title + ", " + row.detail;
-            Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
-            Text { text: row.detail; color: Theme.muted; font-size: 11.5px; overflow: elide; }
-        }
-        if root.interrupts-more > 0: Text { text: "and " + root.interrupts-more + " more"; color: Theme.muted; font-size: 12px; }
-    }
-    if root.asking == 1: TextInput { text: root.by-hand; read-only: true; color: Theme.fg; selection-background-color: #3f6d5f; font-size: 13px; wrap: word-wrap; accessible-role: text; }
-    if root.message != "": Text { text: root.message; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
-    HorizontalLayout {
-        spacing: 9px; alignment: end;
-        if root.asking == 0 && root.several: Action { text: "Update all"; primary: true; enabled: !root.busy; clicked => { back.focus(); if root.update-asks("") { root.asking = 3; } } }
-        if root.asking == 0: Action { text: "Keys"; clicked => { root.asking = 2; back.focus(); } }
-        if root.asking == 3: Action { text: root.interrupts ? "Update anyway" : "Update"; primary: !root.interrupts; clicked => { back.focus(); root.asking = 0; root.update-anyway(); } }
-        back := Action { text: root.asking == 0 ? "Close" : root.asking == 3 ? "Cancel" : "Back"; enabled: !root.busy; clicked => { if root.asking == 0 { root.dismiss(); } else { if root.asking == 3 { root.update-not(); } root.asking = 0; } } }
     }
 }

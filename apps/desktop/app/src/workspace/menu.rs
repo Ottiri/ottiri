@@ -2,40 +2,95 @@
 //! or another session is on the screen, and shows what can be done with it now.
 use super::*;
 
-/// What the menu offers for `id` on `host`, or for the Host itself. Nothing once it is gone.
-/// `short`: beside the title, where the bar has the rest.
-fn entries(host: &HostSnapshot, id: Option<Uuid>, short: bool) -> Vec<MenuEntry> {
-    let online = host.status.usable();
-    let entry = |deed, text: &str, enabled| MenuEntry {
+fn entry(deed: Deed, icon: &str, text: &str, enabled: bool) -> MenuEntry {
+    MenuEntry {
         deed,
+        icon: icon.into(),
         text: text.into(),
         enabled,
-    };
-    let Some(id) = id else {
-        let mut rows = vec![entry(Deed::Create, "New session", online)];
-        if !online {
-            let text = match host.status.host == LOCAL_HOST_ID {
-                true => "Start Host",
-                false => "Reconnect",
-            };
-            rows.push(entry(Deed::Revive, text, true));
-        }
-        return rows;
-    };
+        danger: matches!(deed, Deed::End | Deed::Disconnect | Deed::Leave),
+        ..Default::default()
+    }
+}
+
+/// What the menu offers for `id` on `host`. Nothing once it is gone. `short`: beside the title,
+/// where the bar has the rest.
+fn of_session(icons: &Icons, host: &HostSnapshot, id: Uuid, short: bool) -> Vec<MenuEntry> {
+    let online = host.status.usable();
     let mut list = host.terminals.iter().flatten();
     let Some(info) = list.find(|info| info.terminal == id) else {
         return Vec::new();
     };
-    let mut rows = vec![entry(Deed::Rename, "Rename", online)];
+    let mut rows = vec![entry(Deed::Rename, &icons.get_pencil(), "Rename", online)];
     if !short && info.spec.shell_mode.as_deref() != Some("raw") {
-        rows.push(entry(Deed::Options, "Options", online));
-        rows.push(entry(Deed::Access, "Access", online));
+        rows.push(entry(
+            Deed::Options,
+            &icons.get_options(),
+            "Options",
+            online,
+        ));
+        rows.push(entry(Deed::Access, &icons.get_link(), "Access", online));
     }
     let end = match info.exit_code {
         Some(_) => "Remove",
         None => "End session",
     };
-    rows.push(entry(Deed::End, end, online));
+    rows.push(entry(Deed::End, &icons.get_cross(), end, online));
+    rows
+}
+
+/// The same for a computer or a phone. `ring`: the Ring can be changed now. `newest`: what an
+/// update brings, unless this window is busy with its own.
+fn of_computer(
+    icons: &Icons,
+    row: &ComputerRow,
+    ring: bool,
+    newest: Option<&str>,
+) -> Vec<MenuEntry> {
+    let mut rows = Vec::new();
+    if !row.id.is_empty() {
+        rows.push(entry(
+            Deed::Create,
+            &icons.get_plus(),
+            "New session",
+            // The window closes when its own update is ready, and what is typed would be lost.
+            !row.away && newest.is_some(),
+        ));
+        if row.away {
+            let text = if row.this { "Start Host" } else { "Reconnect" };
+            rows.push(entry(Deed::Revive, &icons.get_again(), text, true));
+        }
+    }
+    if row.offer {
+        rows.push(MenuEntry {
+            note: newest.unwrap_or_default().into(),
+            ..entry(
+                Deed::Update,
+                &icons.get_update(),
+                "Update",
+                newest.is_some(),
+            )
+        });
+    }
+    if row.hand {
+        rows.push(entry(
+            Deed::ByHand,
+            &icons.get_update(),
+            "How to update",
+            true,
+        ));
+    }
+    if row.saved {
+        let text = "Remove SSH connection…";
+        rows.push(entry(Deed::Disconnect, &icons.get_cross(), text, true));
+    }
+    if !row.key.is_empty() {
+        let text = match row.this {
+            true => "Leave the Ring…",
+            false => "Remove from the Ring…",
+        };
+        rows.push(entry(Deed::Leave, &icons.get_cross(), text, ring));
+    }
     rows
 }
 
@@ -81,10 +136,16 @@ impl App {
 
     pub(super) fn show_menu(&self, hosts: &[HostSnapshot]) {
         let of = self.state.borrow().menu.clone();
+        let icons = self.ui.global::<Icons>();
         let rows = of.map_or(Vec::new(), |(id, session, short)| {
             let id = self.hosts.current(&id).unwrap_or(id);
+            let Some(session) = session else {
+                let ring = self.ui.global::<RingState>().get_ready();
+                let newest = (!self.ui.get_changing_build()).then(|| self.newest_name());
+                return of_computer(&icons, &self.computer(&id), ring, newest.as_deref());
+            };
             let host = hosts.iter().find(|host| host.status.host == id);
-            host.map_or(Vec::new(), |host| entries(host, session, short))
+            host.map_or(Vec::new(), |host| of_session(&icons, host, session, short))
         });
         let open = !rows.is_empty();
         if !open {

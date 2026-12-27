@@ -22,13 +22,13 @@ import time
 
 from pair import state_of, stop, wait_for
 from ring import Machine, Relay, below, form
-from settings import build, host_program, window_program
+from settings import build, host_program, update, window_program
 from workspace import Desk, add_host, folders, second_host
 
 TOOL = Path(__file__).parents[3]/'tools/ottiri'
 SIGN = None
-# **Update all**, with two computers in the list. A note about the server moves it down.
-ALL = 766, 576
+# **Update all**, above the list.
+ALL = 925, 192
 
 
 class Server:
@@ -70,19 +70,19 @@ class Server:
 
 def look(desk, name):
     """Open Settings and wait for the answer about new versions."""
-    desk.xd('key', 'ctrl+comma')
+    desk.xd('key', 'ctrl+comma', 'sleep', '.3', 'key', 'Down')
     time.sleep(4)
     desk.shot(name)
 
 
 def press(desk, row, name):
     """**Update** of one computer in the list."""
-    desk.click(896, 449 + 46 * row)
+    update(desk, row)
     desk.shot(f'{name}-pressed')
 
 
-def press_all(desk, name, lower=0):
-    desk.click(ALL[0], ALL[1] + lower)
+def press_all(desk, name):
+    desk.click(*ALL)
     desk.shot(f'{name}-pressed')
 
 
@@ -140,7 +140,7 @@ def ring(tmp, viewer, daemon, shots):
         press(one, 1, 'u1')
         time.sleep(1)
         assert host_program(two) == two.daemon and server.programs() == []
-        one.xd('key', 'Escape', 'Escape')
+        one.xd('key', 'Escape')
         shutil.rmtree(server.root/'v1')
         print('PASS: a build with a foreign signature is not offered')
 
@@ -197,6 +197,7 @@ def ring(tmp, viewer, daemon, shots):
         shutil.rmtree(server.root/'v1')
         look(one, 'u9-by-hand')
         press(one, 1, 'u10')
+        one.xd('key', 'Escape')
         reaches(one, two, two.tmp/'3333333333aa', work, 'the build put beside this one', wait=120)
         time.sleep(3)
         print('PASS: without a server, a build put beside this one reaches the other computer')
@@ -209,23 +210,23 @@ def ring(tmp, viewer, daemon, shots):
             bad = build(source, one.tmp/name, commit, later)
             if name == 'dead':
                 fail_to_serve(bad)
-            one.xd('key', 'Escape', 'sleep', '.3')
             look(one, f'u11-{name}')
             before = two.host_pid()
             # A build that fails there does not come here.
-            press_all(one, f'u12-{name}', 42) if name == 'dead' else press(one, 1, f'u12-{name}')
+            press_all(one, f'u12-{name}') if name == 'dead' else press(one, 1, f'u12-{name}')
             if name == 'killed':
                 new = two.tmp/f'{commit.decode()}/ottirid'
                 wait_for(lambda: new.exists() and pin(two.profile) == sha(new), 'the move', one.window, seconds=120)
                 os.kill(before, signal.SIGKILL)
             wait_for(lambda: host_program(two) == kept/'ottirid' and endpoint_pid(two) != before,
                      'the old Host again', one.window, seconds=120)
+            time.sleep(4)
+            one.shot(f'u13-{name}')
+            one.xd('key', 'Escape')
             reaches(one, two, kept, work, 'the old Host again')
             assert 'does not work here' in note.read_text()
             assert one.members() == two.members() == 4
-            time.sleep(4)
             assert host_program(one) == one.tmp/'2222222222aa/ottirid', 'this computer took a build that failed'
-            one.shot(f'u13-{name}')
             shutil.rmtree(bad)
         print('PASS: a version that does not come up is undone there, and this window says so')
     finally:

@@ -37,7 +37,7 @@ describe("the Ring's access in the Settings", () => {
     const ended = ent({ expired: true, expiresAt: NOW / 1000 - 1, hostedUntil: NOW / 1000 - 1 });
     expect(access({ relayHosted: true, entitlement: ended })).toEqual(m);
     expect(t.setUp).toMatch(/computer/);
-    expect(t.setUp).toMatch(/Hosts → Ring/);
+    expect(t.setUp).toMatch(/Settings → Computers/);
   });
 
   it('access: until when, where the gateway told this phone; else only that there is one', () => {

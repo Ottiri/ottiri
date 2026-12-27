@@ -163,11 +163,11 @@ it('formatting save failure keeps its prior value and reports the failure', asyn
   expect(screen.getByRole('alert').props.children).toBe(strings.appearance.chatFormattingFailed);
 });
 
-it('Help points to Hosts → Ring on the computer and uses plain prompt wording', async () => {
+it('Help points to Settings → Computers on the computer and uses plain prompt wording', async () => {
   start('/help');
   await flush();
   expect(screen.getByTestId('help-host-offline').props.children).toBe(strings.help.hostOfflineBody);
-  expect(strings.help.hostOfflineBody).toContain('Hosts → Ring');
+  expect(strings.help.hostOfflineBody).toContain('Settings → Computers');
   expect(strings.help.hostOfflineBody).not.toContain('Settings → Mobile');
   expect(strings.help.hostOfflineBody).not.toContain('Hosts settings');
   expect(screen.getByText(strings.help.needsInputBody)).toBeTruthy();
@@ -206,7 +206,7 @@ it('a text size change lays Settings out again', async () => {
   dims.mockRestore();
 });
 
-it('Your devices colours each status like the Inbox and names Hosts → Ring for pairing', async () => {
+it('Your devices colours each status like the Inbox and names Settings → Computers for pairing', async () => {
   const hosts = [
     host('work', { kind: 'online' }, { kind: 'ready' }),
     host('away', { kind: 'closed', reason: 'quit' }, { kind: 'offline' }),
@@ -225,7 +225,7 @@ it('Your devices colours each status like the Inbox and names Hosts → Ring for
   // One title only: the native header's.
   expect(screen.queryAllByText(strings.devices.title)).toHaveLength(0);
   expect(color('devices-relay-status')).toBe(p.success);
-  expect(screen.getByTestId('devices-pair-another').props.children).toContain('Hosts → Ring');
+  expect(screen.getByTestId('devices-pair-another').props.children).toContain('Settings → Computers');
 });
 
 it('About copies the support ID (the Ring and this phone\'s public key) alone, and offers it only while a Ring is known', async () => {

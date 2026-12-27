@@ -39,6 +39,9 @@ pub struct Release {
     pub platform: String,
     pub commit: String,
     pub time: u64,
+    /// The number of this version. Descriptions up to 0.3.13 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub programs: Vec<Program>,
 }
 
@@ -72,6 +75,15 @@ impl Signed {
 }
 
 impl Release {
+    /// Its number, when it is one that can be shown.
+    pub fn version(&self) -> Option<String> {
+        let number =
+            |part: &str| (1..=5).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+        let version = self.version.as_deref()?;
+        let parts = version.split('.');
+        (parts.clone().count() == 3 && parts.into_iter().all(number)).then(|| version.into())
+    }
+
     pub fn build(&self) -> BuildId {
         BuildId {
             commit: self.commit.clone(),
@@ -251,6 +263,7 @@ mod tests {
             platform: PLATFORM.into(),
             commit: "0123456789ab".into(),
             time: 1_700_000_000,
+            version: None,
             programs: vec![program("ottirid"), program("ottiri")],
         };
         let sent = |release: &Release, signer: &ottiri_release::test_sign::SecretKey| {
@@ -272,6 +285,19 @@ mod tests {
         let changed = sent(&good, &key).replace("0123456789ab", "0123456789ac");
         assert!(read(&public, &changed).is_err(), "changed after signing");
         type Change = fn(&mut Release);
+        // The number is only shown, so a strange one does not stop an update.
+        for (version, shown) in [
+            ("0.3.14", true),
+            ("0.3", false),
+            ("0.3.x", false),
+            ("1..2", false),
+        ] {
+            let mut release = good.clone();
+            release.version = Some(version.into());
+            let read = read(&public, &sent(&release, &key)).unwrap();
+            assert_eq!(read.version().is_some(), shown, "{version}");
+        }
+        assert_eq!(good.version(), None);
         let bad: [Change; 7] = [
             |it| it.product = "other".into(),
             |it| it.platform = "linux-other".into(),

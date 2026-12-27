@@ -62,7 +62,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -148,13 +148,12 @@ struct App {
     ui: Workspace,
     hosts: Hosts,
     ring: Ring,
-    ring_devices: Rc<VecModel<RingDevice>>,
     ring_given: Rc<VecModel<GivenRow>>,
     outside: Outside,
     root: PathBuf,
     look: RefCell<Look>,
     updates: RefCell<settings::Updates>,
-    build_rows: Rc<VecModel<BuildRow>>,
+    computer_rows: Rc<VecModel<ComputerRow>>,
     interrupt_rows: Rc<VecModel<Interruption>>,
     attention: RefCell<Attention>,
     notices: Notices,
@@ -172,7 +171,7 @@ struct App {
     tree: Rc<VecModel<TreeRow>>,
     menu_rows: Rc<VecModel<MenuEntry>>,
     host_rows: Rc<VecModel<HostRow>>,
-    projects: Rc<VecModel<Project>>,
+    projects: Rc<VecModel<MenuEntry>>,
     /// Attention, running, ready, others.
     lanes: [Rc<VecModel<Item>>; 4],
     inbox: Rc<VecModel<InboxRow>>,
@@ -607,23 +606,12 @@ impl App {
         let host_rows = hosts.iter().map(|host| {
             let id = &host.status.host;
             let (text, tone) = connection(&host.status);
-            let reach = self.hosts.reach(id);
-            let what = match reach {
-                Reach::Local => "Ottiri, on this computer",
-                Reach::Ssh => "Ottiri over SSH",
-                Reach::Ring => "In your Ring",
-            };
             HostRow {
                 id: id.into(),
                 name: label(&self.hosts.name(id)).into(),
-                detail: match &host.status.last_error {
-                    Some(error) if !host.status.usable() => label(error).into(),
-                    _ => what.into(),
-                },
                 state: text.into(),
                 tone,
                 online: host.status.usable(),
-                saved: matches!(reach, Reach::Ssh),
             }
         });
         sync(&self.host_rows, host_rows.collect());
@@ -638,19 +626,32 @@ impl App {
         } else {
             label(folder(&state.project)).into()
         });
+        let icons = ui.global::<Icons>();
         sync(
             &self.projects,
-            std::iter::once(Project {
-                name: "All projects".into(),
+            std::iter::once(MenuEntry {
+                deed: Deed::Project,
+                text: "All projects".into(),
+                icon: icons.get_folder(),
+                enabled: true,
+                marked: state.project.is_empty(),
                 ..Default::default()
             })
             .chain(projects.into_iter().map(|(path, (name, hosts, waiting))| {
                 let detail = format!("{} · {}", hosts.join(", "), label(&path));
-                Project {
-                    path: path.into(),
-                    name: name.into(),
+                MenuEntry {
+                    deed: Deed::Project,
+                    marked: state.project == path,
+                    id: path.into(),
+                    text: name.into(),
                     detail: detail.into(),
-                    waiting,
+                    icon: icons.get_folder(),
+                    note: match waiting {
+                        0 => Default::default(),
+                        count => format!("{count} waiting").into(),
+                    },
+                    enabled: true,
+                    danger: false,
                 }
             }))
             .collect(),
@@ -674,14 +675,14 @@ impl App {
 
     fn show_ring(&self) {
         let ring = self.ring.view();
-        let ui = &self.ui;
-        ui.set_ring_standing(match ring.standing {
+        let ui = self.ui.global::<RingState>();
+        ui.set_standing(match ring.standing {
             Standing::Outside => RingStanding::Outside,
             Standing::Member => RingStanding::Member,
             Standing::Finishing => RingStanding::Finishing,
             Standing::Removed => RingStanding::Removed,
         });
-        ui.set_ring_doing(match ring.doing {
+        ui.set_doing(match ring.doing {
             None => RingDoing::Nothing,
             Some(Doing::Creating) => RingDoing::Creating,
             Some(Doing::Preparing) => RingDoing::Preparing,
@@ -692,13 +693,13 @@ impl App {
             Some(Doing::Phone) => RingDoing::Phone,
             Some(Doing::Asking) => RingDoing::Asking,
         });
-        ui.set_ring_connection(ring.connection.into());
-        ui.set_ring_connected(ring.connected);
-        ui.set_ring_limited(ring.limited);
-        ui.set_ring_follower(ring.follower);
-        ui.set_ring_ours(ring.ours);
-        ui.set_ring_access(ring.access.into());
-        ui.set_ring_owner(ring.owner);
+        ui.set_connection(ring.connection.into());
+        ui.set_connected(ring.connected);
+        ui.set_limited(ring.limited);
+        ui.set_follower(ring.follower);
+        ui.set_ours(ring.ours);
+        ui.set_access(ring.access.into());
+        ui.set_owner(ring.owner);
         let given = ring.given.into_iter().map(|given| GivenRow {
             id: given.id.into(),
             name: given.name.into(),
@@ -708,26 +709,17 @@ impl App {
         });
         sync(&self.ring_given, given.collect());
         let left = ring.expires_at.saturating_sub(ring::now());
-        ui.set_ring_time_left(format!("{}:{:02}", left / 60, left % 60).into());
-        if ui.get_ring_words() != ring.words.as_str() {
+        ui.set_time_left(format!("{}:{:02}", left / 60, left % 60).into());
+        if ui.get_words() != ring.words.as_str() {
             let phone = ring.doing == Some(Doing::Phone);
-            ui.set_ring_code(match phone {
+            ui.set_code(match phone {
                 true => qr(&ring.words),
                 false => Default::default(),
             });
-            ui.set_ring_words(ring.words.into());
+            ui.set_words(ring.words.into());
         }
-        ui.set_ring_message(ring.message.into());
-        ui.set_ring_failed(ring.failed);
-        let devices = ring.devices.into_iter().map(|device| RingDevice {
-            key: device.key.into(),
-            name: device.name.into(),
-            kind: device.kind.into(),
-            state: device.state.into(),
-            online: device.online,
-            this: device.this,
-        });
-        sync(&self.ring_devices, devices.collect());
+        ui.set_message(ring.message.into());
+        ui.set_failed(ring.failed);
     }
 
     /// Keep showing a session whose Host got another ID. Its view attaches again, because the
@@ -1515,7 +1507,6 @@ impl App {
             .set_suggestions(model(offered.take(4).map(|path| Project {
                 path: path.into(),
                 name: label(path).into(),
-                ..Default::default()
             })));
     }
 
@@ -2409,7 +2400,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     Attention::watch(root, move || marks());
     let ring = Ring::open(root, changed, hosts.manager());
     hosts.on_ring_admin(Box::new(ring.admin()));
-    ui.set_ring_relay(crate::ring::suggested_relay().into());
+    ui.global::<RingState>()
+        .set_relay(crate::ring::suggested_relay().into());
     browsing::sweep(root);
     let look = Look::load(root);
     ui.set_text_size(look.text_size);
@@ -2422,13 +2414,12 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         ui,
         hosts,
         ring,
-        ring_devices: Rc::default(),
         ring_given: Rc::default(),
         outside: Outside::new(),
         root: root.to_owned(),
         look: RefCell::new(look),
         updates: RefCell::default(),
-        build_rows: Rc::default(),
+        computer_rows: Rc::default(),
         interrupt_rows: Rc::default(),
         attention: RefCell::new(Attention::new(root)),
         notices: Notices::new(Arc::new(|key| post(move |app| app.come_to(key)))),
@@ -2485,14 +2476,17 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.set_files_lines(app.file_lines.clone().into());
     ui.set_talk_rows(app.talk_rows.clone().into());
     ui.set_talk_commands(app.talk_commands.clone().into());
-    ui.set_ring_devices(app.ring_devices.clone().into());
-    ui.set_ring_given(app.ring_given.clone().into());
-    ui.set_builds(app.build_rows.clone().into());
+    ui.global::<RingState>()
+        .set_given(app.ring_given.clone().into());
+    ui.set_computers(app.computer_rows.clone().into());
     ui.set_interrupted(app.interrupt_rows.clone().into());
     macro_rules! on {
-        ($event:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
+        ($event:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {
+            on!(ui; $event, |$app $(, $arg)*| $body)
+        };
+        ($of:expr; $event:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
             let weak = Rc::downgrade(&app);
-            ui.$event(move |$($arg),*| {
+            $of.$event(move |$($arg),*| {
                 let Some($app) = weak.upgrade() else { return Default::default() };
                 $body
             });
@@ -2628,25 +2622,28 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_add_host, |app, target, name| app
         .add_host(&target, &name));
     on!(on_remove_host, |app, id| app.remove_host(&id));
-    on!(on_ring_create, |app| app
+    let ring = ui.global::<RingState>();
+    on!(ring; on_create, |app| app
         .ring
-        .create(&app.ui.get_ring_relay()));
-    on!(on_ring_join, |app| app.ring.join(&app.ui.get_ring_relay()));
-    on!(on_ring_phone, |app| app.ring.pair_phone());
-    on!(on_ring_withdraw, |app| app.ring.cancel());
-    on!(on_ring_approve, |app, words| app.ring.approve(&words));
-    on!(on_ring_remove, |app, key| app.ring.remove(&key));
-    on!(on_ring_redeem, |app, code| app.ring.redeem(&code));
-    on!(on_ring_look_given, |app| app.ring.look_given());
-    on!(on_ring_give, |app, name, days| app
+        .create(&app.ui.global::<RingState>().get_relay()));
+    on!(ring; on_join, |app| app
+        .ring
+        .join(&app.ui.global::<RingState>().get_relay()));
+    on!(ring; on_phone, |app| app.ring.pair_phone());
+    on!(ring; on_withdraw, |app| app.ring.cancel());
+    on!(ring; on_approve, |app, words| app.ring.approve(&words));
+    on!(ring; on_remove, |app, key| app.ring.remove(&key));
+    on!(ring; on_redeem, |app, code| app.ring.redeem(&code));
+    on!(ring; on_look_given, |app| app.ring.look_given());
+    on!(ring; on_give, |app, name, days| app
         .ring
         .give(&name, limit(days)));
-    on!(on_ring_prolong, |app, id, days| app
+    on!(ring; on_prolong, |app, id, days| app
         .ring
         .prolong(&id, limit(days)));
-    on!(on_ring_take_back, |app, id| app.ring.take_back(&id));
-    on!(on_ring_forget, |app, id| app.ring.forget(&id));
-    on!(on_copy_text, |app, text| app.outside.copy(text.into()));
+    on!(ring; on_take_back, |app, id| app.ring.take_back(&id));
+    on!(ring; on_forget, |app, id| app.ring.forget(&id));
+    on!(ring; on_copy, |app, text| app.outside.copy(text.into()));
     on!(on_ring_tick, |app| app.show_ring());
     on!(on_ring_closed, |app| {
         app.ring.cancel();
@@ -2660,6 +2657,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         Uuid::parse_str(&id).ok(),
         short
     ));
+    on!(on_computer, |app, id| app.computer(&id));
     on!(on_close_menu, |app| app.close_menu());
     on!(on_dismiss_notice, |app| app
         .ui

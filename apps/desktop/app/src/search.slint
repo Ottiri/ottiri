@@ -1,5 +1,6 @@
 // Find a session or a project on any Host.
-import { LineEdit, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Tone, Theme, Icons, Icon, Dialog } from "parts.slint";
 
 export struct FoundRow {
@@ -34,7 +35,7 @@ export component SearchDialog inherits Dialog {
         // The first row shows its heading too.
         list.content-y = root.at <= 1 ? 0px : clamp(list.content-y, list.visible-height - (root.at + 1) * root.line-height, -root.at * root.line-height);
     }
-    field := LineEdit {
+    field := Field {
         placeholder-text: "Session, project, Host or agent"; text <=> root.query;
         edited => { list.content-y = 0; root.changed-query(); }
         accepted => { if root.at >= 0 && root.at < root.rows.length && root.rows[root.at].id != "" { root.choose(root.rows[root.at].id); } }

@@ -72,7 +72,7 @@ enum Failure {
 }
 
 // What `ottirid pair` prints: the texts `cli.pair.*`.
-const INSTRUCTION: &str = "Type these eight words on a machine or phone already in your Ring. On a machine, open Settings > Ring > Add a machine.";
+const INSTRUCTION: &str = "Type these eight words on a machine or phone already in your Ring. On a computer, open Settings > Computers > Add.";
 const LIFETIME: &str = "These words work once, for 10 minutes, while this command is running.";
 const WAITING: &str = "Waiting for another device to add this machine...";
 const EXPIRED: &str = "These words have expired. Run ottirid pair again for new words.";

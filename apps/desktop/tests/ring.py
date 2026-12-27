@@ -25,7 +25,8 @@ from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
 from settings import build, go_back, offer, runs, update
-from workspace import cell, ACCESS, ARTIFACTS, SSH, Desk, folders, is_picture, links, picture, second_host
+from workspace import (cell, ACCESS, ARTIFACTS, SSH, Desk, add_ssh, device_menu, folders, is_picture, links, picture,
+                       second_host)
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -103,16 +104,16 @@ class Machine(Desk):
         if self.shots:
             self.shots.mkdir(parents=True, exist_ok=True)
 
-    def ring(self, page=True):
-        """Open the Hosts dialog on its Ring page."""
+    def ring(self):
+        """Open Settings on its page Computers."""
         self.click(1238, 34)
-        if page:
-            self.click(840, 257)
 
     def start(self, relay, join):
-        self.xd('mousemove', 700, 358, 'click', 1, 'key', 'ctrl+a')
+        self.click(1016, 192)
+        # A message above moves the page by a line. These places are right with and without it.
+        self.xd('mousemove', 800, 373, 'click', 1, 'key', 'ctrl+a')
         self.xd('type', '--delay', 8, '--', relay)
-        self.click(850 if join else 590, 466)
+        self.click(732 if join else 581, 327)
 
     def halt(self):
         """Stop the window, then the Host."""
@@ -145,7 +146,8 @@ class Machine(Desk):
         return wait_for(find, 'eight words', self.window)
 
     def approve(self, words):
-        self.click(680, 642)
+        self.click(1016, 192)
+        self.click(760, 327)
         self.xd('key', 'ctrl+a')
         self.xd('type', '--delay', 8, '--', words)
         self.xd('key', 'Return')
@@ -208,14 +210,6 @@ def over_ssh(tmp, *machines):
         (other.tmp/'bin/ottirid').write_text(f'#!/bin/sh\nexec {other.daemon} "$@"\n')
         (other.tmp/'bin/ottirid').chmod(0o700)
     first.env |= {'PATH': f'{tools}:{first.env["PATH"]}', 'TEST_ROOT': str(tmp)}
-
-
-def add_ssh(desk, name):
-    """Save an SSH Host. The dialog stays open."""
-    desk.click(1210, 34)
-    desk.click(606, 244)
-    desk.click(590, 645)
-    desk.submit(name)
 
 
 def form(one, two, relay):
@@ -323,7 +317,7 @@ def hosts(tmp, viewer, daemon, shots):
         print('PASS: a Host known by SSH and in the Ring is one entry with the same shell')
 
         two.ring()
-        two.click(912, 322)
+        device_menu(two, 0, 1, danger=True)
         two.xd('key', 'Tab', 'Return')
         wait_for(lambda: two.members() == 0, 'the Host has left', two.window)
         time.sleep(3)
@@ -412,7 +406,7 @@ def aliases(tmp, viewer, daemon, shots):
         one.click(1210, 34)
         time.sleep(1)
         one.shot('l5-before-remove')
-        one.click(905, 357)
+        device_menu(one, 1, 1, danger=True)
         one.shot('l6-asked')
         one.xd('key', 'Tab', 'Return', 'sleep', 1, 'key', 'Escape', 'sleep', 5)
         one.shot('l7-removed')
@@ -495,8 +489,7 @@ def agents(tmp, viewer, daemon, shots):
         one.shot('a4-second-inbox')
         one.click(*YES)
         wait_for((project/'from-the-second').exists, 'the command approved in the second window', second)
-        one.click(1238, 34)
-        one.click(840, 257)
+        one.ring()
         one.shot('a5-second-ring')
         one.xd('key', 'Escape')
         print('PASS: a second window without the connection shows and answers the same')
@@ -850,7 +843,8 @@ def changes(tmp, viewer, daemon, shots):
 
 def code_on_screen(desk, name):
     """Read the code from a picture of the window, as a camera does."""
-    desk.click(888, 608)
+    desk.click(1016, 192)
+    desk.click(1012, 377)
     time.sleep(1.5)
     desk.shot(name)
     found = sp.run([QR, '--quiet', '--raw', str(desk.shots/f'{name}.png')], capture_output=True, text=True,
@@ -904,7 +898,7 @@ def phone(tmp, viewer, daemon, shots):
         assert one.members() == 2 and not (other/'paired').exists()
         print('PASS: closing the dialog withdraws the code')
 
-        one.ring(page=False)
+        one.ring()
         code = shown('p2-code')
         assert code != withdrawn
         (steps/'stop').touch()
@@ -919,7 +913,7 @@ def phone(tmp, viewer, daemon, shots):
         wait_for((steps/'stopped').exists, 'the Stop from the phone', device, one.window)
         print('PASS: a phone stops what the agent works on')
 
-        one.click(906, 370)
+        device_menu(one, 1, 0, danger=True)
         one.shot('p4-remove')
         one.xd('key', 'Tab', 'Return')
         wait_for(lambda: one.members() == 2, 'the phone out of the Ring', one.window)
@@ -1004,13 +998,13 @@ def grants(tmp, viewer, daemon, shots):
         owner.shot('1-no-access')
 
         def enter(machine, code):
-            machine.click(670, 372)
+            machine.click(700, 268)
             machine.xd('key', 'ctrl+a')
             machine.xd('type', '--delay', 8, '--', code)
             machine.xd('key', 'Return', 'sleep', '3')
         # A button first; the field appears with the keyboard in it.
         for machine in machines:
-            machine.click(888, 337)
+            machine.click(1045, 700)
             time.sleep(1)
         owner.shot('1-enter')
         enter(friend, 'OTT-0123-4567-89AB-CDEF')
@@ -1020,17 +1014,17 @@ def grants(tmp, viewer, daemon, shots):
         enter(owner, server.code.lower())
         owner.says('Access for life')
         owner.shot('2-owner')
-        owner.click(872, 288)
+        owner.click(1029, 700)
         time.sleep(2)
         owner.shot('3-nobody')
 
         def clip(machine):
             return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=machine.env, timeout=5, text=True, capture_output=True).stdout
-        owner.click(660, 642)
+        owner.click(754, 700)
         owner.xd('type', '--delay', 8, '--', 'Jonas')
         owner.xd('key', 'Return', 'sleep', '3')
         owner.shot('4-code')
-        owner.click(815, 350)
+        owner.click(954, 288)
         code = wait_for(lambda: re.fullmatch(r'OTT(-[0-9A-Z]{4}){4}', clip(owner)), 'the code in the clipboard', owner.window).group()
         print('PASS: the owner makes a code and copies it')
         enter(friend, code)
@@ -1039,14 +1033,14 @@ def grants(tmp, viewer, daemon, shots):
         friend.shot('2-access')
         print('PASS: the code gives the other Ring access for its time')
 
-        owner.click(847, 690)
-        owner.click(872, 291)
+        owner.click(544, 192)
+        owner.click(1029, 700)
         owner.says(f'Until {month}')
         owner.shot('5-used')
-        owner.click(896, 351)
+        owner.click(1046, 288)
         time.sleep(1)
         owner.shot('6-change')
-        owner.click(752, 358)
+        owner.click(807, 295)
         owner.says('Changed.')
         time.sleep(1)
         owner.shot('7-for-life')
@@ -1058,23 +1052,23 @@ def grants(tmp, viewer, daemon, shots):
         friend.shot('3-for-life')
         print('PASS: the owner changes how long it lasts; a restarted window knows it')
 
-        owner.click(896, 351)
+        owner.click(1046, 288)
         time.sleep(1)
         owner.shot('8-line')
-        owner.click(878, 422)
+        owner.click(1029, 361)
         time.sleep(1)
         owner.shot('9-sure')
-        owner.xd('key', 'Escape')
+        # From the question to the person, the list of people and the computers.
+        owner.xd('key', 'Escape', 'Escape', 'Escape')
         time.sleep(1)
-        owner.ring()
         owner.shot('10-kept')
-        owner.click(872, 291)
+        owner.click(1029, 700)
         time.sleep(3)
-        owner.click(896, 351)
+        owner.click(1046, 288)
         time.sleep(1)
-        owner.click(878, 422)
+        owner.click(1029, 361)
         time.sleep(1)
-        owner.click(878, 407)
+        owner.xd('key', 'Tab', 'Return')
         time.sleep(3)
         owner.shot('11-taken-back')
         stop(friend.window)
@@ -1083,7 +1077,7 @@ def grants(tmp, viewer, daemon, shots):
         friend.says('Access ended, works until')
         friend.shot('4-taken-back')
         print('PASS: taken back, the other window says until when it still works')
-        owner.click(895, 351)
+        owner.click(1046, 288)
         time.sleep(3)
         owner.shot('12-removed')
     finally:
@@ -1118,7 +1112,7 @@ def hosted(tmp, viewer, daemon, shots):
         wait_for(lambda: reported(two), 'agent', two.window)
         time.sleep(3)
         one.shot('h1-tree')
-        two.ring(page=False)
+        two.ring()
         two.shot('h2-limited')
         print('PASS: a Ring without a subscription forms')
 
@@ -1462,7 +1456,8 @@ def membership(tmp, viewer, daemon, shots):
             two.start(relay.url, join=True)
             old = two.words()
             two.shot('1-words')
-            two.click(904, 435)
+            # Escape withdraws them. Settings stays.
+            two.xd('key', 'Escape')
             time.sleep(1)
             two.shot('2-withdrawn')
             one.approve(old)
@@ -1494,7 +1489,7 @@ def membership(tmp, viewer, daemon, shots):
             assert one.members() == two.members() == 4
             print('PASS: membership survives a restart of windows, Hosts and Relay')
 
-            two.click(912, 322)
+            device_menu(two, 0, 1, danger=True)
             two.shot('6-leave')
             two.xd('key', 'Tab', 'Return')
             wait_for(lambda: two.members() == 0, 'the Host has left', two.window)
@@ -1507,7 +1502,7 @@ def membership(tmp, viewer, daemon, shots):
             wait_for(lambda: one.members() == two.members() == 4, 'joined again', one.window, two.window)
             time.sleep(1)
             # The other computer is the second row.
-            one.click(906, 370)
+            device_menu(one, 1, 1, danger=True)
             one.shot('7-remove')
             one.xd('key', 'Tab', 'Return')
             wait_for(lambda: one.members() == 2 and two.members() == 0, 'removed', one.window, two.window)
