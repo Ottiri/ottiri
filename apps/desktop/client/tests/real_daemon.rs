@@ -203,7 +203,14 @@ fn real_isolated_daemon_open_attach_replay_and_close() {
     assert_eq!(fs::read(daemon.project.join("receipt")).unwrap(), b"x");
 
     writer.shutdown().unwrap();
-    match receive(&rx) {
+    // The shell's next prompt can still be on its way.
+    let last = loop {
+        match receive(&rx) {
+            Received::Event(Event::Output(_)) => {}
+            last => break last,
+        }
+    };
+    match last {
         Received::Error(error) => {
             assert!(error.contains("shut down") || error.contains("disconnected"))
         }
