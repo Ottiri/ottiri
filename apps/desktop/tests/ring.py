@@ -223,6 +223,8 @@ def form(one, two, relay):
     two.start(relay.url, join=True)
     one.approve(two.words())
     wait_for(lambda: one.members() == two.members() == 4, 'both computers in the Ring', one.window, two.window)
+    # Until the list is back, Escape leads there and does not close Settings.
+    time.sleep(1.5)
     for machine in (one, two):
         machine.xd('key', 'Escape')
     time.sleep(2)
