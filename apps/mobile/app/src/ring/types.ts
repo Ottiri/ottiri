@@ -181,6 +181,8 @@ export interface Terminal {
   agentStatus?: AgentState;
   /** Unix ms of the last Agent Status change (the Host's clock). */
   statusAtMs?: number;
+  /** What the agent left running when its turn ended: it waits for it (`works`), or it stays on. */
+  background?: { works: boolean; label: string; more: number };
   completionAttention?: { completionId: string; inputHandled: boolean };
   /** The newest user or agent message (memory only). */
   lastLine?: LastLine;

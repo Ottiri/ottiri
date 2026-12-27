@@ -2,7 +2,7 @@
 use crate::{
     access,
     sessions::ago,
-    workspace::{InboxRow, Item, condition, folder, kind},
+    workspace::{InboxRow, Item, folder, kind, state_line},
 };
 use ottiri_protocol::msg::{AgentStatus, Speaker, TerminalInfo};
 use slint::Model;
@@ -55,7 +55,7 @@ pub fn entry(
     now: u64,
 ) -> Entry {
     let since = info.status_at_ms.unwrap_or(info.created_at_ms);
-    let (state, tone) = condition(info, online, unseen);
+    let (state, tone) = state_line(info, online, unseen);
     let agent = info.spec.direct_agent().map(|_| kind(info));
     let said = info.last_line.as_ref();
     let prompt = info.permission_prompt.as_ref().filter(|_| online);

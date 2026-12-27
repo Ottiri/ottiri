@@ -1061,6 +1061,7 @@ mod tests {
             pid: Some(2),
             exit_code: None,
             agent_status: None,
+            background: None,
             status_at_ms: None,
             last_line: None,
             artifacts: Vec::new(),
@@ -1296,10 +1297,12 @@ mod tests {
         struct Held {
             w: Box<dyn Write + Send>,
             hold: Arc<AtomicBool>,
+            held: Arc<AtomicBool>,
         }
         impl Write for Held {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
                 while self.hold.load(Ordering::SeqCst) {
+                    self.held.store(true, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 self.w.write(b)
@@ -1310,22 +1313,30 @@ mod tests {
         }
         let (io, mut peer) = pair();
         let hold = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(AtomicBool::new(false));
         let io = LinkIo {
             read: io.read,
             write: Box::new(Held {
                 w: io.write,
                 hold: hold.clone(),
+                held: held.clone(),
             }),
         };
         peer.greet();
         let link = up(io, &Rec::new());
+        // The greeting must be out, or it is what is held.
+        peer.expect("hello");
         hold.store(true, Ordering::SeqCst);
         let (wa, _ra) = slot();
         let a = Arc::new(AtomicBool::new(false));
         let ia = link
             .request_marked(ClientMsg::PushUnregister, T5, wa, Some(a.clone()))
             .unwrap();
-        std::thread::sleep(Duration::from_millis(50));
+        let deadline = Instant::now() + T5;
+        while !held.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "nothing is written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let (wb, _rb) = slot();
         let b = Arc::new(AtomicBool::new(false));
         let ib = link

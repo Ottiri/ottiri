@@ -46,7 +46,7 @@ A **Terminal** without an agent. A **Mobile** never sees one.
 A **Desktop**'s view of one **Terminal**. A custom name belongs to the **Terminal**'s record in the **Daemon**, so every **Desktop** and **Mobile** shows it.
 
 **Agent Status**:
-What an agent **Terminal** is doing: working, needs you (a permission prompt or question), finished (the turn ended), or ended. The agent's hooks report it. A few changes that no hook reports are read from the screen.
+What an agent **Terminal** is doing: working, needs you (a permission prompt or question), finished, or ended. Finished: the turn ended and the agent does not go on by itself. An agent that waits for its own background work, such as a compile or a subagent, is still working; something that stays on for the person, such as a dev server, does not count. The agent's hooks report it. A few changes that no hook reports are read from the screen and from the agent's processes.
 _Avoid_: activity, state
 
 **Attended**:

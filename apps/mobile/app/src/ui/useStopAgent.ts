@@ -31,7 +31,7 @@ export function useStopAgent(hostKey: string, id: string, host: Host | undefined
   const [asked, setAsked] = useState<Asked | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const at = t?.statusAtMs;
-  const works = !!host?.features?.stop && t?.agentStatus === 'working' && !t.prompt && at !== undefined;
+  const works = !!host?.features?.stop && t?.agentStatus === 'working' && !t.background && !t.prompt && at !== undefined;
   const turn = works ? `${hostKey}/${id}/${at}` : null;
   useEffect(() => () => clearTimeout(timer.current), [turn]);
   if (turn === null || at === undefined) {

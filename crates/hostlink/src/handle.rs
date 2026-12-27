@@ -903,8 +903,9 @@ impl LinkEvents for LinkObs {
         let listed: HashSet<Uuid> = list.iter().map(|i| i.terminal).collect();
         st.atts
             .retain(|t, a| listed.contains(t) || !a.inflight.is_empty());
-        sh.mc.observer.terminals(&sh.id, &list);
+        // Stored first: an observer that only learns of a change reads the snapshot at once.
         sh.snap.lock().unwrap().terminals = Some(list.clone());
+        sh.mc.observer.terminals(&sh.id, &list);
         st.terminals = Some(list);
         st.list_gen = self.gen;
         sh.cv.notify_all();
@@ -2578,6 +2579,7 @@ const RING_NONCES_MAX: usize = 16;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::OnceLock;
 
     use crate::link::testpeer::*;
     use crate::manager::tests::{test_config, NullObserver};
@@ -2638,6 +2640,7 @@ pub(crate) mod tests {
             pid: Some(2),
             exit_code: None,
             agent_status: None,
+            background: None,
             status_at_ms: None,
             last_line: None,
             artifacts: Vec::new(),
@@ -3220,6 +3223,28 @@ pub(crate) mod tests {
         assert!(sh.wait_first_list(gen, Duration::from_secs(5)));
         peer.expect("hello");
         (peer, link, gen)
+    }
+
+    /// Reads the snapshot at every notice, as a window that only learns of a change does.
+    #[derive(Default)]
+    struct Reads(OnceLock<Weak<Shared>>, Mutex<Vec<(usize, Option<usize>)>>);
+    impl crate::Observer for Reads {
+        fn status(&self, _: &HostStatus) {}
+        fn terminals(&self, _: &str, list: &[TerminalInfo]) {
+            let sh = self.0.get().and_then(Weak::upgrade).unwrap();
+            let stored = sh.snapshot().terminals.map(|stored| stored.len());
+            self.1.lock().unwrap().push((list.len(), stored));
+        }
+    }
+
+    #[test]
+    fn a_new_list_is_stored_before_anyone_hears_of_it() {
+        let reads = Arc::new(Reads::default());
+        let observer = reads.clone();
+        let sh = shared_with(move |mc| mc.observer = observer);
+        reads.0.set(Arc::downgrade(&sh)).unwrap();
+        let (_peer, _link, _) = connect(&sh, vec![info(Uuid::new_v4())]);
+        assert_eq!(*reads.1.lock().unwrap(), [(1, Some(1))]);
     }
 
     /// Records the Ring operations handed to the observer.

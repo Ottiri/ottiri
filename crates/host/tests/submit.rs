@@ -378,6 +378,8 @@ impl Env {
                 session_seq: None,
                 link_only: false,
                 session_cwd: None,
+                background: Vec::new(),
+                aside: false,
             })
             .unwrap();
     }
@@ -1688,6 +1690,8 @@ fn report_async(e: &Env, c: &mut Client, t: &Term, s: AgentStatus) -> u64 {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         },
         Some(id),
     );

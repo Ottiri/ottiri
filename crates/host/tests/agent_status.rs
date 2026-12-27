@@ -603,6 +603,8 @@ fn event_for_raw_shell_rejected() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     });
     assert_eq!(r, Err("not an agent terminal".into()));
     // A Terminal's environment names the socket: no --socket needed.
@@ -646,6 +648,8 @@ fn relaunch_resets_status() {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         }),
         Err("stale run".into())
     );
@@ -1508,6 +1512,8 @@ impl Env {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         })
     }
 
@@ -1933,6 +1939,8 @@ impl Env {
                 session_seq: None,
                 link_only: false,
                 session_cwd: None,
+                background: Vec::new(),
+                aside: false,
             })
             .unwrap();
     }
@@ -2208,15 +2216,20 @@ impl Env {
     }
 
     fn claude_hook_with(&self, event: &str, sid: &str, reason: Option<&str>) {
-        let v = self.claude_settings();
-        let cmd = v["hooks"][event][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no {event} hook in {v}"));
         let mut input = serde_json::json!({"session_id": sid, "hook_event_name": event,
             "cwd": self.cwd, "transcript_path": "/ignored"});
         if let Some(reason) = reason {
             input["reason"] = reason.into();
         }
+        self.claude_hook_reads(event, &input);
+    }
+
+    /// Fire the Claude Code hook for `event` with `input` on its stdin.
+    fn claude_hook_reads(&self, event: &str, input: &Value) {
+        let v = self.claude_settings();
+        let cmd = v["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no {event} hook in {v}"));
         self.run(&format!(
             "printf '%s' {} | {cmd}",
             posix_quote(&input.to_string())
@@ -3134,4 +3147,209 @@ fn codex_link_onto_a_held_session_is_refused() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(e.session(b), None);
     assert_eq!(e.session(a).as_deref(), Some(CODEX_A));
+}
+
+/// A Host that looks at what agents left running often, and decides soon.
+fn background_env() -> Env {
+    env_with(|c| {
+        c.background_poll = Duration::from_millis(40);
+        c.background_times.wakes = Duration::from_millis(600);
+        c.background_times.listens = Duration::from_millis(400);
+    })
+}
+
+impl Env {
+    fn claude_stops(&self, tasks: Value) {
+        let input = serde_json::json!({"hook_event_name": "Stop", "background_tasks": tasks});
+        self.claude_hook_reads("Stop", &input);
+    }
+
+    /// Start `command` as Claude Code starts background task `id`: a session of its own that
+    /// writes to the task's file. Returns its pid.
+    fn background(&self, id: &str, command: &str) -> i32 {
+        fs::create_dir_all(self.cwd.join("tasks")).unwrap();
+        self.run(&format!(
+            "setsid sh -c {} > tasks/{id}.output 2>&1 < /dev/null & echo $! > {id}.pid",
+            posix_quote(&format!("{command}\ntrue"))
+        ));
+        let pid = fs::read_to_string(self.cwd.join(format!("{id}.pid"))).unwrap();
+        pid.trim().parse().unwrap()
+    }
+}
+
+fn shell_task(id: &str, command: &str) -> Value {
+    serde_json::json!({"id": id, "type": "shell", "status": "running", "command": command})
+}
+
+fn end_group(pid: i32) {
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+}
+
+/// The agent works until its task is over: also when somebody stops it in Claude Code's own
+/// list, which no hook reports. Esc has no turn to interrupt.
+#[test]
+fn a_background_task_keeps_claude_working_until_it_is_gone() {
+    let mut e = background_env();
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    let since = e.wait(t, Some(Working)).status_at_ms;
+    let pid = e.background("b1", "sleep 1000");
+    e.claude_stops(serde_json::json!([shell_task(
+        "b1",
+        "cargo build --release"
+    )]));
+    let info = e.info(t);
+    assert_eq!(
+        (info.agent_status, info.status_at_ms),
+        (Some(Working), since)
+    );
+    let background = info.background.unwrap();
+    assert!(background.works);
+    assert_eq!(background.label, "cargo build");
+    e.type_in(t, "\x1b");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(e.now(t), Some(Working));
+    end_group(pid);
+    let done = e.wait(t, Some(Finished));
+    assert_eq!(done.background, None);
+    assert!(done.completion_attention.is_some());
+}
+
+/// A task that ends by itself wakes the agent. It finishes once, after the turn that follows.
+#[test]
+fn claude_finishes_once_after_the_turn_that_its_task_started() {
+    let mut e = background_env();
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    let since = e.wait(t, Some(Working)).status_at_ms;
+    let pid = e.background("b1", "sleep 1000");
+    e.claude_stops(serde_json::json!([shell_task("b1", "cargo build")]));
+    end_group(pid);
+    e.claude_hook("UserPromptSubmit");
+    // Longer than a turn may take to follow.
+    std::thread::sleep(Duration::from_millis(1000));
+    let info = e.info(t);
+    // The same stamp: it was never finished in between.
+    assert_eq!(
+        (info.agent_status, info.status_at_ms),
+        (Some(Working), since)
+    );
+    assert_eq!(info.background, None);
+    e.claude_stops(serde_json::json!([]));
+    assert_eq!(e.wait(t, Some(Finished)).background, None);
+}
+
+/// A server stays on: by its name at once, by its port when it was compiled first. Work beside
+/// it still counts.
+#[test]
+fn a_server_in_the_background_does_not_keep_claude_working() {
+    let mut e = background_env();
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    let serve = "sleep 0.5; python3 -c 'import socket,time; s=socket.create_server((\"127.0.0.1\",0)); time.sleep(1000)'";
+    let server = e.background("s1", serve);
+    let build = e.background("b1", "sleep 1000");
+    let both = serde_json::json!([shell_task("s1", "./start.sh"), shell_task("b1", "make all")]);
+    e.claude_stops(both);
+    assert_eq!(e.now(t), Some(Working));
+    std::thread::sleep(Duration::from_millis(1800));
+    let info = e.info(t);
+    assert_eq!(info.agent_status, Some(Working));
+    assert_eq!(info.background.unwrap().label, "make all");
+    end_group(build);
+    let done = e.wait(t, Some(Finished));
+    let background = done.background.unwrap();
+    assert_eq!(
+        (background.works, background.label.as_str()),
+        (false, "start.sh")
+    );
+    // The next turn ends with the same server: finished at once.
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    e.claude_stops(serde_json::json!([shell_task("s1", "./start.sh")]));
+    assert_eq!(e.now(t), Some(Finished));
+    end_group(server);
+    e.c.terminals_where(|l| l.iter().any(|i| i.terminal == t && i.background.is_none()));
+    // A known one needs no look at its port.
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    let dev = e.background("s2", "sleep 1000");
+    e.claude_stops(serde_json::json!([shell_task("s2", "npm run dev")]));
+    assert_eq!(e.now(t), Some(Finished));
+    end_group(dev);
+}
+
+/// The daemon of a build tool listens for as long as the build runs.
+#[test]
+fn a_helper_that_listens_does_not_make_a_build_a_server() {
+    let mut e = background_env();
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    let serve = "import socket,time; s=socket.create_server((\"127.0.0.1\",0)); print(1,flush=True); time.sleep(4)";
+    let build = e.background(
+        "b1",
+        &format!("setsid python3 -c '{serve}' | cat; sleep 1000"),
+    );
+    e.claude_stops(serde_json::json!([shell_task(
+        "b1",
+        "./gradlew assembleRelease"
+    )]));
+    std::thread::sleep(Duration::from_millis(2000));
+    let info = e.info(t);
+    assert_eq!(info.agent_status, Some(Working));
+    assert_eq!(info.background.unwrap().label, "gradlew assembleRelease");
+    end_group(build);
+    e.wait(t, Some(Finished));
+}
+
+/// A question of a subagent can wait for long, and one that was given up can go on.
+#[test]
+fn a_silent_subagent_is_waited_for_again_when_it_goes_on() {
+    let mut e = env_with(|c| {
+        c.background_poll = Duration::from_millis(40);
+        c.background_times.silent = Duration::from_millis(700);
+    });
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    e.claude_stops(serde_json::json!([{"id": "a1", "type": "subagent", "status": "running"}]));
+    e.claude_hook("Notification");
+    e.wait(t, Some(NeedsYou));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(e.now(t), Some(NeedsYou));
+    let used = serde_json::json!({"hook_event_name": "PostToolUse", "agent_id": "a1"});
+    e.claude_hook_reads("PostToolUse", &used);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        e.now(t),
+        Some(Working),
+        "the wait for the answer was no silence"
+    );
+    e.wait(t, Some(Finished));
+    e.claude_hook_reads("PostToolUse", &used);
+    let info = e.wait(t, Some(Working));
+    assert!(info.background.is_some_and(|b| b.works));
+    e.wait(t, Some(Finished));
+}
+
+/// A subagent asks and works on while the session waits for it.
+#[test]
+fn a_subagent_in_the_background_asks_and_goes_on() {
+    let mut e = background_env();
+    let t = e.open("claude", Some(SID));
+    e.claude_hook("UserPromptSubmit");
+    e.wait(t, Some(Working));
+    e.claude_stops(serde_json::json!([{"id": "a1", "type": "subagent", "status": "running"}]));
+    assert_eq!(e.now(t), Some(Working));
+    e.claude_hook("Notification");
+    e.wait(t, Some(NeedsYou));
+    let used = serde_json::json!({"hook_event_name": "PostToolUse", "agent_id": "a1"});
+    e.claude_hook_reads("PostToolUse", &used);
+    let info = e.wait(t, Some(Working));
+    assert!(info.background.is_some_and(|b| b.works), "it still waits");
+    e.claude_hook("UserPromptSubmit");
+    e.claude_stops(serde_json::json!([]));
+    e.wait(t, Some(Finished));
 }

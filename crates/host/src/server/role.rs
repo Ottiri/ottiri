@@ -700,6 +700,8 @@ pub(crate) mod tests {
                 session_seq: None,
                 link_only: false,
                 session_cwd: None,
+                background: Vec::new(),
+                aside: false,
             },
             ClientMsg::TermOpenUrl {
                 terminal: t,
@@ -1379,6 +1381,9 @@ pub(crate) mod tests {
                 },
             )),
             last_lines: crate::server::last_line::LastLines::new(std::time::Duration::from_secs(1)),
+            backgrounds: crate::server::background::Backgrounds::new(
+                std::time::Duration::from_secs(2),
+            ),
             prompts: crate::server::prompts::Prompts::new(
                 std::time::Duration::from_millis(150),
                 std::time::Duration::from_millis(1500),

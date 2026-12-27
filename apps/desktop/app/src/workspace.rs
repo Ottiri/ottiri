@@ -49,6 +49,7 @@ mod browsing;
 mod conversing;
 mod finding;
 mod granting;
+mod interrupts;
 mod menu;
 mod presenting;
 mod settings;
@@ -61,7 +62,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -154,6 +155,7 @@ struct App {
     look: RefCell<Look>,
     updates: RefCell<settings::Updates>,
     build_rows: Rc<VecModel<BuildRow>>,
+    interrupt_rows: Rc<VecModel<Interruption>>,
     attention: RefCell<Attention>,
     notices: Notices,
     surroundings: RefCell<Surroundings>,
@@ -318,6 +320,25 @@ pub fn condition(info: &TerminalInfo, online: bool, unseen: bool) -> (&'static s
         Some(AgentStatus::Ended) => ("Agent ended", Tone::Muted),
         None => ("Open", Tone::Muted),
     }
+}
+
+/// [`condition`] with what the agent left running: what it waits for, or what stays on.
+pub fn state_line(info: &TerminalInfo, online: bool, unseen: bool) -> (String, Tone) {
+    let (text, tone) = condition(info, online, unseen);
+    let shown = info.background.as_ref().filter(|_| {
+        // Not beside a question, or for one that is offline.
+        matches!(text, "Running" | "Finished" | "Ready")
+    });
+    let Some(background) = shown else {
+        return (text.into(), tone);
+    };
+    let what = label(&background.label);
+    let more = match background.more {
+        0 => String::new(),
+        more => format!(" +{more}"),
+    };
+    let stays = if background.works { "" } else { " running" };
+    (format!("{text} · {what}{more}{stays}"), tone)
 }
 
 fn connection(status: &HostStatus) -> (&'static str, Tone) {
@@ -562,7 +583,7 @@ impl App {
                     count += 1;
                     continue;
                 }
-                let (text, tone) = condition(info, online, unseen);
+                let (text, tone) = state_line(info, online, unseen);
                 if state.active.as_ref() == Some(&key) {
                     active_top = rows.iter().map(row_height).sum();
                 }
@@ -1161,9 +1182,9 @@ impl App {
                 (session.unwrap().status().to_owned(), Tone::Amber)
             }
             (None, None) => ("Opening…".to_owned(), Tone::Amber),
-            (Some(info), None) => match condition(info, true, false) {
-                ("Open", _) => (CONNECTED.to_owned(), Tone::Mint),
-                (text, tone) => (text.to_owned(), tone),
+            (Some(info), None) => match state_line(info, true, false) {
+                (text, _) if text == "Open" => (CONNECTED.to_owned(), Tone::Mint),
+                known => known,
             },
         };
         ui.set_session_state(text.into());
@@ -2408,6 +2429,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         look: RefCell::new(look),
         updates: RefCell::default(),
         build_rows: Rc::default(),
+        interrupt_rows: Rc::default(),
         attention: RefCell::new(Attention::new(root)),
         notices: Notices::new(Arc::new(|key| post(move |app| app.come_to(key)))),
         surroundings: RefCell::new(Surroundings::new()),
@@ -2466,6 +2488,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.set_ring_devices(app.ring_devices.clone().into());
     ui.set_ring_given(app.ring_given.clone().into());
     ui.set_builds(app.build_rows.clone().into());
+    ui.set_interrupted(app.interrupt_rows.clone().into());
     macro_rules! on {
         ($event:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
             let weak = Rc::downgrade(&app);
@@ -2670,8 +2693,13 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_choose_default_agent, |app, id| app.choose_agent(&id));
     on!(on_flip_notifies, |app| app.flip_notifies());
     on!(on_explain_update, |app, host| app.explain_update(&host));
-    on!(on_update_build, |app, host| app.update_build(&host));
-    on!(on_update_all, |app| app.update_all());
+    let weak = Rc::downgrade(&app);
+    ui.on_update_asks(move |host| {
+        let app = weak.upgrade();
+        app.is_some_and(|app| app.update_asks(&host))
+    });
+    on!(on_update_anyway, |app| app.update_anyway());
+    on!(on_update_not, |app| app.update_not());
     on!(on_zoom, |app, by| app.zoom(by));
     on!(on_paste_wanted, |app| app.begin_paste());
     on!(on_paste_other, |app| app.other_image());
@@ -2821,6 +2849,38 @@ mod tests {
         assert_eq!(title("local", &info, &known), "Fix the ferry");
         known.insert(key, "Ferry timetable".into());
         assert_eq!(title("local", &info, &known), "Ferry timetable");
+    }
+
+    #[test]
+    fn a_state_says_what_the_agent_left_running() {
+        let state = |status: &str, background: serde_json::Value, online, unseen| {
+            let info: TerminalInfo = serde_json::from_value(serde_json::json!({
+                "terminal": Uuid::from_u128(1), "cols": 80, "rows": 24, "createdAtMs": 1,
+                "spec": {"agent": "claude", "cwd": "/home/me/river"}, "meta": {},
+                "agentStatus": status, "background": background,
+            }))
+            .unwrap();
+            state_line(&info, online, unseen).0
+        };
+        let build = serde_json::json!({"works": true, "label": "cargo build", "more": 1});
+        let server = serde_json::json!({"works": false, "label": "npm run dev"});
+        let working = state("working", build.clone(), true, false);
+        assert_eq!(working, "Running · cargo build +1");
+        assert_eq!(
+            state("needs-you", build.clone(), true, false),
+            "Needs input"
+        );
+        assert_eq!(state("working", build, false, false), "Offline");
+        let finished = state("finished", server.clone(), true, true);
+        assert_eq!(finished, "Finished · npm run dev running");
+        assert_eq!(
+            state("finished", server, true, false),
+            "Ready · npm run dev running"
+        );
+        assert_eq!(
+            state("working", serde_json::Value::Null, true, false),
+            "Running"
+        );
     }
 
     #[test]

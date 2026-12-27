@@ -209,6 +209,8 @@ export const strings = {
     place: (agent: string, project: string, host: string) => `${agent} · ${project} · ${host}`,
     rowA11y: (name: string, agent: string, project: string, host: string, status: string) =>
       `${name}. ${agent}, ${project}, on ${host}. ${status}.`,
+    background: (state: string, what: string, more: number, works: boolean) =>
+      `${state} · ${what}${more ? ` +${more}` : ''}${works ? '' : ' running'}`,
   },
   terminal: {
     title: (agent: string, project: string) => `${agent} · ${project}`,

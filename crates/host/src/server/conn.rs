@@ -1076,6 +1076,8 @@ impl Conn {
                 session_seq,
                 link_only,
                 session_cwd,
+                background,
+                aside,
             } => agent::on_event(
                 &d,
                 &self.ob,
@@ -1090,6 +1092,8 @@ impl Conn {
                     seq: session_seq,
                     link_only,
                     cwd: session_cwd,
+                    background,
+                    aside,
                 },
             ),
             // From the `BROWSER` helper of a Terminal on this Host: never over the

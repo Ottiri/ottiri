@@ -3,6 +3,7 @@
 
 mod stop;
 
+use super::background;
 use super::outbox::Outbox;
 use super::prompt_cell::{Outcome, PromptCell, Read as PromptRead};
 use super::registry::{frame, now_ms, Daemon, Registry};
@@ -12,6 +13,7 @@ use super::size::SizeArbiter;
 use super::terminal_state::{QueryReplies, TerminalState};
 use super::{ConnId, TestPoint};
 use ottiri_core::agent_status::{AgentStatus, HookAgent, TerminalHooks, Tracker};
+use ottiri_core::background::Watch;
 use ottiri_core::launch::{relaunch_spec, LaunchSpec, RelaunchChange};
 use ottiri_core::prompt::{
     claude_refused_on, codex_nothing_typed_on, composer_empty_on, composer_images_on, composer_on,
@@ -20,13 +22,13 @@ use ottiri_core::prompt::{
 use ottiri_core::terminal::state::{Leader, PersistedTerminal, ProcIdentity};
 use ottiri_protocol::agent_control::TerminalRights;
 use ottiri_protocol::msg::{
-    encode_res, CompletionAttention, LastLine, ReturnReason, ServerMsg, TerminalInfo,
-    PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK, SUBMIT_STUCK,
-    SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
+    encode_res, Background, BackgroundTask, CompletionAttention, LastLine, ReturnReason, ServerMsg,
+    TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
+    SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
 use portable_pty::{native_pty_system, MasterPty, PtySize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -1248,6 +1250,11 @@ pub(crate) struct StatusCell {
     /// The stamp the current turn began with, while there is one: a question and its answer
     /// belong to it.
     turn_from: Option<u64>,
+    /// What the agent left running when its turn ended, and which watch this is.
+    background: Option<Watch>,
+    watch: u64,
+    /// The background tasks that were found to stay on: known at once after the next turn.
+    staying: HashSet<String>,
 }
 
 impl StatusCell {
@@ -1258,7 +1265,64 @@ impl StatusCell {
             floor,
             completion_attention: None,
             turn_from: None,
+            background: None,
+            watch: 0,
+            staying: HashSet::new(),
         }
+    }
+
+    /// A hook's report, with what still runs in the background. Whether the status changed.
+    fn report(
+        &mut self,
+        status: AgentStatus,
+        background: &[BackgroundTask],
+        aside: bool,
+    ) -> Result<bool, String> {
+        let now = Instant::now();
+        let waited = aside && status == AgentStatus::Working && self.tracker.waits();
+        if let Some(watch) = self.background.as_mut().filter(|_| waited) {
+            watch.heard(now);
+            return Ok(self.tracker.on_aside());
+        }
+        // A subagent that was given up goes on after all.
+        if let Some(watch) = self.background.as_mut() {
+            let finished = self.tracker.status() == Some(AgentStatus::Finished);
+            if aside && status == AgentStatus::Working && finished {
+                watch.heard(now);
+                let waits = watch.works();
+                if waits {
+                    return self.tracker.on_turn_end(waits);
+                }
+            }
+        }
+        match status {
+            AgentStatus::Finished => {
+                let next = Watch::new(background, &self.staying, now);
+                let waits = next.as_ref().is_some_and(Watch::works);
+                let changed = self.tracker.on_turn_end(waits)?;
+                self.background = next;
+                self.watch += 1;
+                Ok(changed)
+            }
+            // What the agent waits for can ask.
+            AgentStatus::NeedsYou => {
+                if let Some(watch) = self.background.as_mut() {
+                    watch.heard(now);
+                }
+                self.tracker.on_event(status)
+            }
+            AgentStatus::Working | AgentStatus::Ended => {
+                let changed = self.tracker.on_event(status)?;
+                self.background = None;
+                Ok(changed)
+            }
+        }
+    }
+
+    /// What to list beside the status. Nothing once the agent has ended.
+    fn background(&self) -> Option<Background> {
+        let ended = self.tracker.status() == Some(AgentStatus::Ended);
+        self.background.as_ref().filter(|_| !ended)?.shown()
     }
 
     /// Whether the turn that was seen at the status stamped `at` still goes on.
@@ -1322,7 +1386,7 @@ impl StatusCell {
 const ENTRY_OVERHEAD: usize = 256;
 
 /// Reserved per entry for the fields the Daemon fills in after admission, at their largest
-/// serialized: `agentStatus`, `statusAtMs`, `completionAttention`, a `lastLine` of [`LAST_LINE_MAX_CHARS`]
+/// serialized: `agentStatus`, `background`, `statusAtMs`, `completionAttention`, a `lastLine` of [`LAST_LINE_MAX_CHARS`]
 /// four-byte characters (control characters never reach it; `"` and `\` escape to two bytes)
 /// and a `permissionPrompt` of [`PROMPT_TEXT_MAX_CHARS`] and [`PROMPT_OPTIONS_MAX`] labels
 /// of [`PROMPT_OPTION_MAX_CHARS`] such characters (about 5.9 KB). Counted in every entry's
@@ -1332,7 +1396,7 @@ const ENTRY_OVERHEAD: usize = 256;
 /// [`PROMPT_TEXT_MAX_CHARS`]: ottiri_protocol::msg::PROMPT_TEXT_MAX_CHARS
 /// [`PROMPT_OPTIONS_MAX`]: ottiri_protocol::msg::PROMPT_OPTIONS_MAX
 /// [`PROMPT_OPTION_MAX_CHARS`]: ottiri_protocol::msg::PROMPT_OPTION_MAX_CHARS
-pub const OPTIONAL_FIELDS_BYTES: usize = 7168;
+pub const OPTIONAL_FIELDS_BYTES: usize = 7424;
 
 /// The size a Terminal with this spec and metadata adds to a serialized `terminals` list.
 pub(crate) fn entry_bytes(spec: &LaunchSpec, meta: &Map<String, Value>) -> usize {
@@ -2756,7 +2820,8 @@ impl Terminal {
         let (working, status_stamp) = {
             let c = self.status.lock().unwrap();
             let working = match c.tracker.status() {
-                Some(AgentStatus::Working) => Some(true),
+                // One that waits for its background has a free input.
+                Some(AgentStatus::Working) => Some(!c.tracker.waits()),
                 Some(_) => Some(false),
                 None => None,
             };
@@ -2980,12 +3045,28 @@ impl Terminal {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn on_agent_event(
         &self,
         d: &Daemon,
         run: u64,
         status: AgentStatus,
     ) -> Result<bool, String> {
+        let done = self.on_agent_report(d, run, status, &[], false);
+        done.map(|(changed, _)| changed)
+    }
+
+    /// A hook's report for process `run`: whether the status changed, and whether what runs in
+    /// the background did. A change reaches the prompt before the list that carries it is
+    /// published.
+    pub fn on_agent_report(
+        &self,
+        d: &Daemon,
+        run: u64,
+        status: AgentStatus,
+        background: &[BackgroundTask],
+        aside: bool,
+    ) -> Result<(bool, bool), String> {
         // Claude Code reports a question some seconds late: this one was refused already.
         let refused = status == AgentStatus::NeedsYou
             && self
@@ -2994,6 +3075,7 @@ impl Terminal {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|s| self.interrupted(s));
+        let (shown, watched);
         let changed = {
             let mut c = self.status.lock().unwrap();
             if c.tracker.agent().is_none() {
@@ -3003,18 +3085,69 @@ impl Terminal {
                 return Err("stale run".into());
             }
             if refused {
-                return Ok(false);
+                return Ok((false, false));
             }
             if status != AgentStatus::NeedsYou {
                 self.refusing.store(false, Ordering::SeqCst);
             }
-            let changed = c.tracker.on_event(status)?;
+            let before = c.background();
+            let changed = c.report(status, background, aside)?;
+            shown = c.background() != before;
+            watched = c.background.is_some();
             c.stamp(changed, now_ms()).then(|| c.listed())
+        };
+        if watched {
+            d.backgrounds.watch(self.id);
+        }
+        if let Some((status, stamp)) = changed {
+            self.follow_status(d, status, stamp);
+        }
+        Ok((changed.is_some(), shown))
+    }
+
+    /// Look at what the agent left running. `None` when there is nothing to watch any more, else
+    /// whether the agent waits for it.
+    pub fn look_at_background(&self, d: &Daemon) -> Option<bool> {
+        let (wanted, watch) = {
+            let c = self.status.lock().unwrap();
+            (c.background.as_ref()?.wanted(), c.watch)
+        };
+        if self.is_exited() {
+            return None;
+        }
+        let (seen, shells) = background::look(self.pid?, &wanted);
+        let (changed, shown, works) = {
+            let mut c = self.status.lock().unwrap();
+            let c = &mut *c;
+            // Another turn ended since: this look says nothing about it.
+            if c.watch != watch {
+                return Some(true);
+            }
+            let before = c.background();
+            let tasks = c.background.as_mut()?;
+            let now = Instant::now();
+            // Nothing goes on before the answer, so silence says nothing.
+            if c.tracker.waits() && c.tracker.status() == Some(AgentStatus::NeedsYou) {
+                tasks.heard(now);
+            }
+            tasks.look(&seen, shells, &d.cfg.background_times, now);
+            c.staying.extend(tasks.staying().map(str::to_string));
+            let works = tasks.works();
+            let over = !works && c.tracker.on_waited();
+            let changed = c.stamp(over, now_ms()).then(|| c.listed());
+            let over = c.background.as_ref().is_none_or(Watch::is_over) && !c.tracker.waits();
+            (changed, c.background() != before, (!over).then_some(works))
         };
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
         }
-        Ok(changed.is_some())
+        if changed.is_some() || shown {
+            super::agent::changed(d, self);
+        }
+        if changed.is_some() {
+            d.push.notify(self.id, self.run, AgentStatus::Finished);
+        }
+        works
     }
 
     /// Exact-token handling never changes lifecycle. Caller publishes after releasing locks.
@@ -3960,10 +4093,10 @@ impl Terminal {
     pub fn info(&self) -> TerminalInfo {
         let r = self.record.lock().unwrap();
         let exit_code = self.out.lock().unwrap().exit_code;
-        let (agent_status, status_at_ms, completion_attention) = {
+        let (agent_status, status_at_ms, completion_attention, background) = {
             let c = self.status.lock().unwrap();
             let (status, at) = c.listed();
-            (status, at, c.completion_attention.clone())
+            (status, at, c.completion_attention.clone(), c.background())
         };
         TerminalInfo {
             rights: (!r.rights.is_empty()).then(|| r.rights.clone()),
@@ -3975,6 +4108,7 @@ impl Terminal {
             pid: self.pid,
             exit_code,
             agent_status,
+            background,
             status_at_ms,
             last_line: self.last_line.lock().unwrap().clone(),
             permission_prompt: self.prompt.lock().unwrap().listed(),
@@ -4595,6 +4729,7 @@ mod status_tests {
             pid: Some(u32::MAX),
             exit_code: Some(i32::MIN),
             agent_status: None,
+            background: None,
             status_at_ms: None,
             last_line: None,
             artifacts: Vec::new(),
@@ -4609,6 +4744,11 @@ mod status_tests {
                 ottiri_core::last_line::normalize(&widest.repeat(LAST_LINE_MAX_CHARS * 2)).unwrap();
             let full = TerminalInfo {
                 agent_status: Some(AgentStatus::NeedsYou),
+                background: Some(Background {
+                    works: false,
+                    label: widest.repeat(ottiri_protocol::msg::BACKGROUND_LABEL_MAX_CHARS),
+                    more: u32::MAX,
+                }),
                 status_at_ms: Some(u64::MAX),
                 completion_attention: Some(CompletionAttention {
                     completion_id: Uuid::new_v4(),

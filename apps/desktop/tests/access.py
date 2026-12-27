@@ -24,6 +24,7 @@ def allow_tools(home):
     file = home/'.claude/settings.json'
     settings = json.loads(file.read_text())
     settings['permissions']['allow'] = ['mcp__ottiri']
+    settings['skipDangerousModePermissionPrompt'] = True
     file.write_text(json.dumps(settings))
 
 
@@ -42,11 +43,11 @@ def access(desk):
     def rights(id):
         return info(id).get('rights') or {}
 
-    def begin(name):
+    def begin(name, *keys):
         before = {it['terminal'] for it in reported(desk)}
         desk.xd('key', 'ctrl+3', 'sleep', '.3', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'space', *keys, 'Return')
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new session', desk.window)
         id, = (it['terminal'] for it in reported(desk) if it['terminal'] not in before)
         time.sleep(5)
@@ -66,7 +67,8 @@ def access(desk):
     def requests(id):
         return rights(id).get('requests') or []
 
-    writer, helper = begin('Writer'), begin('Helper')
+    # The first one skips permission prompts, so that it has both warnings later.
+    writer, helper = begin('Writer', *['Tab'] * 5, 'space', 'Tab'), begin('Helper')
     Model.commands = {
         'getlink': call('request', right='link', targetHint='the Helper session', reason='I need its notes', answerPrompts=True),
         'getcontrol': call('request', right='control', reason='To start sessions for you'),
@@ -177,9 +179,14 @@ def access(desk):
     desk.xd('key', 'Escape', 'sleep', '.5')
     desk.shot('has-control')
     window = desk.windows()[0]
-    desk.xd('windowsize', '--sync', window, 720, 560, 'sleep', '.6')
+    desk.rename('Rewrite the timetable of the ferry for the winter')
+    desk.xd('sleep', '.6', 'windowsize', '--sync', window, 720, 560, 'sleep', '.6')
     desk.shot('has-control-small')
+    # The list is 265 pixels wide here, and the title starts 18 after it.
+    assert desk.ink(283, 72, 50, 30) > 60, 'the title has no room beside two warnings'
     desk.xd('windowsize', '--sync', window, 1440, 900, 'sleep', '.6')
+    desk.rename('Writer')
+    desk.xd('sleep', '.6')
     say('renameit now')
     wait_for(lambda: info(helper)['meta'].get('customTitle') == 'Named by Writer', 'what Control allows', desk.window)
     dialog(writer)

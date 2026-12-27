@@ -156,6 +156,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `window.py VIEWER DAEMON top\|menus\|bar` | The top bar, the menus of the list, the bar beside a terminal | Claude Code for `bar` |
 | `habits.py`, `details.py` | Order, focus, sizes, dead keys, wrapped lines | |
 | `settings.py` | Settings, update and way back with a pair beside this one | |
+| `interrupts.py` | The question before an update that interrupts sessions, with the real Claude CLI | |
 | `files.py` | Changes and files of a project | |
 | `links.py VIEWER DAEMON terminal\|agents\|conversation` | What a click on a path or an address opens, and Copy in the Conversation | Claude Code, Codex, Pi, except for `terminal` |
 | `pair.py` | The command line and one terminal | Pi |

@@ -1516,6 +1516,8 @@ fn answer_prompts_across_hosts() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     })
     .unwrap();
     let prompt = {

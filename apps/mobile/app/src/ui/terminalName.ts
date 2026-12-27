@@ -26,7 +26,16 @@ export function statusLabel(t: Terminal): string {
   if (t.exitCode !== undefined && t.exitCode !== null) {
     return strings.inbox.exited(t.exitCode);
   }
-  return t.agentStatus ? strings.agent[t.agentStatus] : strings.agent.none;
+  return withBackground(t, t.agentStatus ? strings.agent[t.agentStatus] : strings.agent.none);
+}
+
+/** `state` of a working or finished agent, with what it left running. */
+export function withBackground(t: Terminal, state: string): string {
+  const b = t.background;
+  if (!b || t.prompt || (t.agentStatus !== 'working' && t.agentStatus !== 'finished')) {
+    return state;
+  }
+  return strings.terminalName.background(state, b.label, b.more, b.works);
 }
 
 

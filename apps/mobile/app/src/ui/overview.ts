@@ -6,7 +6,7 @@ import type { Host, Snapshot, Terminal } from '../ring/types';
 import type { Palette } from '../theme/palette';
 import type { IconName } from './Icon';
 import { agentName, inboxRows, inboxRowAt, lastLineText, priorityRequestText, projectLabel, type InboxRow } from './inbox';
-import { terminalName } from './terminalName';
+import { terminalName, withBackground } from './terminalName';
 
 export type Lane = 'attention' | 'progress' | 'ready' | 'other';
 
@@ -50,11 +50,11 @@ export function rowState(row: InboxRow): RowState {
     case 'asks-access':
       return { label: s.asksAccess, action: strings.inbox.reviewRequest, tone: 'attention', icon: 'question' };
     case 'working':
-      return { label: s.running, tone: 'progress', icon: 'progress' };
+      return { label: withBackground(t, s.running), tone: 'progress', icon: 'progress' };
     case 'unread':
-      return { label: s.finished, tone: 'ready', icon: 'done' };
+      return { label: withBackground(t, s.finished), tone: 'ready', icon: 'done' };
     case 'read':
-      return { label: s.ready, tone: 'quiet', icon: 'done' };
+      return { label: withBackground(t, s.ready), tone: 'quiet', icon: 'done' };
     case 'ended':
       return { label: s.ended, tone: 'quiet', icon: 'terminal' };
     default:

@@ -2358,6 +2358,7 @@ mod completion_attention_tests {
             exit_code: None,
             agent_status: Some(ottiri_protocol::msg::AgentStatus::Finished),
             status_at_ms: Some(99),
+            background: None,
             completion_attention: None,
             last_line: None,
             artifacts: Vec::new(),

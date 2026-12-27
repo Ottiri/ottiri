@@ -108,7 +108,9 @@ impl Terminal {
         c: &StatusCell,
         status_at: u64,
     ) -> Result<(), String> {
-        if c.tracker.status() != Some(AgentStatus::Working) || !c.same_turn(status_at) {
+        // An agent that waits for its background has no turn to stop.
+        let turn = c.tracker.status() == Some(AgentStatus::Working) && !c.tracker.waits();
+        if !turn || !c.same_turn(status_at) {
             return Err(STOP_NOT_WORKING.into());
         }
         match Self::reply_wait(g, p, c) {

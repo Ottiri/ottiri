@@ -200,6 +200,13 @@ describe('Inbox', () => {
     expect(screen.queryByTestId('host-detail-old')).toBeNull();
     expect(screen.queryByTestId('host-version-old')).toBeNull();
     expect(text('terminal-state-t1')).toBe(strings.overview.state.running);
+    // What it waits for, or what stays on after it, stands beside the state.
+    const left = (works: boolean, more = 0) => ({ background: { works, label: 'cargo build', more } });
+    act(() => fake.emit(snap([host('old', online, ready, [{ ...t, ...left(true, 1) }])])));
+    expect(text('terminal-state-t1')).toBe('Running · cargo build +1');
+    act(() => fake.emit(snap([host('old', online, ready, [{ ...t, agentStatus: 'finished', unread: true, ...left(false) }])])));
+    expect(text('terminal-state-t1')).toBe('Finished · cargo build running');
+    act(() => fake.emit(snap([host('old', online, ready, [t])])));
     fireEvent.press(screen.getByTestId('host-head-old'));
     expect(screen.queryByTestId('terminal-t1')).toBeNull();
     expect(label('old')).toBe(strings.host.online);

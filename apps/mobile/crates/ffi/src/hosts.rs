@@ -903,6 +903,7 @@ pub(crate) mod tests {
             project_name: None,
             agent_status: None,
             status_at_ms: None,
+            background: None,
             completion_attention: None,
             last_line: None,
             artifacts: Vec::new(),

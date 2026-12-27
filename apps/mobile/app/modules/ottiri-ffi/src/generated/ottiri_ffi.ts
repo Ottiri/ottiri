@@ -937,6 +937,62 @@ const FfiConverterTypeAsideNotice = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * What an agent left running when its turn ended.
+ */
+export type BackgroundView = {
+    /**
+     * The agent waits for it and still works. Otherwise it stays on, and the agent has finished.
+     */
+    works: boolean,
+    label: string,
+    /**
+     * How many more there are.
+     */
+    more: number
+}
+
+/**
+ * Generated factory for {@link BackgroundView} record objects.
+ */
+export const BackgroundView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<BackgroundView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<BackgroundView>,
+    });
+})();
+
+const FfiConverterTypeBackgroundView = (() => {
+    type TypeName = BackgroundView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                works: FfiConverterBool.readFromCursor(c), 
+                label: FfiConverterString.readFromCursor(c), 
+                more: FfiConverterUInt32.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterBool.writeIntoCursor(value.works, c);
+            FfiConverterString.writeIntoCursor(value.label, c);
+            FfiConverterUInt32.writeIntoCursor(value.more, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterBool.allocationSize(value.works) +
+             FfiConverterString.allocationSize(value.label) +
+             FfiConverterUInt32.allocationSize(value.more);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
 
 // Enum: ChatSenderView
 export enum ChatSenderView_Tags {
@@ -3391,6 +3447,10 @@ export type TerminalView = {
      * `agent_status` is, from Daemons with `agent.status` that send it.
      */
     statusAtMs?: bigint,
+    /**
+     * What the agent left running when its turn ended.
+     */
+    background?: BackgroundView,
     completionAttention?: CompletionAttentionView,
     /**
      * From Daemons with `agent.last-line`.
@@ -3475,6 +3535,7 @@ const FfiConverterTypeTerminalView = (() => {
                 projectName: FfiConverterOptionalString.readFromCursor(c), 
                 agentStatus: FfiConverterOptionalTypeAgentState.readFromCursor(c), 
                 statusAtMs: FfiConverterOptionalUInt64.readFromCursor(c), 
+                background: FfiConverterOptionalTypeBackgroundView.readFromCursor(c), 
                 completionAttention: FfiConverterOptionalTypeCompletionAttentionView.readFromCursor(c), 
                 lastLine: FfiConverterOptionalTypeLastLineView.readFromCursor(c), 
                 unread: FfiConverterBool.readFromCursor(c), 
@@ -3500,6 +3561,7 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalString.writeIntoCursor(value.projectName, c);
             FfiConverterOptionalTypeAgentState.writeIntoCursor(value.agentStatus, c);
             FfiConverterOptionalUInt64.writeIntoCursor(value.statusAtMs, c);
+            FfiConverterOptionalTypeBackgroundView.writeIntoCursor(value.background, c);
             FfiConverterOptionalTypeCompletionAttentionView.writeIntoCursor(value.completionAttention, c);
             FfiConverterOptionalTypeLastLineView.writeIntoCursor(value.lastLine, c);
             FfiConverterBool.writeIntoCursor(value.unread, c);
@@ -3524,6 +3586,7 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterOptionalString.allocationSize(value.projectName) +
              FfiConverterOptionalTypeAgentState.allocationSize(value.agentStatus) +
              FfiConverterOptionalUInt64.allocationSize(value.statusAtMs) +
+             FfiConverterOptionalTypeBackgroundView.allocationSize(value.background) +
              FfiConverterOptionalTypeCompletionAttentionView.allocationSize(value.completionAttention) +
              FfiConverterOptionalTypeLastLineView.allocationSize(value.lastLine) +
              FfiConverterBool.allocationSize(value.unread) +
@@ -12816,6 +12879,9 @@ const FfiConverterOptionalTypeHostFeatures = new FfiConverterOptional(FfiConvert
 // FfiConverter for AgentState | undefined
 const FfiConverterOptionalTypeAgentState = new FfiConverterOptional(FfiConverterTypeAgentState);
 
+// FfiConverter for BackgroundView | undefined
+const FfiConverterOptionalTypeBackgroundView = new FfiConverterOptional(FfiConverterTypeBackgroundView);
+
 // FfiConverter for CompletionAttentionView | undefined
 const FfiConverterOptionalTypeCompletionAttentionView = new FfiConverterOptional(FfiConverterTypeCompletionAttentionView);
 
@@ -13175,6 +13241,7 @@ export default Object.freeze({
     FfiConverterTypeArtifactView,
     FfiConverterTypeAsideNotice,
     FfiConverterTypeAsideReason,
+    FfiConverterTypeBackgroundView,
     FfiConverterTypeChatEntryView,
     FfiConverterTypeChatEvent,
     FfiConverterTypeChatHandle,

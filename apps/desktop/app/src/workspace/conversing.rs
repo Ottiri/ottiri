@@ -164,6 +164,8 @@ impl App {
                 && info.exit_code.is_none()
                 && info.permission_prompt.is_none()
                 && info.agent_status == Some(AgentStatus::Working)
+                // Its turn is over: there is nothing to stop.
+                && info.background.is_none()
         });
         let works = works.and_then(|info| info.status_at_ms);
         talk.works = key.clone().zip(works);

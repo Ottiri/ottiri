@@ -40,6 +40,7 @@ mod session_link;
 mod session_settings;
 pub(crate) mod standalone_journal;
 pub use orphans::Cleanup;
+mod background;
 mod outbox;
 mod prompt_cell;
 mod prompts;
@@ -192,6 +193,10 @@ pub struct Config {
     /// The screen is read again this long after an answer or typing, for a prompt the TUI
     /// ignored (1.5 s).
     pub prompt_recheck: Duration,
+    /// How often the processes that an agent left running are looked at (2 s), and what is made
+    /// of what is seen.
+    pub background_poll: Duration,
+    pub background_times: ottiri_core::background::Times,
     /// Test hook: replaces the clock prompt ids are drawn from (Unix ms).
     #[doc(hidden)]
     pub prompt_clock: Option<PromptClock>,
@@ -646,6 +651,8 @@ impl Config {
             prompt_settle: Duration::from_millis(150),
             prompt_grace: Duration::from_secs(1),
             prompt_recheck: Duration::from_millis(1500),
+            background_poll: Duration::from_secs(2),
+            background_times: Default::default(),
             prompt_clock: None,
             submit_enter_delay: Duration::from_millis(50),
             submit_settle_quiet: Duration::from_millis(100),
@@ -852,6 +859,7 @@ impl Server {
         }
         let last_lines = last_line::LastLines::new(cfg.last_line_retry);
         let prompts = prompts::Prompts::new(cfg.prompt_settle, cfg.prompt_recheck);
+        let backgrounds = background::Backgrounds::new(cfg.background_poll);
         let session_streams = session_stream::SessionStreams::new(
             cfg.session_poll,
             cfg.max_session_subs,
@@ -909,6 +917,7 @@ impl Server {
             push,
             last_lines,
             prompts,
+            backgrounds,
             saves: Mutex::new(registry::SaveStatus::default()),
             snap_seq: AtomicU64::new(0),
             session_streams,
@@ -924,6 +933,7 @@ impl Server {
         d.peers.bind(Arc::downgrade(&d));
         d.last_lines.bind(Arc::downgrade(&d));
         d.prompts.bind(Arc::downgrade(&d));
+        d.backgrounds.bind(Arc::downgrade(&d));
         d.replies.bind(Arc::downgrade(&d));
         d.session_streams.bind(Arc::downgrade(&d));
         if !d.restore() {

@@ -212,6 +212,8 @@ impl P {
                 session_seq: None,
                 link_only: false,
                 session_cwd: None,
+                background: Vec::new(),
+                aside: false,
             })
             .expect("term.event");
     }
@@ -335,6 +337,8 @@ fn link_only_report_never_pushes() {
             session_seq: None,
             link_only: true,
             session_cwd: Some(p.cwd("app")),
+            background: Vec::new(),
+            aside: false,
         })
         .expect("term.event");
     p.exactly(0);
@@ -650,6 +654,8 @@ fn registration_survives_restart_mode_0600() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     })
     .unwrap();
     let got = gw.wait_requests(2, T);
@@ -822,6 +828,8 @@ fn relay_without_push_cap_gets_no_push_frames() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     })
     .unwrap();
     std::thread::sleep(QUIET);
@@ -1140,6 +1148,8 @@ fn a_seq_that_cannot_be_saved_is_never_sent() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     })
     .unwrap();
     let got = gw.wait_requests(2, T);
@@ -1200,6 +1210,8 @@ fn shutdown_waits_for_a_held_save() {
         session_seq: None,
         link_only: false,
         session_cwd: None,
+        background: Vec::new(),
+        aside: false,
     })
     .unwrap();
     assert_eq!(gw.wait_requests(1, T).len(), 1);

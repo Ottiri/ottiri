@@ -382,6 +382,7 @@ function terminal(t: TerminalView): Terminal {
     projectName: t.projectName,
     agentStatus: t.agentStatus === undefined ? undefined : agentStates[t.agentStatus],
     statusAtMs: num(t.statusAtMs),
+    ...(t.background ? { background: { works: t.background.works, label: t.background.label, more: Number(t.background.more) } } : {}),
     completionAttention: t.completionAttention ? { ...t.completionAttention } : undefined,
     lastLine: t.lastLine
       ? {

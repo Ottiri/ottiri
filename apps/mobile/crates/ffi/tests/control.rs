@@ -583,6 +583,7 @@ fn terminal_view_skip_and_session_fields() {
         pid: Some(5),
         exit_code: None,
         agent_status: None,
+        background: None,
         status_at_ms: None,
         completion_attention: None,
         last_line: None,

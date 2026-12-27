@@ -1,5 +1,6 @@
 //! The Settings dialog, and the versions of all computers. The rules are in
 //! [`crate::updates`].
+use super::interrupts::{Interrupted, interrupted, question};
 use super::*;
 use crate::{
     hosts::Reach,
@@ -20,6 +21,10 @@ pub(super) struct Updates {
     looked: Option<Instant>,
     /// What updates say, by Host: how far they are, or why they failed.
     steps: HashMap<String, Step>,
+    /// The Hosts to update once the person agrees to what that interrupts.
+    asked: Option<Vec<String>>,
+    /// They agreed. Without a question there was nothing to agree to.
+    agreed: bool,
     /// This computer is next, once no other update needs this window.
     here_next: bool,
     /// The window to open when this one ends.
@@ -119,6 +124,7 @@ impl App {
                 failed: step.is_some_and(|step| step.failed),
             });
         }
+        self.show_question(hosts);
         self.ui.set_update_waits(
             rows.iter()
                 .any(|row| (row.offer || row.hand) && !row.working),
@@ -141,7 +147,11 @@ impl App {
     }
 
     pub(super) fn open_settings(&self) {
-        self.updates.borrow_mut().looked = None;
+        {
+            let mut updates = self.updates.borrow_mut();
+            updates.looked = None;
+            updates.asked = None;
+        }
         self.look_for_builds();
         self.ui.set_change_message(Default::default());
     }
@@ -218,7 +228,63 @@ impl App {
         self.ui.set_by_hand(text.into());
     }
 
-    pub(super) fn update_build(&self, host: &str) {
+    /// Update `host`, or with an empty one every computer that is offered. When that interrupts
+    /// sessions, nothing starts: the answer is yes, and the dialog asks first.
+    pub(super) fn update_asks(&self, host: &str) -> bool {
+        let targets = match host {
+            "" => {
+                let rows = self.build_rows.iter();
+                let offered = rows.filter(|row| row.offer && !row.working);
+                offered.map(|row| row.host.to_string()).collect()
+            }
+            host => vec![host.to_owned()],
+        };
+        let hosts = self.hosts.snapshot();
+        self.updates.borrow_mut().agreed = false;
+        if self.interrupted_on(&hosts, &targets).is_empty() {
+            self.update_these(&targets);
+            return false;
+        }
+        self.updates.borrow_mut().asked = Some(targets);
+        self.show_question(&hosts);
+        true
+    }
+
+    fn interrupted_on(&self, hosts: &[HostSnapshot], targets: &[String]) -> Vec<Interrupted> {
+        let state = self.state.borrow();
+        let named = |host: &str, info: &TerminalInfo| title(host, info, &state.titles);
+        interrupted(hosts, targets, |host| self.hosts.name(host), named)
+    }
+
+    /// The question follows what the sessions do while it is open. It never answers itself.
+    fn show_question(&self, hosts: &[HostSnapshot]) {
+        let asked = self.updates.borrow().asked.clone();
+        let Some(targets) = asked else { return };
+        let sessions = self.interrupted_on(hosts, &targets);
+        let asked = question(&sessions);
+        self.ui.set_interrupts(!sessions.is_empty());
+        self.ui.set_interrupts_text(asked.text.into());
+        let rows = asked.rows.into_iter().map(|(title, detail)| Interruption {
+            title: title.into(),
+            detail: detail.into(),
+        });
+        sync(&self.interrupt_rows, rows.collect());
+        self.ui.set_interrupts_more(asked.more as i32);
+    }
+
+    pub(super) fn update_anyway(&self) {
+        let asked = self.updates.borrow_mut().asked.take();
+        if let Some(targets) = asked {
+            self.updates.borrow_mut().agreed = true;
+            self.update_these(&targets);
+        }
+    }
+
+    pub(super) fn update_not(&self) {
+        self.updates.borrow_mut().asked = None;
+    }
+
+    fn update_build(&self, host: &str) {
         let newest = {
             let updates = self.updates.borrow();
             updates.found.as_ref().and_then(|it| it.newest.clone())
@@ -236,20 +302,18 @@ impl App {
         self.update_here(newest);
     }
 
-    /// Every computer that Settings offers to update, this one last.
-    pub(super) fn update_all(&self) {
-        let rows = self.build_rows.iter();
-        let offered = rows.filter(|row| row.offer && !row.working);
+    /// Update these computers, this one last.
+    fn update_these(&self, targets: &[String]) {
         let (here, others): (Vec<_>, Vec<_>) =
-            offered.partition(|row| row.host.as_str() == LOCAL_HOST_ID);
-        for row in &others {
-            self.update_build(&row.host);
+            targets.iter().partition(|host| *host == LOCAL_HOST_ID);
+        for host in &others {
+            self.update_build(host);
         }
-        let failed = |row: &BuildRow| {
+        let failed = |host: &&String| {
             let updates = self.updates.borrow();
             updates
                 .steps
-                .get(row.host.as_str())
+                .get(host.as_str())
                 .is_some_and(|step| step.failed)
         };
         if !here.is_empty() && !others.iter().any(failed) {
@@ -265,9 +329,19 @@ impl App {
             return;
         }
         updates.here_next = false;
+        let agreed = updates.agreed;
         drop(updates);
         self.step(LOCAL_HOST_ID, None);
-        if !failed {
+        // The others took their time, and sessions here can have started to work meanwhile.
+        let hosts = self.hosts.snapshot();
+        let interrupts = !self
+            .interrupted_on(&hosts, &[LOCAL_HOST_ID.into()])
+            .is_empty();
+        if !failed && !agreed && interrupts {
+            self.notice(
+                "This computer is not updated yet: sessions work here now. Update it in Settings.",
+            );
+        } else if !failed {
             self.update_build(LOCAL_HOST_ID);
         }
     }

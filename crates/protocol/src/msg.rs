@@ -166,6 +166,12 @@ pub enum ClientMsg {
         link_only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_cwd: Option<String>,
+        /// What still runs in the background after the turn that ended (Claude Code's `Stop`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        background: Vec<BackgroundTask>,
+        /// A subagent reports, not the session's own turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        aside: bool,
     },
     /// A program in Terminal `terminal` (process `run`) asks to open `url` (capability
     /// `term.open-url`). Sent by the Daemon's `BROWSER` helper (`ottirid open-url`)
@@ -918,6 +924,43 @@ impl AgentStatus {
     }
 }
 
+/// A background task of an agent, as its hook reports it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTask {
+    pub id: String,
+    /// `shell`, `monitor`, `subagent`, `workflow`, or one this side does not know.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// The most characters of [`Background::label`].
+pub const BACKGROUND_LABEL_MAX_CHARS: usize = 40;
+
+/// What an agent left running when its turn ended.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Background {
+    /// The agent waits for it and goes on after it: its status stays working. Otherwise it is
+    /// something that stays on, such as a server, and the agent has finished.
+    pub works: bool,
+    /// A few words for the first of them, such as `cargo build`.
+    pub label: String,
+    /// How many more there are.
+    #[serde(default)]
+    pub more: u32,
+}
+
+fn lenient_background<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Background>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// `TerminalInfo.agent_status`: a value this side does not know (a newer Daemon's) reads as
 /// absent, so one unknown status never fails the whole `terminals` list.
 fn lenient_agent_status<'de, D: serde::Deserializer<'de>>(
@@ -1102,6 +1145,14 @@ pub struct TerminalInfo {
         deserialize_with = "lenient_agent_status"
     )]
     pub agent_status: Option<AgentStatus>,
+    /// What the agent left running in the background when its turn ended. Absent while a turn
+    /// goes on, when nothing runs, and from older Daemons.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_background"
+    )]
+    pub background: Option<Background>,
     /// When the Agent Status last changed, in Unix milliseconds of the Daemon's clock.
     /// Strictly increasing per Terminal, across Relaunches and Daemon restarts while the
     /// Daemon remembers the previous value. Absent while `agent_status` is, and from Daemons
@@ -1775,6 +1826,7 @@ mod tests {
                 pid: Some(9),
                 exit_code: None,
                 agent_status: None,
+                background: None,
                 status_at_ms: None,
                 last_line: None,
                 artifacts: Vec::new(),
@@ -1916,6 +1968,7 @@ mod tests {
                 pid: Some(9),
                 exit_code: None,
                 agent_status: None,
+                background: None,
                 status_at_ms: None,
                 last_line: None,
                 artifacts: Vec::new(),
@@ -1943,6 +1996,7 @@ mod tests {
                 pid: Some(9),
                 exit_code: None,
                 agent_status: None,
+                background: None,
                 status_at_ms: None,
                 last_line: None,
                 artifacts: Vec::new(),
@@ -2050,6 +2104,7 @@ mod tests {
             pid: Some(9),
             exit_code: None,
             agent_status: status,
+            background: None,
             status_at_ms: None,
             last_line: None,
             artifacts: Vec::new(),
@@ -2072,6 +2127,8 @@ mod tests {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         };
         let b = body(encode_msg(&msg, Some(1)).unwrap());
         assert_eq!(
@@ -2095,6 +2152,8 @@ mod tests {
                 session_seq: None,
                 link_only: false,
                 session_cwd: None,
+                background: Vec::new(),
+                aside: false,
             }
         );
     }
@@ -2112,6 +2171,8 @@ mod tests {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         };
         let b = body(encode_msg(&msg, Some(4)).unwrap());
         assert_eq!(
@@ -2132,6 +2193,8 @@ mod tests {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         };
         let b = body(encode_msg(&none, None).unwrap());
         assert!(!String::from_utf8_lossy(&b).contains("sessionId"));
@@ -2224,6 +2287,8 @@ mod tests {
             session_seq: Some(7),
             link_only: true,
             session_cwd: Some("/w".into()),
+            background: Vec::new(),
+            aside: false,
         };
         let b = body(encode_msg(&msg, Some(5)).unwrap());
         assert_eq!(

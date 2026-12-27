@@ -68,6 +68,8 @@ pub(crate) struct Daemon {
     pub last_lines: super::last_line::LastLines,
     /// Reads agent Terminals' Permission Prompts off their screens.
     pub prompts: super::prompts::Prompts,
+    /// Watches what agents left running when their turns ended.
+    pub backgrounds: super::background::Backgrounds,
     /// The state file's writes: the version of the snapshot last put in place. Taken after
     /// `Registry` (every save under it), or alone (a prompt-id floor), and nothing under it.
     pub saves: Mutex<SaveStatus>,
@@ -967,6 +969,7 @@ impl Daemon {
         self.push.stop();
         self.last_lines.stop();
         self.prompts.stop();
+        self.backgrounds.stop();
         self.session_streams.stop();
         // Before the connections close: the replies still waiting are returned to them. No
         // reply write is between its check and its syscall once the fence is up, and none

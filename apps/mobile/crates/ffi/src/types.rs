@@ -609,6 +609,8 @@ pub struct TerminalView {
     /// Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
     /// `agent_status` is, from Daemons with `agent.status` that send it.
     pub status_at_ms: Option<u64>,
+    /// What the agent left running when its turn ended.
+    pub background: Option<BackgroundView>,
     pub completion_attention: Option<CompletionAttentionView>,
     /// From Daemons with `agent.last-line`.
     pub last_line: Option<LastLineView>,
@@ -640,6 +642,16 @@ pub struct TerminalView {
     pub rights: Option<RightsView>,
     /// The pages its agent made (capability `artifact`), the newest change first.
     pub artifacts: Vec<ArtifactView>,
+}
+
+/// What an agent left running when its turn ended.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BackgroundView {
+    /// The agent waits for it and still works. Otherwise it stays on, and the agent has finished.
+    pub works: bool,
+    pub label: String,
+    /// How many more there are.
+    pub more: u32,
 }
 
 /// An Artifact in a Terminal's list.
@@ -678,6 +690,11 @@ impl From<&TerminalInfo> for TerminalView {
             project_name: meta("projectName"),
             agent_status: t.agent_status.map(Into::into),
             status_at_ms: t.status_at_ms,
+            background: t.background.as_ref().map(|b| BackgroundView {
+                works: b.works,
+                label: b.label.clone(),
+                more: b.more,
+            }),
             completion_attention: t.completion_attention.as_ref().map(|a| {
                 CompletionAttentionView {
                     completion_id: a.completion_id.to_string(),
@@ -1377,6 +1394,7 @@ mod terminal_name_tests {
             pid: None,
             exit_code: None,
             agent_status: None,
+            background: None,
             status_at_ms: None,
             completion_attention: None,
             last_line: None,
@@ -1582,6 +1600,7 @@ mod tests {
             pid: Some(5),
             exit_code: None,
             agent_status: None,
+            background: None,
             status_at_ms: None,
             completion_attention: None,
             last_line: None,

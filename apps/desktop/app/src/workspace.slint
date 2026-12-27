@@ -5,7 +5,7 @@ import { Board, Inbox, Views, Item, InboxRow } from "overview.slint";
 import { AccessPanel, AccessRow, AccessPage } from "access.slint";
 import { Tools } from "tools.slint";
 import { FilesPanel, FileRow, FileLine } from "files.slint";
-import { SettingsDialog, BuildRow } from "settings.slint";
+import { SettingsDialog, BuildRow, Interruption } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
 import { RingPanel, RingDevice, RingStanding, RingDoing, GivenRow } from "ring.slint";
 import { Conversation, TalkRow, TalkCommand, TalkKind } from "conversation.slint";
@@ -15,7 +15,7 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, Interruption }
 
 export struct TreeRow {
     host-row: bool,
@@ -123,8 +123,13 @@ export component Workspace inherits Window {
     callback choose-default-agent(string);
     callback flip-notifies();
     callback explain-update(string);
-    callback update-build(string);
-    callback update-all();
+    callback update-asks(string) -> bool;
+    callback update-anyway();
+    callback update-not();
+    in property <bool> interrupts;
+    in property <string> interrupts-text;
+    in property <[Interruption]> interrupted;
+    in property <int> interrupts-more;
     in property <[FoundRow]> search-rows;
     in property <string> search-note;
     in-out property <string> search-text;
@@ -677,7 +682,7 @@ export component Workspace inherits Window {
                         HorizontalLayout {
                             x: 39px; y: 29px; width: parent.width - 49px; height: 18px; spacing: 8px;
                             Text { text: row.detail; color: row.selected ? #c3d6cf : Theme.muted; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; }
-                            Text { text: row.state; color: Theme.tone(row.tone); font-size: 11.5px; }
+                            Text { text: row.state; color: Theme.tone(row.tone); font-size: 11.5px; overflow: elide; min-width: min(self.preferred-width, parent.width * 0.65); }
                         }
                         row-touch := TouchArea {
                             // Rows can move under a held button. Never open a row that was not pressed.
@@ -719,16 +724,21 @@ export component Workspace inherits Window {
             x: sidebar.width; y: topbar.height; width: root.width - self.x - tools.width; height: root.height - self.y; visible: root.view == 2;
             background: Theme.bg;
             // One slim bar. With little room it loses the path first, then the Host and the agent,
-            // which the list has too, then the words of the state. The title gives way last.
+            // which the list has too, then the words of the state, then the icon. Two warnings then
+            // stand one above the other, so that the title keeps some room. It gives way last.
             bar := Rectangle {
                 x: 0; y: 0; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #141d1e; clip: true;
-                private property <length> start: 48px;
+                private property <length> start: self.tight ? 18px : 48px;
                 private property <length> gap: 8px;
                 private property <length> more-room: more.width + 2 * self.gap;
                 // What is always there, with the warnings in their short form.
-                private property <length> fixed: self.start + self.more-room + 6px + 14px + (root.can-converse ? kinds.width + 12px : 0px);
-                private property <length> warned: (root.session-skips ? skips-short.preferred-width + self.gap : 0px) + (root.session-controls ? controls-short.preferred-width + self.gap : 0px);
+                private property <length> fixed: self.start + self.beside;
+                private property <length> beside: self.more-room + 6px + 14px + (root.can-converse ? kinds.width + 12px : 0px);
+                private property <length> in-a-row: (root.session-skips ? skips-short.preferred-width + self.gap : 0px) + (root.session-controls ? controls-short.preferred-width + self.gap : 0px);
                 private property <length> warned-long: (root.session-skips ? skips-long.preferred-width + self.gap : 0px) + (root.session-controls ? controls-long.preferred-width + self.gap : 0px);
+                private property <bool> tight: self.width - 48px - self.beside - self.in-a-row < min(name-text.preferred-width, 90px);
+                private property <bool> stacked: self.tight && root.session-skips && root.session-controls;
+                private property <length> warned: self.stacked ? max(skips-small.preferred-width, controls-small.preferred-width) + self.gap : self.in-a-row;
                 private property <length> spare: self.width - self.fixed - self.warned - name-text.preferred-width;
                 private property <length> state-room: state-text.preferred-width + self.gap;
                 private property <length> kind-room: kind-text.preferred-width + self.gap;
@@ -740,13 +750,16 @@ export component Workspace inherits Window {
                 private property <bool> long: self.after-host >= self.warned-long - self.warned;
                 private property <length> path-room: self.after-host - (self.long ? self.warned-long - self.warned : 0px) - self.gap;
                 private property <bool> has-path: self.has-host && root.session-path != "" && self.path-room >= min(90px, path-text.preferred-width + 12px);
+                private property <length> warnings-end: state-dot.x - (self.has-state ? self.state-room : 0px) - self.gap;
                 // Only measured.
                 skips-short := Text { visible: false; text: "Skips prompts"; font-size: 12px; }
                 controls-short := Text { visible: false; text: "Control"; font-size: 12px; }
                 skips-long := Text { visible: false; text: "Skips permission prompts"; font-size: 12px; }
                 controls-long := Text { visible: false; text: "Has Control"; font-size: 12px; }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                Icon { x: 22px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
+                skips-small := Text { visible: bar.stacked; x: bar.warnings-end - self.width; y: 5px; width: self.preferred-width; text: "Skips prompts"; color: Theme.amber; font-size: 11px; }
+                controls-small := Text { visible: bar.stacked; x: bar.warnings-end - self.width; y: 20px; width: self.preferred-width; text: "Control"; color: Theme.amber; font-size: 11px; }
+                Icon { visible: !bar.tight; x: 22px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
                 name-text := Text {
                     x: bar.start; height: parent.height - 1px; width: max(0px, min(self.preferred-width, bar.width - bar.fixed - bar.warned));
                     text: root.session-title; color: Theme.fg; font-size: 15px; font-weight: 700; letter-spacing: -0.2px; overflow: elide; vertical-alignment: center;
@@ -774,12 +787,12 @@ export component Workspace inherits Window {
                         path-text := Text { x: min(0px, parent.width - self.width); width: self.preferred-width; height: parent.height; text: root.session-path; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                     }
                 }
-                if root.session-skips: Text {
-                    x: state-dot.x - (bar.has-state ? bar.state-room : 0px) - bar.gap - (root.session-controls ? (bar.long ? controls-long.preferred-width : controls-short.preferred-width) + bar.gap : 0px) - self.width;
+                if root.session-skips && !bar.stacked: Text {
+                    x: bar.warnings-end - (root.session-controls ? (bar.long ? controls-long.preferred-width : controls-short.preferred-width) + bar.gap : 0px) - self.width;
                     width: self.preferred-width; height: parent.height - 1px; text: bar.long ? skips-long.text : skips-short.text; color: Theme.amber; font-size: 12px; vertical-alignment: center;
                 }
-                if root.session-controls: Text {
-                    x: state-dot.x - (bar.has-state ? bar.state-room : 0px) - bar.gap - self.width;
+                if root.session-controls && !bar.stacked: Text {
+                    x: bar.warnings-end - self.width;
                     width: self.preferred-width; height: parent.height - 1px; text: bar.long ? controls-long.text : controls-short.text; color: Theme.amber; font-size: 12px; vertical-alignment: center;
                 }
                 state-text := Text { visible: bar.has-state; x: state-dot.x - bar.gap - self.width; width: self.preferred-width; height: parent.height - 1px; text: root.session-state; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
@@ -1006,9 +1019,11 @@ export component Workspace inherits Window {
         choose-agent(id) => { root.choose-default-agent(id); }
         flip-notify => { root.flip-notifies(); }
         explain-update(host) => { root.explain-update(host); }
-        update-build(host) => { root.update-build(host); }
-        update-all => { root.update-all(); }
-        dismiss => { if !root.changing-build { root.leave-dialog(); } }
+        interrupts: root.interrupts; interrupts-text: root.interrupts-text; interrupted: root.interrupted; interrupts-more: root.interrupts-more;
+        update-asks(host) => { root.update-asks(host) }
+        update-anyway => { root.update-anyway(); }
+        update-not => { root.update-not(); }
+        dismiss => { root.update-not(); if !root.changing-build { root.leave-dialog(); } }
     }
     if root.creating: Dialog {
         width: root.width; height: root.height; title: "New session"; steady: true;

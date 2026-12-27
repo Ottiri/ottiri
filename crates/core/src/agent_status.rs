@@ -20,7 +20,7 @@ use crate::chat::SESSION_ID_MAX;
 use crate::launch::agent_binary;
 use crate::sessions::valid_session_id;
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
-use ottiri_protocol::msg::{encode_msg, ClientMsg, Hello};
+use ottiri_protocol::msg::{encode_msg, BackgroundTask, ClientMsg, Hello};
 use ottiri_protocol::{LaunchSpec, PROTOCOL};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -93,6 +93,9 @@ pub struct Tracker {
     codex: Option<CodexState>,
     /// Codex said that it is done, and its `notify` did not report the turn yet.
     done: bool,
+    /// The turn ended, and the agent goes on by itself after what it left running
+    /// ([`crate::background`]): still working, with no turn to interrupt.
+    waits: bool,
 }
 
 impl Tracker {
@@ -105,6 +108,7 @@ impl Tracker {
             asking: false,
             codex: None,
             done: false,
+            waits: false,
         }
     }
 
@@ -140,7 +144,52 @@ impl Tracker {
         }
         self.asking = false;
         self.done = false;
+        // A question can come from a subagent that the agent waits for.
+        self.waits &= s == AgentStatus::NeedsYou;
         Ok(self.set(s))
+    }
+
+    /// A hook's report that the turn ended. `waits`: work goes on in the background, and the
+    /// agent after it.
+    pub fn on_turn_end(&mut self, waits: bool) -> Result<bool, String> {
+        let status = match waits {
+            true => AgentStatus::Working,
+            false => AgentStatus::Finished,
+        };
+        let changed = self.on_event(status)?;
+        self.waits = waits;
+        Ok(changed)
+    }
+
+    /// Whether the agent only waits for work in the background.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
+    /// A subagent that the agent waits for did something: a question before it was answered.
+    pub fn on_aside(&mut self) -> bool {
+        self.waits && self.set(AgentStatus::Working)
+    }
+
+    /// What the agent waited for is over, or stays on, and no turn followed.
+    pub fn on_waited(&mut self) -> bool {
+        if !self.waits || self.status != Some(AgentStatus::Working) {
+            return false;
+        }
+        self.waits = false;
+        self.set(AgentStatus::Finished)
+    }
+
+    /// A key or a "No" ends the turn. What runs in the background goes on, and so does an agent
+    /// that waits for it.
+    fn interrupt(&mut self) -> bool {
+        matches!(
+            self.status,
+            Some(AgentStatus::Working | AgentStatus::NeedsYou)
+        ) && self.set(match self.waits {
+            true => AgentStatus::Working,
+            false => AgentStatus::Finished,
+        })
     }
 
     /// Whether the agent's question at its start (does the user trust the folder?) is on the
@@ -170,13 +219,7 @@ impl Tracker {
     /// Claude Code's screen says that the turn was interrupted: the "No" of a permission
     /// question fires no hook.
     pub fn on_interrupted(&mut self) -> bool {
-        self.agent == Some(HookAgent::Claude)
-            && !self.asking
-            && matches!(
-                self.status,
-                Some(AgentStatus::Working | AgentStatus::NeedsYou)
-            )
-            && self.set(AgentStatus::Finished)
+        self.agent == Some(HookAgent::Claude) && !self.asking && self.interrupt()
     }
 
     /// Claude Code's screen says that it works although the turn was interrupted (it went on with
@@ -241,10 +284,7 @@ impl Tracker {
         if interrupt {
             // Codex puts an interrupted or earlier prompt back in its composer.
             self.typed = true;
-            return matches!(
-                self.status,
-                Some(AgentStatus::Working | AgentStatus::NeedsYou)
-            ) && self.set(AgentStatus::Finished);
+            return self.interrupt();
         }
         if agent != HookAgent::Codex {
             return false;
@@ -847,6 +887,36 @@ fn hook_input_continues(input: &str) -> bool {
         )
 }
 
+/// The longest command of a background task that is sent on.
+const COMMAND_MAX_CHARS: usize = 2000;
+
+/// What still runs in the background, by the input of Claude Code's `Stop` hook (its
+/// `background_tasks`, seen with 2.1.358). Older versions do not say it: nothing.
+fn hook_input_background(input: &str) -> Vec<BackgroundTask> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else {
+        return Vec::new();
+    };
+    let tasks = v.get("background_tasks").and_then(|t| t.as_array());
+    let read = |t: &serde_json::Value| {
+        let get = |k: &str| t.get(k).and_then(|v| v.as_str());
+        let short = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+        Some(BackgroundTask {
+            id: get("id").filter(|id| id.len() <= SESSION_ID_MAX)?.into(),
+            kind: short(get("type")?, 40),
+            status: get("status").map(|s| short(s, 40)),
+            command: get("command").map(|s| short(s, COMMAND_MAX_CHARS)),
+        })
+    };
+    let running = tasks.into_iter().flatten().filter_map(read);
+    running.take(crate::background::TASKS_MAX).collect()
+}
+
+/// Whether a subagent did what a Claude Code hook reports: its input names the subagent.
+fn hook_input_aside(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input)
+        .is_ok_and(|v| v.get("agent_id").is_some_and(|id| id.is_string()))
+}
+
 /// The most of a hook input that is read, and how long the read may take. Claude Code
 /// writes the input and closes the pipe at once; a stdin that stays open (a terminal, when
 /// the command is run by hand) must not hold the report up.
@@ -882,6 +952,8 @@ struct PlannedEvent {
     seq: Option<u64>,
     link_only: bool,
     cwd: Option<String>,
+    background: Vec<BackgroundTask>,
+    aside: bool,
 }
 
 /// Pi's reasons for entering a session (`session_start`'s `reason`).
@@ -943,6 +1015,8 @@ fn plan_event(
         seq,
         link_only: false,
         cwd: None,
+        background: Vec::new(),
+        aside: false,
     }))
 }
 
@@ -961,6 +1035,8 @@ fn send_planned(e: &PlannedEvent) -> Result<(), String> {
         session_seq: e.seq,
         link_only: e.link_only,
         session_cwd: e.cwd.clone(),
+        background: e.background.clone(),
+        aside: e.aside,
     };
     send_request(&e.socket, ev, CLIENT_TIMEOUT).map(drop)
 }
@@ -1206,6 +1282,11 @@ pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> 
                     e.session = e
                         .session
                         .or_else(|| input.as_deref().and_then(hook_input_session));
+                    let input = input.as_deref().unwrap_or_default();
+                    if e.status == AgentStatus::Finished {
+                        e.background = hook_input_background(input);
+                    }
+                    e.aside = hook_input_aside(input);
                 }
             }
             send_planned(&e)
@@ -1535,6 +1616,53 @@ mod tests {
         let mut t = codex();
         t.on_event(Working).unwrap();
         assert!(!t.on_interrupted());
+    }
+
+    #[test]
+    fn an_agent_that_waits_for_its_background_works() {
+        let mut t = claude();
+        t.on_event(Working).unwrap();
+        // The turn is over, and nothing changes for anyone who looks.
+        assert_eq!(t.on_turn_end(true), Ok(false));
+        assert!(t.waits());
+        // Esc has no turn to interrupt, and the task goes on.
+        assert!(!t.on_input(b"\x1b") && !t.on_interrupted());
+        assert_eq!(t.status(), Some(Working));
+        // Its subagent asks, and goes on.
+        t.on_event(NeedsYou).unwrap();
+        assert!(!t.on_waited(), "a question stays");
+        assert!(t.on_aside());
+        t.on_event(NeedsYou).unwrap();
+        assert!(t.on_input(b"\x1b"));
+        assert_eq!(t.status(), Some(Working));
+        assert!(t.on_waited());
+        assert_eq!(t.status(), Some(Finished));
+        assert!(!t.on_waited() && !t.on_aside());
+        // The task ended and woke the agent: a turn like any other.
+        t.on_turn_end(true).unwrap();
+        t.on_event(Working).unwrap();
+        assert!(!t.waits() && !t.on_waited());
+        assert_eq!(t.on_turn_end(false), Ok(true));
+    }
+
+    #[test]
+    fn a_stop_hook_says_what_still_runs() {
+        let input = r#"{"hook_event_name":"Stop","background_tasks":[
+            {"id":"b1","type":"shell","status":"running","description":"d","command":"cargo build"},
+            {"id":"a1","type":"subagent","status":"running","agent_type":"general-purpose"},
+            {"type":"shell"}, 7]}"#;
+        let tasks = hook_input_background(input);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].command.as_deref(), Some("cargo build"));
+        assert_eq!(
+            (tasks[1].kind.as_str(), &tasks[1].command),
+            ("subagent", &None)
+        );
+        for older in ["", "{}", r#"{"background_tasks":null}"#] {
+            assert!(hook_input_background(older).is_empty());
+        }
+        assert!(hook_input_aside(r#"{"agent_id":"a1","tool_name":"Bash"}"#));
+        assert!(!hook_input_aside(r#"{"tool_name":"Bash"}"#));
     }
 
     /// A Codex that writes its own state is believed, not its keys: a command without a turn, a
@@ -1892,6 +2020,8 @@ mod tests {
                 seq: None,
                 link_only: false,
                 cwd: None,
+                background: Vec::new(),
+                aside: false,
             })
         };
         let want = ev("/s.sock", 7, Finished, None);

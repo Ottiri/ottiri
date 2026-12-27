@@ -1674,6 +1674,8 @@ impl Host {
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         });
         t.status = Some(status);
         println!(
@@ -2152,6 +2154,8 @@ fn watch_answer(n: usize, srv: Weak<ServerHandle>, id: uuid::Uuid, cwd: PathBuf,
             session_seq: None,
             link_only: false,
             session_cwd: None,
+            background: Vec::new(),
+            aside: false,
         });
         println!("[host {n}] {id} Working: {r:?}");
     });
