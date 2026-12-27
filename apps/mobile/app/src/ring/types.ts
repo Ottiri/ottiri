@@ -199,6 +199,8 @@ export interface Terminal {
   startupParameters?: string[];
   /** The Permission Prompt the agent shows now, if the Host read one. */
   prompt?: PermissionPrompt;
+  /** The agent's own input box holds text that nobody sent: a reply waits until it is empty. */
+  inputHeld?: boolean;
   /** That agent session's id: a past session open here is opened, not resumed again. */
   sessionId?: string;
   /** Its rights (Links, Control, access requests), as its Host shows them; absent: none. */

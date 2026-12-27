@@ -273,6 +273,8 @@ export component Conversation inherits Rectangle {
     in property <string> gate;
     // It asks something that only the terminal can answer.
     in property <bool> elsewhere;
+    // The agent's own input has text that nobody sent, so nothing can be sent from here.
+    in property <bool> held;
     // Why the last text is still, or again, in the box.
     in property <string> why;
     // The button that stops the agent, while it works: its text.
@@ -426,6 +428,11 @@ export component Conversation inherits Rectangle {
             }
             if !root.replies: Text { text: "This Host does not take replies here. Reply in the Terminal."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
             if root.why != "": Text { text: root.why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
+            if root.held: HorizontalLayout {
+                spacing: 12px;
+                Text { text: "The input in the terminal has text that was not sent. Send or delete it there first."; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Action { width: self.min-width; text: "Open terminal"; icon: Icons.terminal; clicked => { root.open-terminal(); } } }
+            }
             if root.stop-why != "": Text { text: root.stop-why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
             composer := Rectangle {
                 visible: root.replies; height: root.replies ? scroller.height + (root.tight ? 24px : 62px) : 0px;
@@ -459,12 +466,12 @@ export component Conversation inherits Rectangle {
                 }
                 if root.draft == "" && input.preedit-text == "": Text { x: 14px; y: 12px; text: "Reply to " + root.agent; color: #7f908e; font-size: 14px; }
                 Text {
-                    visible: !(root.tight && root.stop != "" && root.gate == "");
+                    visible: !(root.tight && root.stop != "") && !root.held;
                     x: root.tight ? parent.width - self.width - 14px : 14px; y: root.tight ? 0px : parent.height - 40px; width: root.tight ? 180px : parent.width - (root.elsewhere ? 170px : 130px) - (root.stop != "" ? 130px : 0px); height: root.tight ? parent.height : 32px;
                     text: root.gate != "" ? root.gate : "Enter sends, Shift+Enter starts a new line"; color: root.gate != "" ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-alignment: root.tight ? right : left;
                 }
                 // Its place does not depend on its text: a second press must not meet Send.
-                if root.stop != "" && root.gate == "": Action {
+                if root.stop != "": Action {
                     x: root.tight ? parent.width - self.width - 4px : parent.width - self.width - 104px; y: root.tight ? (parent.height - self.height) / 2 : parent.height - 44px; width: 118px; text: root.stop; icon: Icons.stop; enabled: root.stop == "Stop"; name: "Stop " + root.agent;
                     clicked => { root.stop-agent(); input.focus(); }
                 }

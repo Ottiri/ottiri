@@ -375,3 +375,15 @@ Recorded 2026-12-26 in the same way. Enter was pressed after each one, to see wh
 - Both agents show `!` in place of the prompt mark for a shell command, and name the mode below
   (`! for shell mode`, `Shell mode`). `composer_text` keeps the `!`. An empty shell mode is
   therefore not an empty composer: a reply typed there would run as a command.
+
+## A draft put aside (`claude-2.1.358-stashed-*`)
+
+Recorded 2026-12-27 from a PTY, with a temporary home and a model server on loopback. Ctrl+S puts
+the draft aside and says `draft stashed` right above the empty box. The next message that is sent
+brings the draft back into the box (`draft restored`), where it holds up the messages after it.
+
+## A suggestion (`claude-2.1.358-suggestion-*`)
+
+Recorded 2026-12-27 in the same way, with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1`. After a turn the
+empty input shows a faint suggestion with the caret on its first letter. Nobody typed it. Where
+Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is not faint.

@@ -399,6 +399,7 @@ function terminal(t: TerminalView): Terminal {
     hasSession: t.hasSession,
     startupParameters: [...(t.startupParameters ?? [])],
     prompt: t.prompt ? permissionPrompt(t.prompt) : undefined,
+    ...(t.inputHeld ? { inputHeld: true } : {}),
     sessionId: t.sessionId,
     ...(t.rights ? { rights: rights(t.rights) } : {}),
     ...(t.artifacts?.length

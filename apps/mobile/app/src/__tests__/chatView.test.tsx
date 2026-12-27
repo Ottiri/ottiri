@@ -468,6 +468,17 @@ describe('Chat View', () => {
     beforeEach(() => clearReplies());
     afterEach(() => jest.useRealTimers());
 
+    it('stays when the terminal has unsent text, which Send waits for', () => {
+      const fake = opened(one(terminal('t1', { agentStatus: 'working', statusAtMs: 40, inputHeld: true }), { sessionEpoch: 5 }));
+      fireEvent.changeText(screen.getByTestId('chat-compose'), 'later');
+      expect(screen.getByTestId('chat-compose-hint').props.children).toBe(strings.chat.reply.held);
+      expect(screen.getByTestId('chat-send').props.accessibilityState.disabled).toBe(true);
+      expect(off()).toBe(false);
+      act(() => fake.emit(snap(works())));
+      expect(screen.queryByTestId('chat-compose-hint')).toBeNull();
+      expect(screen.getByTestId('chat-send').props.accessibilityState.disabled).toBe(false);
+    });
+
     it('is there while the agent works, stops the turn on screen once, and goes with it', async () => {
       const fake = opened(works());
       expect(screen.getByTestId('chat-stop').props.accessibilityLabel).toBe(s.a11y(strings.agentName.claude));

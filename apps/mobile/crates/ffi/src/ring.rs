@@ -2362,6 +2362,7 @@ mod completion_attention_tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_held: false,
         };
         let mut t = TerminalView::from(&info);
         assert!(unread(&t, None), "without names the time decides");

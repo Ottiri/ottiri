@@ -913,6 +913,7 @@ pub(crate) mod tests {
             has_session: true,
             startup_parameters: vec![],
             prompt: None,
+            input_held: false,
             session_id: Some("sid".into()),
             rights: None,
         }];

@@ -1111,6 +1111,10 @@ pub struct TerminalInfo {
         deserialize_with = "lenient_permission_prompt"
     )]
     pub permission_prompt: Option<PermissionPrompt>,
+    /// The agent's own input box holds text that nobody sent. A reply waits until it is empty.
+    /// Absent when it is empty or cannot be told, and from older Daemons.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_held: bool,
     /// The Terminal's rights (ADR-0012, capability `agent.control`): its Links, the Links
     /// to it, Control and pending requests. Absent when it has none, and from older
     /// Daemons; a value this side cannot read reads as absent.
@@ -1752,6 +1756,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_held: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -1891,6 +1896,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_held: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -1916,6 +1922,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_held: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2021,6 +2028,7 @@ mod tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_held: false,
         }
     }
 

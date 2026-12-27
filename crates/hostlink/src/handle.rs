@@ -2630,6 +2630,7 @@ pub(crate) mod tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_held: false,
         }
     }
 

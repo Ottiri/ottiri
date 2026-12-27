@@ -3356,6 +3356,10 @@ export type TerminalView = {
      */
     prompt?: PromptView,
     /**
+     * The agent's own input box holds text that nobody sent: a reply waits until it is empty.
+     */
+    inputHeld: boolean,
+    /**
      * That agent session's id (`has_session`): a past session open in this Terminal is
      * resumed here instead of in a second agent.
      */
@@ -3409,6 +3413,7 @@ const FfiConverterTypeTerminalView = (() => {
                 hasSession: FfiConverterBool.readFromCursor(c), 
                 startupParameters: FfiConverterSequenceString.readFromCursor(c), 
                 prompt: FfiConverterOptionalTypePromptView.readFromCursor(c), 
+                inputHeld: FfiConverterBool.readFromCursor(c), 
                 sessionId: FfiConverterOptionalString.readFromCursor(c), 
                 rights: FfiConverterOptionalTypeRightsView.readFromCursor(c), 
                 artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c)
@@ -3432,6 +3437,7 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterBool.writeIntoCursor(value.hasSession, c);
             FfiConverterSequenceString.writeIntoCursor(value.startupParameters, c);
             FfiConverterOptionalTypePromptView.writeIntoCursor(value.prompt, c);
+            FfiConverterBool.writeIntoCursor(value.inputHeld, c);
             FfiConverterOptionalString.writeIntoCursor(value.sessionId, c);
             FfiConverterOptionalTypeRightsView.writeIntoCursor(value.rights, c);
             FfiConverterSequenceTypeArtifactView.writeIntoCursor(value.artifacts, c);
@@ -3454,6 +3460,7 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterBool.allocationSize(value.hasSession) +
              FfiConverterSequenceString.allocationSize(value.startupParameters) +
              FfiConverterOptionalTypePromptView.allocationSize(value.prompt) +
+             FfiConverterBool.allocationSize(value.inputHeld) +
              FfiConverterOptionalString.allocationSize(value.sessionId) +
              FfiConverterOptionalTypeRightsView.allocationSize(value.rights) +
              FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts);

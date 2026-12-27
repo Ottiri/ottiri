@@ -1064,6 +1064,64 @@ fn a_menu_opened_mid_turn_holds_the_reply() {
     }
 }
 
+/// Text left in the agent's input is listed, and holds a reply up. Put aside with Ctrl+S
+/// (Claude Code) it does neither, whatever the notice above the box says.
+#[test]
+fn text_left_in_the_input_is_listed_until_it_is_gone() {
+    let mut e = env();
+    let mut m = e.mobile();
+    let t = e.open_sized("claude", 100, 30);
+    let held = |e: &Env, want: bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while e.info(&t).input_held != want {
+            assert!(Instant::now() < deadline, "input_held is not {want}");
+            std::thread::sleep(ms(20));
+        }
+    };
+    t.show("claude-2.1.358-stashed-restored-100x30", true);
+    // Somebody typed it.
+    e.desk.send(
+        &ClientMsg::TermInput {
+            terminal: t.id,
+            data: "x".into(),
+            handled_completion_id: None,
+        },
+        None,
+    );
+    held(&e, true);
+    let p = send_submit(&mut m, &t, "/mcp");
+    assert_eq!(admission(&mut m, &p), Ok(ReplyState::Queued));
+    std::thread::sleep(ms(500));
+    assert_eq!(status_of(&mut m, t.id, p.reply), ReplyState::Queued);
+    t.show("claude-2.1.358-stashed-again-100x30", true);
+    held(&e, false);
+    let mut want = b"x".to_vec();
+    want.extend(paste_of("/mcp "));
+    t.wait_input(&want);
+}
+
+/// What Claude Code only suggests in its empty input is not text that somebody left there.
+#[test]
+fn a_suggestion_is_not_text_left_in_the_input() {
+    let mut e = env();
+    let mut m = e.mobile();
+    let t = e.open_sized("claude", 100, 30);
+    t.show("claude-2.1.358-suggestion-drawn-caret-100x30", true);
+    let input = ClientMsg::TermInput {
+        terminal: t.id,
+        data: "x".into(),
+        handled_completion_id: None,
+    };
+    e.desk.send(&input, None);
+    t.show("claude-2.1.358-suggestion-drawn-caret-100x30", true);
+    std::thread::sleep(ms(1500));
+    assert!(!e.info(&t).input_held);
+    send_submit(&mut m, &t, "go on");
+    let mut want = b"x".to_vec();
+    want.extend(paste_of("go on"));
+    t.wait_input(&want);
+}
+
 /// A Permission Prompt shown mid-turn returns the reply (`needs-you`) and nothing reaches
 /// the prompt.
 #[test]

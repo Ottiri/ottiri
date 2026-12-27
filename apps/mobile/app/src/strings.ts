@@ -306,6 +306,7 @@ export const strings = {
         'Your reply wasn’t sent. Ottiri stopped or was updated on the computer. Try again when it reconnects.',
       returnedStuck: 'Your reply wasn’t sent. The terminal isn’t taking input. Check it in Ottiri on the computer.',
       offline: (host: string) => `${host} isn't connected. Your draft is kept here.`,
+      held: 'The input in the terminal has text that was not sent. Send or delete it there first.',
       draftKept: 'Your draft is kept here until you can send it.',
       ended: "This agent has ended. You can't reply here.",
       unsupported: (host: string) => `${host} doesn't support replies from this phone. Use Ottiri on a computer.`,

@@ -478,16 +478,6 @@ fn composer_text_is_the_input_alone() {
     for fx in Fixture::all() {
         let m = fx.model();
         let got = composer_text_on(fx.agent, &m);
-        // Known gap: after a turn that ended on an API error Claude Code 2.1.337 draws its
-        // own caret as an inverse first letter of the faint placeholder (`O` of `Once fixed,
-        // resend your message`). Nothing is typed, but the recogniser reads the `O` as input,
-        // so a reply is held rather than typed (safe). Pinned until the recogniser learns it.
-        if fx.name == "claude-2.1.337-composer-after-auth-error" {
-            assert_eq!(fx.meta["input"], "");
-            assert_eq!(got.as_deref(), Some("O"), "{}", fx.name);
-            assert!(!composer_empty_on(fx.agent, &m), "{}", fx.name);
-            continue;
-        }
         // Without the grid's width a phone's narrow screen is never read, nor a wrapped Codex
         // status row (a long thread title wraps at 100 columns too: `codex-0.175.0-midturn-*-
         // 100x30`), nor a screen that needs the caret; else the same, never another reading.
@@ -500,10 +490,18 @@ fn composer_text_is_the_input_alone() {
         let needs_grid = fx.name.contains("-midturn-")
             || fx.name.contains("-command-space-")
             || fx.name.contains("-argument-space-");
-        if !narrow && !(needs_grid && rows_only.is_none()) {
+        // The first letter of a hint under the caret that Claude Code draws looks typed there.
+        let drawn = fx.name.contains("-drawn-caret-") || fx.name.contains("-after-auth-error");
+        if !narrow && !drawn && !(needs_grid && rows_only.is_none()) {
             assert_eq!(rows_only, got, "{}", fx.name);
         }
-        assert!(rows_only.is_none() || rows_only == got, "{}", fx.name);
+        // Without the caret it reads that one letter: a reply is held then, never typed.
+        let letter = drawn && rows_only.as_ref().is_some_and(|x| x.chars().count() == 1);
+        assert!(
+            rows_only.is_none() || rows_only == got || letter,
+            "{}",
+            fx.name
+        );
         // Empty only with nothing typed and no chip: what a reply may be typed into.
         assert_eq!(
             composer_empty_on(fx.agent, &m),

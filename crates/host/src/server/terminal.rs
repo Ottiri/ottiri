@@ -1134,12 +1134,27 @@ pub(crate) struct Terminal {
     /// Claude Code's turn was interrupted by a key: what its screen says next is watched for a
     /// moment. Taken before the screen.
     interruption: Mutex<Option<stop::Interrupted>>,
+    /// Text in the agent's input that nobody sent. Taken last.
+    unsent: Mutex<Unsent>,
     /// Output read from the PTY that the screen has not taken yet.
     unfed: AtomicU64,
     /// The screen model holds back the start of a character the last read ended inside of
     /// (`ScreenModel::pending`): the screen is not current until the next read, counted as
     /// unfed ([`LiveTerminal::all_fed`]). At EOF it stays so: the Terminal has ended.
     held: AtomicBool,
+}
+
+/// How long text must stay in the agent's input before it is listed: a reply is there too
+/// between its paste and its Enter.
+const UNSENT_AFTER: Duration = Duration::from_millis(600);
+/// How long after an input the agent's screen is read for text left in its input.
+const UNSENT_WATCH: Duration = Duration::from_secs(10);
+
+/// Whether the agent's input holds text that nobody sent (`TerminalInfo::input_held`).
+#[derive(Default)]
+struct Unsent {
+    since: Option<Instant>,
+    listed: bool,
 }
 
 /// The session an agent reported for its Terminal, and a report the last-line worker has
@@ -1535,6 +1550,7 @@ pub(crate) fn spawn_with(
         done_at: AtomicU64::new(0),
         refusing: AtomicBool::new(false),
         interruption: Mutex::new(None),
+        unsent: Mutex::default(),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
     });
@@ -1821,7 +1837,10 @@ impl Terminal {
         }
         let interested = p.interested()
             || self.starting.load(Ordering::SeqCst)
-            || self.refusing.load(Ordering::SeqCst);
+            || self.refusing.load(Ordering::SeqCst)
+            || watched
+            || self.unsent.lock().unwrap().since.is_some()
+            || moment_of(self.wrote_at.load(Ordering::SeqCst)).elapsed() < UNSENT_WATCH;
         drop(p);
         drop(g);
         if interested {
@@ -1864,6 +1883,40 @@ impl Terminal {
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
+        }
+    }
+
+    /// The prompt worker's look at the agent's input: text that stays in it holds up every
+    /// reply, so it is listed. An input that cannot be seen changes nothing.
+    pub fn read_unsent(&self, d: &Daemon) {
+        let input = {
+            let g = self.screen.lock().unwrap();
+            let Some(s) = g.as_ref().filter(|s| !s.model.pending()) else {
+                return;
+            };
+            composer_text_on(s.agent, &s.model)
+        };
+        let Some(mut input) = input else {
+            return;
+        };
+        let now = Instant::now();
+        // A reply waits there for its Enter, a picture for seconds.
+        if !input.is_empty() && d.replies.typing(self.id) {
+            input.clear();
+            d.prompts.at(self.id, now + UNSENT_AFTER);
+        }
+        let changed = {
+            let mut u = self.unsent.lock().unwrap();
+            u.since = (!input.is_empty()).then(|| u.since.unwrap_or(now));
+            let due = u.since.map(|since| since + UNSENT_AFTER);
+            let listed = due.is_some_and(|due| due <= now);
+            if let Some(due) = due.filter(|_| !listed) {
+                d.prompts.at(self.id, due);
+            }
+            std::mem::replace(&mut u.listed, listed) != listed
+        };
+        if changed {
+            self.publish_prompt(d);
         }
     }
 
@@ -3843,6 +3896,7 @@ impl Terminal {
             status_at_ms,
             last_line: self.last_line.lock().unwrap().clone(),
             permission_prompt: self.prompt.lock().unwrap().listed(),
+            input_held: exit_code.is_none() && self.unsent.lock().unwrap().listed,
             // Filled in where the list is made.
             artifacts: Vec::new(),
         }
@@ -4006,6 +4060,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         done_at: AtomicU64::new(0),
         refusing: AtomicBool::new(false),
         interruption: Mutex::new(None),
+        unsent: Mutex::default(),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
     };
@@ -4459,6 +4514,7 @@ mod status_tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_held: false,
         };
         let size = |i: &TerminalInfo| serde_json::to_vec(i).unwrap().len();
         // The widest character in JSON: four UTF-8 bytes, or two for an escaped `"`.

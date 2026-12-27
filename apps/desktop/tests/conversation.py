@@ -214,12 +214,13 @@ def conversation(desk):
     finished(claude, 'after the stop')
     print('PASS: Stop ends the turn of Claude, and the next message is a new one')
 
-    # Something half typed in the terminal is not mixed with it. The words were said before:
+    # A menu that is open in the terminal does not get it. The words were said before:
     # the older message, which each switch loads anew, is not this one.
     words = 'after the other client'
     said = prompts(words)
     switch()
-    desk.xd('type', '--delay', 8, '--', 'half typed')
+    desk.xd('type', '--delay', 8, '--', '/hel')
+    time.sleep(1)
     switch()
     desk.submit(words)
     until(lambda: stands(claude) == ['queued'], 'it waits')
@@ -238,7 +239,7 @@ def conversation(desk):
     desk.shot('claude-taken-back')
     desk.xd('key', 'ctrl+a', 'BackSpace')
     switch()
-    desk.xd('key', *['BackSpace'] * len('half typed'))
+    desk.xd('key', *['BackSpace'] * len('/hel'))
     switch()
     print('PASS: a message that waits is taken back into the draft')
 

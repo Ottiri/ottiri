@@ -196,6 +196,8 @@ export component Workspace inherits Window {
     in property <string> talk-stop;
     in property <string> talk-stop-why;
     in property <bool> talk-elsewhere;
+    // The agent's own input has text that nobody sent.
+    in property <bool> talk-held;
     out property <bool> talk-at-end: talk.at-end;
     callback choose-conversation(bool);
     callback talk-older();
@@ -820,7 +822,7 @@ export component Workspace inherits Window {
                 visible: root.conversing && root.has-session;
                 x: 0; y: alert.y + alert.height; width: parent.width - (side.beside ? side.width : 0px); height: parent.height - self.y;
                 rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
-                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; stop: root.talk-stop; stop-why: root.talk-stop-why;
+                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; held: root.talk-held; stop: root.talk-stop; stop-why: root.talk-stop-why;
                 older => { root.talk-older(); }
                 flip(id) => { root.talk-flip(id); }
                 press(id, what) => { root.talk-press(id, what); }

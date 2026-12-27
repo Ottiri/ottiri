@@ -423,6 +423,7 @@ mod tests {
             has_session: sid.is_some(),
             startup_parameters: vec![],
             prompt: None,
+            input_held: false,
             session_id: sid.map(str::to_string),
             rights: None,
         }

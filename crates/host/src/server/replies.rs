@@ -980,6 +980,8 @@ impl Replies {
             Ok(()) => {
                 answer(Ok(ReplyState::Queued));
                 self.inner.announce(t.id, reply);
+                // Text left in the agent's input would hold it up: say so.
+                d.prompts.request(t.id);
             }
             // Its files' hold is released here, outside every lock.
             Err(refused) => {
@@ -996,6 +998,14 @@ impl Replies {
         st.terms
             .get_mut(&terminal)
             .and_then(|q| q.state_of(reply, Instant::now()))
+    }
+
+    /// Whether a reply is being typed into `terminal`: what its input shows may be that.
+    pub fn typing(&self, terminal: Uuid) -> bool {
+        lock(&self.inner.state)
+            .terms
+            .get(&terminal)
+            .is_some_and(|q| q.items.iter().any(|i| i.typing))
     }
 
     /// `term.submit-status`: each reply's state, `unknown` when not known.

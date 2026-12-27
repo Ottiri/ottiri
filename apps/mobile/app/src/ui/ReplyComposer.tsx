@@ -172,8 +172,11 @@ export function ReplyComposer({
   const hasDraft = draft.trim() !== '' || !!photo;
   // A waiting reply that came back not ready: why, and the Terminal View, together here
   // (always in sight); its row does not say it again.
-  const toTerminal = ready && !!notice?.toTerminal && !!onTerminal;
-  const hint = !ready
+  const held = gate === 'held';
+  const toTerminal = (held || (ready && !!notice?.toTerminal)) && !!onTerminal;
+  const hint = held
+    ? r.held
+    : !ready
     ? hostNoticeShown ? (hasDraft ? r.draftKept : null) : r.offline(hostName)
     : notice ? replyFailureText(notice.failure, agent, hostName) : null;
   return (
@@ -188,7 +191,7 @@ export function ReplyComposer({
           {toTerminal && onTerminal ? <ToTerminal onPress={onTerminal} /> : null}
         </View>
       ) : null}
-      {ready && stop?.note ? (
+      {(ready || held) && stop?.note ? (
         <View style={styles.hintRow}>
           <Text testID="chat-stop-note" style={styles.hint} accessibilityLiveRegion="polite">
             {stop.note}
@@ -260,7 +263,7 @@ export function ReplyComposer({
           placeholderTextColor={palette.text2}
           accessibilityLabel={r.a11y}
         />
-        {ready && stop ? (
+        {(ready || held) && stop ? (
           <Pressable
             testID="chat-stop"
             accessibilityRole="button"

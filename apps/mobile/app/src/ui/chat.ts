@@ -461,9 +461,10 @@ export function collapsed(text: string): string | null {
  * Whether the Chat View's composer can send now: `offline` (no session with the Host),
  * `stale` (the list is from an earlier session), `needs-you` (a Permission Prompt or question
  * is current: the prompt card shows, and Enter would answer it), `ended` (the agent exited),
+ * `held` (the agent's own input has text that nobody sent, and a reply would wait for it),
  * `unsupported` (the Host has no replies), `gone` (the Terminal was closed).
  */
-export type ReplyGate = 'ok' | 'offline' | 'stale' | 'needs-you' | 'ended' | 'unsupported' | 'gone';
+export type ReplyGate = 'ok' | 'offline' | 'stale' | 'needs-you' | 'held' | 'ended' | 'unsupported' | 'gone';
 
 export function replyGate(host: Host | undefined, t: Terminal, gone: boolean): ReplyGate {
   if (gone) {
@@ -487,6 +488,9 @@ export function replyGate(host: Host | undefined, t: Terminal, gone: boolean): R
   // The reply gate is "a prompt is current": the same test as the prompt card's.
   if (promptCard(host, t) !== null) {
     return 'needs-you';
+  }
+  if (t.inputHeld) {
+    return 'held';
   }
   return 'ok';
 }

@@ -325,7 +325,42 @@ TRUST_OPEN = (590, 384)
 SMALL_OPEN = (413, 382)
 SMALL_YES = (491, 340)
 SMALL_GATE = (462, 450, 184, 24)
-PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier'
+PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier', 'unsent'
+
+
+def unsent(desk, talks):
+    """Text that waits in the agent's own input."""
+    claude = agent(desk, talks)
+    held = lambda: talks.info(claude).get('inputHeld', False)
+    talks.switch()
+    desk.xd('type', '--delay', 20, '--', 'an unfinished thought')
+    talks.until(held, 'the text in the terminal is known')
+    talks.switch()
+    desk.shot('unsent')
+    desk.submit('/mcp')
+    talks.draft(claude, '/mcp')
+    time.sleep(1)
+    assert not talks.kept(claude).get('replies'), talks.kept(claude)
+    small(desk)
+    desk.shot('unsent-small')
+    large(desk)
+    # Claude Code puts it aside.
+    talks.switch()
+    desk.xd('key', 'ctrl+s')
+    talks.until(lambda: not held(), 'the input is free')
+    talks.switch()
+    desk.shot('unsent-stashed')
+    desk.xd('key', 'Return')
+    talks.draft(claude, '')
+    talks.until(lambda: [reply['stand'] for reply in talks.kept(claude).get('replies', [])] == ['sent'], 'the command is sent')
+    # The command opens a menu, and after it the text comes back.
+    talks.switch()
+    desk.shot('unsent-menu')
+    desk.xd('key', 'Escape')
+    talks.until(held, 'the text is back after the command')
+    talks.switch()
+    desk.shot('unsent-back')
+    print('PASS: text in the terminal is named and holds a message up, and a stashed one does not')
 
 
 def main():

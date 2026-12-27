@@ -173,9 +173,15 @@ impl App {
                     None => "The agent asks something in the terminal",
                 }
             }
+            // The Host waits for an empty input. The person has to know what for.
+            Some(info) if info.input_held => "The input in the terminal has unsent text",
             Some(_) => "",
             None => "Its Host is not ready yet",
         };
+        let asks = info.is_some_and(|info| {
+            info.permission_prompt.is_some() || info.agent_status == Some(AgentStatus::NeedsYou)
+        });
+        ui.set_talk_held(online && !asks && info.is_some_and(|info| info.input_held));
         ui.set_talk_gate(gate.into());
         ui.set_talk_elsewhere(elsewhere);
         ui.set_talk_replies(replies);

@@ -202,6 +202,7 @@ impl Inner {
         t.read_interrupted(&d);
         t.read_done(&d);
         t.read_after_interruption(&d);
+        t.read_unsent(&d);
         let out = t.read_prompt(&d, recheck);
         // A prompt became current: the replies waiting are returned now, also if it is gone
         // before the reply worker looks (the prompt epoch).

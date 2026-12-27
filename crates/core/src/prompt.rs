@@ -212,6 +212,9 @@ impl ScreenModel {
             command: self.after_command().map(|(row, _)| row),
             caret: self.caret_past_blank(),
             cursor: self.caret(),
+            drawn: self
+                .drawn_caret()
+                .map(|(row, col)| (row.into(), col.into())),
             cols: usize::from(self.parser.screen().size().1),
             ends,
         }
@@ -1419,10 +1422,16 @@ fn is_claude_goal(text: &str) -> bool {
 /// effort (`◐ medium · /effort`: a one-character gauge, an effort, its command) and the
 /// external editor's (`ctrl+g to edit in nano`: one ASCII
 /// word for the editor), and `ctrl+y to paste deleted text` after a draft was
-/// cleared. Since 2.1.358 also the state of its `/goal` ([`is_claude_goal`]). Its longer
+/// cleared. Since 2.1.358 also the state of its `/goal` ([`is_claude_goal`]), and what became
+/// of a draft that Ctrl+S put aside (`claude-2.1.358-stashed-*`). Its longer
 /// hints: [`CLAUDE_BOX_HINTS_FOOTED`].
 fn is_claude_box_hint(text: &str) -> bool {
-    if text == "ctrl+y to paste deleted text" || is_claude_goal(text) {
+    const DRAFT: &[&str] = &[
+        "ctrl+y to paste deleted text",
+        "draft stashed",
+        "draft restored",
+    ];
+    if DRAFT.contains(&text) || is_claude_goal(text) {
         return true;
     }
     const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -2011,6 +2020,8 @@ struct Grid<'a> {
     command: Option<usize>,
     /// The visible caret (row, column), unknown or hidden `None`.
     cursor: Option<(usize, usize)>,
+    /// The same, or the caret that Claude Code draws ([`ScreenModel::drawn_caret`]).
+    drawn: Option<(usize, usize)>,
     cols: usize,
     ends: &'a [usize],
 }
@@ -2067,7 +2078,8 @@ pub fn composer_empty_on(agent: HookAgent, m: &ScreenModel) -> bool {
     }
     agent == HookAgent::Claude
         && !shown.contains('\n')
-        && composer_head(agent, &rows, g).is_some_and(|(row, col)| m.caret() == Some((row, col)))
+        && g.drawn.is_some()
+        && g.drawn == composer_head(agent, &rows, g)
 }
 
 /// What Claude Code prints last when a turn was interrupted: Esc, or the "No" of a permission
@@ -2268,7 +2280,8 @@ pub fn composer_text_at(
 }
 
 /// [`composer_text`] with a [`Grid`]. Claude Code draws its caret on the first letter of its
-/// placeholder, which is then not faint: nobody typed that letter.
+/// placeholder or its suggestion, which is then not faint: nobody typed that letter. After a
+/// letter that somebody typed, nothing faint follows on a caret that stands on it.
 fn composer_text_grid(
     agent: HookAgent,
     rows: &[String],
@@ -2279,7 +2292,13 @@ fn composer_text_grid(
     let caret = agent == HookAgent::Claude
         && typed.chars().count() == 1
         && composer_text_as_is(agent, rows, rows, g).is_some_and(|shown| {
-            is_composer_placeholder(agent, &shown) && shown.starts_with(&typed)
+            let suggests = || {
+                !shown.contains('\n')
+                    && shown.chars().count() > 1
+                    && g.drawn.is_some()
+                    && g.drawn == composer_head(agent, rows, g)
+            };
+            shown.starts_with(&typed) && (is_composer_placeholder(agent, &shown) || suggests())
         });
     Some(if caret { String::new() } else { typed })
 }

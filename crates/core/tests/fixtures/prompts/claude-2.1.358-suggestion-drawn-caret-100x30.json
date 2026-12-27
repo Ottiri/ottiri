@@ -1,0 +1,13 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": true,
+  "source": "the recorded suggestion with the caret as Claude Code draws it itself (-queued-caret-*): an inverse first letter, the cursor hidden",
+  "expect": null,
+  "composer": true,
+  "says": null,
+  "images": 0,
+  "input": ""
+}

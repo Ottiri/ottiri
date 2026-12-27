@@ -608,7 +608,7 @@ fn returned(reason: ReturnReason) -> &'static str {
         ReturnReason::NeedsYou => "the agent asks something first",
         ReturnReason::Ended => "the session ended",
         ReturnReason::Expired => "the agent was busy for too long",
-        ReturnReason::NotReady => "the agent was not ready for it",
+        ReturnReason::NotReady => "the input in the terminal was not free",
         ReturnReason::Stopping => "the Host stopped",
         ReturnReason::Stuck => "the terminal does not take it",
         ReturnReason::Other => "the Host gave it back",
