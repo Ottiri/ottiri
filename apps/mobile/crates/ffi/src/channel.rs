@@ -832,6 +832,7 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
         | ClientMsg::TermClose { .. }
         | ClientMsg::TermRelaunch { .. }
         | ClientMsg::TermAnswer { .. }
+        | ClientMsg::TermStop { .. }
         | ClientMsg::TermSubmit { .. }
         // Where this phone's replies are, and taking one back.
         | ClientMsg::TermSubmitStatus { .. }

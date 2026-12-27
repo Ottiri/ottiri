@@ -135,7 +135,7 @@ without it must say none of them.
   and below the input, then the status row. A menu, a picker and the help stand right on the
   padding; a second blank row above it is what tells the composer from them. The rewind and
   the history search keep the empty composer and change the hint below, so an unknown hint is
-  refused. `working` and `multiline` are composers; the others keep a reply waiting.
+  refused. `working`, `multiline` and `shell-mode` are composers; the others keep a reply waiting.
 
 ## The other fixtures are synthetic
 
@@ -161,8 +161,7 @@ the installed CLIs contain, read from their binaries without running a session:
   its bottom pane with the `›` mark, the placeholder `Ask Codex to do anything`, blank padding
   rows and the footer (`? for shortcuts`, `100% context left`). Screens that are not the
   composer: each agent's model picker (`Select model` / `Select Model`, a numbered list with
-  its focus), Codex's list with an unnumbered `›` focus and its own footer, Claude Code's
-  bash mode (`!`), a command's `[y/N]` question below the input, and a custom status line
+  its focus), Codex's list with an unnumbered `›` focus and its own footer, a command's `[y/N]` question below the input, and a custom status line
   (the composer's footer is recognised only from the agents' own hints). An attached image
   (`term.submit` files): both agents put the chip `[Image #n]` in the input
   (`claude-composer-image`, `codex-composer-image`); while Claude Code still reads a pasted
@@ -363,3 +362,16 @@ Recorded 2026-12-25 through `ottirid` with a temporary home and a model server o
 - `No commands match "/frobnicate "` and the arguments of `/model ` stand above the box with
   the focus on none: Enter sends the text.
 - After `/rename river bank` the upper rule of the box holds the name.
+
+## Arguments and shell commands (`claude-2.1.358-*-argument-*`, `-shell-command-*`, `codex-0.175.0-shaded-argument*`, `-shell-command-*`)
+
+Recorded 2026-12-26 in the same way. Enter was pressed after each one, to see what it does.
+
+- Claude Code completes an argument like a word: `/add-dir /tmp` opens a menu of folders with the
+  focus on `tmp/`, and a space after it closes the menu. `/config theme ` lists settings with the
+  focus on none, and Enter sends the text.
+- Codex lists the arguments of `/mcp ` and `/goal ` with the focus on the first, but Enter runs the
+  command without an argument. Only these two lists are read as the composer.
+- Both agents show `!` in place of the prompt mark for a shell command, and name the mode below
+  (`! for shell mode`, `Shell mode`). `composer_text` keeps the `!`. An empty shell mode is
+  therefore not an empty composer: a reply typed there would run as a command.

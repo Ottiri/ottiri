@@ -465,7 +465,7 @@ fn push_blocks(rows: &mut Vec<TalkRow>, id: &str, of: &str, blocks: &[Block]) {
     }
 }
 
-/// Claude notes in the person's name that its turn ended early, for "No" to a tool too.
+/// The agent notes in the person's name that its turn ended early, for "No" to a tool too.
 fn stopped(text: &str) -> bool {
     let text = text.trim();
     text == "[Request interrupted by user]" || text == "[Request interrupted by user for tool use]"

@@ -579,6 +579,13 @@ extern "C" {
         /*handle*/ uint64_t ptr, 
         RustCallStatus *uniffi_out_err
     );
+    /*handle*/ uint64_t uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(
+        /*handle*/ uint64_t ptr, 
+        RustBuffer host_sign_key, 
+        RustBuffer terminal_id, 
+        uint64_t status_at_ms, 
+        uint64_t session_epoch
+    );
     RustBuffer uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap(
         /*handle*/ uint64_t ptr, 
         RustBuffer handle, 
@@ -952,6 +959,8 @@ extern "C" {
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_status(
+    );
+    uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap(
     );
@@ -4731,6 +4740,14 @@ NativeOttiriFfi::NativeOttiriFfi(
             return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_status(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent"),
+        5,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap"),
@@ -5745,6 +5762,14 @@ NativeOttiriFfi::NativeOttiriFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_status(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap"] = jsi::Function::createFromHostFunction(
@@ -6781,6 +6806,13 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_status(js
         
         return uniffi::ottiri_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[3]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[4])
+        );
+
+        
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::ottiri_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
         auto value = uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
@@ -7737,6 +7769,13 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_sta
 }
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_status(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_status(
+        );
+
+        
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent(
         );
 
         

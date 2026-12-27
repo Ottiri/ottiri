@@ -670,7 +670,9 @@ fn busy_reply_queued_then_typed_once_after_turn() {
             if !s.is_empty() {
                 t.show(s, true);
             }
-            e.wait_ready(&t, Err(REPLY_NOT_YET));
+            // A shell command of the person at the computer is a draft in the composer.
+            let shell = s == "claude-bash-mode";
+            e.wait_ready(&t, if shell { Ok(()) } else { Err(REPLY_NOT_YET) });
             let text = format!("after {s}");
             let p = send_submit(&mut m, &t, &text);
             assert_eq!(admission(&mut m, &p), Ok(ReplyState::Queued), "{s}");

@@ -124,7 +124,7 @@ class Desk:
 
     def rename(self, name):
         """The session on the screen, by its title."""
-        self.xd('mousemove', 362, 93, 'click', '--repeat', 2, '--delay', 60, 1, 'sleep', '.4', 'key', 'ctrl+a')
+        self.xd('mousemove', 400, 88, 'click', '--repeat', 2, '--delay', 60, 1, 'sleep', '.4', 'key', 'ctrl+a')
         self.xd('type', '--delay', 8, '--', name)
         self.xd('key', 'Return')
 
@@ -231,8 +231,8 @@ def daily(desk):
 
     desk.submit('clear; echo copied-from-pane')
     time.sleep(.4)
-    # First cell of the pane: right of the sidebar, below heading and strip.
-    desk.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 420, 205, 'mousemove', 492, 205, 'mouseup', 1)
+    # First cell of the pane: right of the sidebar, below its bar.
+    desk.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 420, 127, 'mousemove', 492, 127, 'mouseup', 1)
     desk.xd('key', 'ctrl+c')
     copied = sp.check_output(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5)
     assert copied == b'copied-from-pane', copied
@@ -305,7 +305,7 @@ def links(desk, tmp):
 
 def cell(column, row):
     """The middle of a cell of the terminal, at the usual text size."""
-    return 352 + 9 * column, 205 + 18 * row
+    return 352 + 9 * column, 127 + 18 * row
 
 
 def picture(desk, name, side=None):
@@ -467,7 +467,7 @@ def mouse(desk):
         return [int(number) for number in (project/name).read_text().split()]
     time.sleep(6)  # The hint about the refused link takes rows until it goes away.
     usual = size('usual')
-    assert usual[0] == 38, 'the hint stayed'
+    assert usual[0] == 43, 'the hint stayed'
     desk.xd('key', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'ctrl+plus', 'sleep', '.5')
     larger = size('larger')
     desk.shot('larger')
@@ -703,7 +703,7 @@ def remote(desk):
             desk.submit('echo lost >> writes')
             desk.shot(f'cut-{name}')
             # The first line of the last output is still there: its letters are on the screen.
-            assert desk.ink(360, 245, 200, 14) > 40, f'the last output of {name} is gone'
+            assert desk.ink(360, 167, 200, 14) > 40, f'the last output of {name} is gone'
             time.sleep(4)
             (desk.tmp/f'cut-{name}').unlink()
             links = (desk.tmp/f'links-{name}').read_text()

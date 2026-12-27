@@ -33,6 +33,7 @@ mod reply_book;
 mod request;
 mod rights;
 mod ring;
+mod stop;
 pub mod store;
 mod types;
 mod usage;
@@ -44,6 +45,7 @@ pub use live::{LiveEvent, LiveState};
 pub use prompt::AnswerOutcome;
 pub use rights::{RightsBasis, RightsChangeView};
 pub use ring::{Config, Phase};
+pub use stop::StopOutcome;
 pub use types::*;
 pub use usage::UsageRead;
 
@@ -607,6 +609,27 @@ impl RingHandle {
             terminal_id,
             prompt_id,
             option,
+            session_epoch,
+        )
+        .await
+    }
+
+    /// Stops the turn that agent Terminal `terminal_id` of Host `host_sign_key` works on since
+    /// `status_at_ms` (its listed stamp): the Daemon types Esc, without taking the Terminal's
+    /// size. Needs the Host's `term.stop`. `session_epoch` as for
+    /// [`RingHandle::close_terminal`].
+    pub async fn stop_agent(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+        status_at_ms: u64,
+        session_epoch: u64,
+    ) -> Result<StopOutcome, FfiError> {
+        stop::stop_agent(
+            self.core.clone(),
+            host_sign_key,
+            terminal_id,
+            status_at_ms,
             session_epoch,
         )
         .await

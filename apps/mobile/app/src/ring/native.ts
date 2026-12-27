@@ -7,6 +7,7 @@ import {
   OpOutcome_Tags,
   PendingOpKind as FfiPendingOpKind,
   AnswerOutcome as FfiAnswerOutcome,
+  StopOutcome as FfiStopOutcome,
   ChatEvent_Tags,
   ChatItemView_Tags,
   ChatSenderView_Tags,
@@ -94,6 +95,7 @@ import {
   type PendingOp,
   type RingOpKind,
   type AnswerOutcome,
+  type StopOutcome,
   type ChatEntry,
   type ChatEvent,
   type ChatItem,
@@ -235,6 +237,17 @@ export function permissionPrompt(p: PromptView): PermissionPrompt {
 
 export function answerOutcome(o: FfiAnswerOutcome): AnswerOutcome {
   return o === FfiAnswerOutcome.Answered ? 'answered' : 'already-answered';
+}
+
+export function stopOutcome(o: FfiStopOutcome): StopOutcome {
+  switch (o) {
+    case FfiStopOutcome.Asked:
+      return 'asked';
+    case FfiStopOutcome.NotNow:
+      return 'not-now';
+    default:
+      return 'not-working';
+  }
 }
 
 // ---- Agent access ----------------------------------------------------
@@ -1280,6 +1293,10 @@ export function createNativeRingClient(): RingClient {
             epochArg(sessionEpoch),
           ),
         ),
+      ),
+    stopAgent: (hostKey, terminalId, statusAtMs, sessionEpoch) =>
+      guarded(async () =>
+        stopOutcome(await h().stopAgent(hostKey, terminalId, BigInt(Math.max(0, Math.floor(statusAtMs))), epochArg(sessionEpoch))),
       ),
     sendReply: (hostKey, terminalId, text, sessionEpoch, photo, completionId, replyId, onProgress) =>
       guarded(() =>

@@ -253,6 +253,8 @@ export interface HostFeatures {
   rightsEdit?: boolean;
   /** Pages the agents made can be opened (`artifact`). */
   artifacts?: boolean;
+  /** A working agent can be stopped from the Chat View (`term.stop`). */
+  stop?: boolean;
 }
 
 /** A page an agent made, in its Terminal's list. */
@@ -799,6 +801,12 @@ export interface LiveTerminal {
 /** What became of a Permission Prompt answer the computer could have typed. */
 export type AnswerOutcome = 'answered' | 'already-answered';
 
+/**
+ * What became of a Stop: `asked` (the key was typed), `not-working` (that turn is over),
+ * `not-now` (the agent shows something else: only the Terminal View can stop it).
+ */
+export type StopOutcome = 'asked' | 'not-working' | 'not-now';
+
 // ---- Push notifications ------------------------------------------------------------
 
 /** Which Agent Status changes push to this phone. */
@@ -1043,6 +1051,11 @@ export interface RingClient {
     option: number,
     sessionEpoch: number,
   ): Promise<AnswerOutcome>;
+  /**
+   * Stops the turn an agent Terminal works on since `statusAtMs`, on the Host session
+   * `sessionEpoch` only (otherwise `stale`). Throws a RingError.
+   */
+  stopAgent(hostKey: string, terminalId: string, statusAtMs: number, sessionEpoch: number): Promise<StopOutcome>;
   /**
    * Replies to an agent Terminal from the Chat View: the computer holds
    * the reply until the agent's chat input shows, then types `text` as one paste and Enter,

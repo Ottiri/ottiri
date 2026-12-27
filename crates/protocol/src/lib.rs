@@ -68,6 +68,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::RING_ADMIN,
     cap::TERM_RIGHTS_MOBILE,
     cap::ARTIFACT,
+    cap::TERM_STOP,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
@@ -76,6 +77,9 @@ pub mod cap {
     /// `artifact_open`, `artifact_read` and `artifact_delete`, for a Desktop and a Mobile. For
     /// one that is `unseen` also `artifact_seen`.
     pub const ARTIFACT: &str = "artifact";
+    /// `term.stop`: stop the turn an agent works on ([`crate::msg::ClientMsg::TermStop`]), for a
+    /// Desktop and a Mobile. Without it no Stop is offered.
+    pub const TERM_STOP: &str = "term.stop";
     /// `call` requests.
     pub const CALL: &str = "call";
     /// Terminal requests (`term.*`).

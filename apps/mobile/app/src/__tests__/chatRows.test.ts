@@ -1,4 +1,4 @@
-import { chatReducer, chatRows, collapsed, COLLAPSE_LINES, displayText, initialChat, senderA11y, senderLabel, withoutSenderLine } from '../ui/chat';
+import { chatReducer, chatRows, collapsed, COLLAPSE_LINES, displayText, initialChat, personMessage, senderA11y, senderLabel, withoutSenderLine } from '../ui/chat';
 import { strings } from '../strings';
 import { BEE, agent, call, fromAgent, result, uncertain, user } from '../../test/chat';
 
@@ -41,6 +41,13 @@ describe('chatRows', () => {
     expect(rows.map((r) => r.key)).toEqual(['a', 'k1', 'u']);
     const tool = rows[1];
     expect(tool).toMatchObject({ kind: 'tool', name: 'Bash', summary: 'npm test', output: '3 passed', error: false, running: false });
+  });
+
+  it('a turn the person ended is a line of its own, not a message of theirs', () => {
+    const notes = ['[Request interrupted by user]', '[Request interrupted by user for tool use]'];
+    expect(chatRows(notes.map((t) => user(t, t)), false).map((r) => r.kind)).toEqual(['stopped', 'stopped']);
+    expect(chatRows([user('why [Request interrupted by user]?', 'q')], false)[0].kind).toBe('user');
+    expect(personMessage(user(notes[0]).item)).toBe(false);
   });
 
   it('an orphan result stands alone; errors carry over', () => {

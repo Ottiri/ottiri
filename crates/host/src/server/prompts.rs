@@ -9,7 +9,8 @@
 //! or typing, for a prompt the TUI ignored.
 //!
 //! The same settled look tells what no hook reports: the question whether to trust the folder
-//! while an agent starts, and that "No" ended Claude Code's turn.
+//! while an agent starts, and that "No" ended Claude Code's turn. After an
+//! interruption it looks at the screen in short steps (`terminal::stop`).
 
 use super::registry::Daemon;
 use std::collections::HashMap;
@@ -200,6 +201,7 @@ impl Inner {
         t.read_question(&d);
         t.read_interrupted(&d);
         t.read_done(&d);
+        t.read_after_interruption(&d);
         let out = t.read_prompt(&d, recheck);
         // A prompt became current: the replies waiting are returned now, also if it is gone
         // before the reply worker looks (the prompt epoch).

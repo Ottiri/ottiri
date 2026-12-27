@@ -42,6 +42,8 @@ pub(crate) fn reply(ob: &Outbox, id: Option<u64>, r: Result<Value, String>) {
 pub(super) fn offered(cfg: &super::Config, c: &str) -> bool {
     let off = match c {
         "term.submit" => !cfg.submit,
+        // Its key is typed the way a reply is.
+        ottiri_protocol::cap::TERM_STOP => !cfg.submit,
         "term.submit-files" => !cfg.submit || !cfg.submit_files,
         // A Mobile rename is a custom-name update: never without the base capability.
         "term.custom-title.mobile" => !offered(cfg, ottiri_protocol::cap::TERM_CUSTOM_TITLE),
@@ -941,6 +943,20 @@ impl Conn {
                     .terminal(&terminal)
                     .and_then(|t| t.answer(&d, prompt, option))
                     .map(|()| Value::Null);
+                reply(&self.ob, id, r);
+            }
+            // As an answer: not typing at the Terminal View.
+            ClientMsg::TermStop {
+                terminal,
+                status_at_ms,
+            } => {
+                let r = if offered(&d.cfg, ottiri_protocol::cap::TERM_STOP) {
+                    self.terminal(&terminal)
+                        .and_then(|t| t.stop_turn(&d, status_at_ms))
+                        .map(|()| Value::Null)
+                } else {
+                    Err("stopping an agent is unsupported".into())
+                };
                 reply(&self.ob, id, r);
             }
             // A reply from the Chat View. Not typing at the Terminal View: no size

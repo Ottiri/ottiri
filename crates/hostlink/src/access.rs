@@ -105,6 +105,10 @@ impl HostAccess {
     pub fn term_close(&self, terminal: Uuid, w: Waiter) {
         delegate!(self, term_close, terminal, w)
     }
+    /// Stop the agent's turn ([`HostHandle::term_stop`]).
+    pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
+        delegate!(self, term_stop, terminal, status_at_ms, w)
+    }
     /// Choose `option` of the Permission Prompt `prompt` ([`HostHandle::term_answer`]).
     pub fn term_answer(&self, terminal: Uuid, prompt: u64, option: u32, w: Waiter) {
         delegate!(self, term_answer, terminal, prompt, option, w)
@@ -126,6 +130,14 @@ impl HostAccess {
         match self {
             Self::Direct(_) => true,
             Self::Broker(h) => h.conversations(),
+        }
+    }
+    /// Whether an agent can be stopped from here. What the Host itself offers is in its
+    /// capabilities.
+    pub fn stops(&self) -> bool {
+        match self {
+            Self::Direct(_) => true,
+            Self::Broker(h) => h.stops(),
         }
     }
     pub fn conversation_unfollow(&self, terminal: Uuid, follower: Uuid) {

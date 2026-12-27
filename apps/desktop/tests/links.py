@@ -214,23 +214,23 @@ def conversation(desk, tmp):
     talks.finished(claude, 'give me the answer')
     time.sleep(1.5)
     desk.shot('answer')
-    for x, y, target in ((660, 324, tmp/'crop.png'), (831, 324, project/'src/main.rs'), (1036, 324, project/'notes.md'),
-                         (531, 450, project/'src/main.rs')):
+    for x, y, target in ((660, 246, tmp/'crop.png'), (831, 246, project/'src/main.rs'), (1036, 246, project/'notes.md'),
+                         (531, 372, project/'src/main.rs')):
         desk.click(x, y)
         assert opened.next(f'the link at {x}, {y}') == str(target)
     # This one is not there.
-    desk.click(534, 499)
+    desk.click(534, 421)
     opened.nothing('a missing file')
     desk.shot('missing')
     print('PASS: paths in an answer, in backticks, in a table and behind a name open with a click')
 
-    for y, text in ((223, 'give me the answer'), (298, answer)):
+    for y, text in ((145, 'give me the answer'), (220, answer)):
         desk.click(1298, y)
         assert clipboard(desk) == text, clipboard(desk)
     desk.shot('copied')
-    desk.click(1269, 357)
+    desk.click(1269, 279)
     assert clipboard(desk) == 'echo "first"\n  echo second', clipboard(desk)
-    desk.click(1269, 416)
+    desk.click(1269, 338)
     table = clipboard(desk).split('\n')
     assert table[:2] == ['| File | What it does | Result |', '|---|---|---|'] and len(table) == 4, table
     # The keys still go to the reply.
@@ -240,10 +240,10 @@ def conversation(desk, tmp):
     desk.submit('lookaround')
     talks.until(lambda: talks.prompts('lookaround') == 1 and talks.info(claude).get('agentStatus') == 'finished', 'the command')
     time.sleep(1.5)
-    desk.click(596, 660)
+    desk.click(596, 582)
     desk.xd('sleep', '.5')
     desk.shot('tool')
-    desk.click(1269, 720)
+    desk.click(1269, 642)
     assert clipboard(desk) == 'echo one; echo two', clipboard(desk)
     print('PASS: a tool call shows its command, not JSON')
 
@@ -256,7 +256,7 @@ def conversation(desk, tmp):
     desk.click(420, 400)
     desk.xd('key', 'Home', 'sleep', '.6')
     desk.shot('home')
-    desk.click(1298, 223)
+    desk.click(1298, 145)
     assert clipboard(desk) == 'give me the answer', 'the first message is not at the top'
     print('PASS: Home shows the first message at its place')
     desk.xd('windowsize', '--sync', window, 720, 560, 'sleep', 1)

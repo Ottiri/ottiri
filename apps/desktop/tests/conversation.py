@@ -102,7 +102,7 @@ class Sessions:
 
 def conversation(desk):
     project, = folders(desk.tmp, 'riverbank')
-    talks = Sessions(desk, project, {'markdown': MARKDOWN}, {'lookaround': 'echo one; echo two'})
+    talks = Sessions(desk, project, {'markdown': MARKDOWN}, {'lookaround': 'echo one; echo two', 'codexmakes': 'touch made-by-codex'})
     info, kept, until, stands, begin = talks.info, talks.kept, talks.until, talks.stands, talks.begin
     switch, prompts, finished, draft, prompt = talks.switch, talks.prompts, talks.finished, talks.draft, talks.prompt
     file = talks.file
@@ -195,6 +195,25 @@ def conversation(desk):
     finished(claude, 'written meanwhile')
     print('PASS: a message for a busy agent arrives once')
 
+    # Stop beside the box ends what it works on. The status says so at once.
+    def stopped(id, spot, name):
+        until(lambda: info(id).get('agentStatus') == 'working', 'work')
+        time.sleep(1.2)
+        desk.shot(f'{name}-works')
+        desk.click(*spot)
+        desk.xd('sleep', '.05')
+        desk.shot(f'{name}-stopping')
+        until(lambda: info(id).get('agentStatus') == 'finished', 'the stopped turn', 3)
+        time.sleep(1.5)
+        desk.shot(f'{name}-stopped')
+        assert info(id)['agentStatus'] == 'finished' and not kept(id).get('replies')
+
+    desk.submit('slow, to be stopped')
+    stopped(claude, STOP, 'claude')
+    desk.submit('after the stop')
+    finished(claude, 'after the stop')
+    print('PASS: Stop ends the turn of Claude, and the next message is a new one')
+
     # Something half typed in the terminal is not mixed with it. The words were said before:
     # the older message, which each switch loads anew, is not this one.
     words = 'after the other client'
@@ -258,6 +277,19 @@ def conversation(desk):
     finished(codex, 'reply to codex')
     time.sleep(1)
     desk.shot('codex-replied')
+    desk.submit('slow, to be stopped too')
+    stopped(codex, STOP, 'codex')
+    desk.submit('please codexmakes')
+    prompt(codex, 'touch made-by-codex')
+    until(lambda: len(info(codex)['permissionPrompt'].get('options', [])) > 1, 'the answers')
+    desk.shot('codex-asks')
+    host({'t': 'term.answer', 'id': 6, 'terminal': codex, 'prompt': info(codex)['permissionPrompt']['id'],
+          'option': len(info(codex)['permissionPrompt']['options']) - 1})
+    until(lambda: info(codex).get('agentStatus') == 'finished', 'the end after "No"')
+    time.sleep(1.5)
+    desk.shot('codex-refused')
+    assert not (project/'made-by-codex').exists()
+    print('PASS: Stop ends the turn of Codex, and a "No" leaves a trace')
     desk.xd('type', '--delay', 8, '--', 'only for codex')
     desk.xd('key', 'ctrl+Page_Up', 'sleep', '.5')
     desk.xd('type', '--delay', 8, '--', 'only for claude')
@@ -363,6 +395,9 @@ def conversation(desk):
         until((project/'made-small').exists, 'the command approved in a small window')
         until(lambda: info(claude).get('agentStatus') == 'finished', 'the end of the command')
         print('PASS: a prompt is answered in a small window')
+        desk.submit('slow, in a small window')
+        stopped(claude, SMALL_STOP, 'small')
+        print('PASS: Stop works in a small window')
 
         # A long conversation. The window gets its last part, and more only when it is wanted.
         desk.xd('windowsize', '--sync', desk.windows()[0], 1440, 900)
@@ -440,7 +475,7 @@ def over_ssh_too(tmp, viewer, daemon, shots):
         wait_for(lambda: reported(two)[0].get('permissionPrompt'), 'the prompt', one.window)
         time.sleep(1.5)
         one.shot('ssh-asks')
-        one.click(*YES)
+        one.click(*SSH_YES)
         wait_for((project/'over-ssh').exists, 'the approved command', one.window)
         print('PASS: a Conversation over SSH is read, answered and replied to')
 
@@ -486,13 +521,16 @@ def over_ssh_too(tmp, viewer, daemon, shots):
 
 
 # In the 1440x900 window.
-TOOL = (596, 740)
-EARLIER = (570, 230)
+TOOL = (596, 727)
+EARLIER = (570, 152)
 TAKE_BACK = (1256, 769)
 USE_AGAIN = (1186, 769)
 NEWEST = (861, 775)
 YES = (876, 662)
+SSH_YES = (876, 598)
 # In the 720x560 window.
+STOP = (1128, 860)
+SMALL_STOP = (630, 525)
 SMALL_YES = (491, 370)
 
 

@@ -2565,6 +2565,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_talk_measured, |app, columns| app.measure_talk(columns));
     on!(on_talk_edited, |app, text| app.draft(&text));
     on!(on_talk_send, |app| app.send_draft());
+    on!(on_talk_stop_agent, |app| app.stop_agent());
     on!(on_talk_typed, |app, text, repeated| app
         .type_reply(&text, repeated));
     on!(on_talk_paste_other, |app| app.paste_other());

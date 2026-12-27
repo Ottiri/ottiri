@@ -6,5 +6,8 @@
   "synthetic": false,
   "source": "recorded 2026-12-25: what ottirid sent a window from a Terminal of this size, with a temporary home and a model server on loopback; \"!\" typed",
   "expect": null,
-  "composer": false
+  "composer": true,
+  "says": null,
+  "images": 0,
+  "input": "!"
 }

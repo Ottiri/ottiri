@@ -15,6 +15,7 @@ export const allFeatures: HostFeatures = {
   rename: true,
   rights: true,
   rightsEdit: true,
+  stop: true,
 };
 
 /** `allFeatures` with `off` turned off. */

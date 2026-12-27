@@ -192,6 +192,9 @@ export component Workspace inherits Window {
     in property <bool> talk-replies;
     in property <string> talk-gate;
     in property <string> talk-why;
+    // The button that stops the agent: its text, none when there is nothing to stop.
+    in property <string> talk-stop;
+    in property <string> talk-stop-why;
     in property <bool> talk-elsewhere;
     out property <bool> talk-at-end: talk.at-end;
     callback choose-conversation(bool);
@@ -205,6 +208,7 @@ export component Workspace inherits Window {
     in property <bool> terminal-leads <=> terminal.leads;
     callback talk-edited(string);
     callback talk-send();
+    callback talk-stop-agent();
     callback talk-again();
     callback talk-typed(string, bool) -> bool;
     callback talk-paste-other();
@@ -707,15 +711,42 @@ export component Workspace inherits Window {
         pane := Rectangle {
             x: sidebar.width; y: topbar.height; width: root.width - self.x - tools.width; height: root.height - self.y; visible: root.view == 2;
             background: Theme.bg;
-            heading := Rectangle {
-                x: 0; y: 0; height: root.has-session ? 78px : 0px; visible: root.has-session; background: #141d1e; clip: true;
+            // One slim bar. With little room it loses the path first, then the Host and the agent,
+            // which the list has too, then the words of the state. The title gives way last.
+            bar := Rectangle {
+                x: 0; y: 0; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #141d1e; clip: true;
+                private property <length> start: 48px;
+                private property <length> gap: 8px;
+                private property <length> more-room: more.width + 2 * self.gap;
+                // What is always there, with the warnings in their short form.
+                private property <length> fixed: self.start + self.more-room + 6px + 14px + (root.can-converse ? kinds.width + 12px : 0px);
+                private property <length> warned: (root.session-skips ? skips-short.preferred-width + self.gap : 0px) + (root.session-controls ? controls-short.preferred-width + self.gap : 0px);
+                private property <length> warned-long: (root.session-skips ? skips-long.preferred-width + self.gap : 0px) + (root.session-controls ? controls-long.preferred-width + self.gap : 0px);
+                private property <length> spare: self.width - self.fixed - self.warned - name-text.preferred-width;
+                private property <length> state-room: state-text.preferred-width + self.gap;
+                private property <length> kind-room: kind-text.preferred-width + self.gap;
+                private property <length> host-room: host-text.preferred-width + 5px;
+                private property <bool> has-state: self.spare >= self.state-room;
+                private property <bool> has-kind: self.spare >= self.state-room + self.kind-room;
+                private property <bool> has-host: self.spare >= self.state-room + self.kind-room + self.host-room;
+                private property <length> after-host: self.spare - self.state-room - self.kind-room - self.host-room;
+                private property <bool> long: self.after-host >= self.warned-long - self.warned;
+                private property <length> path-room: self.after-host - (self.long ? self.warned-long - self.warned : 0px) - self.gap;
+                private property <bool> has-path: self.has-host && root.session-path != "" && self.path-room >= min(90px, path-text.preferred-width + 12px);
+                // Only measured.
+                skips-short := Text { visible: false; text: "Skips prompts"; font-size: 12px; }
+                controls-short := Text { visible: false; text: "Control"; font-size: 12px; }
+                skips-long := Text { visible: false; text: "Skips permission prompts"; font-size: 12px; }
+                controls-long := Text { visible: false; text: "Has Control"; font-size: 12px; }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                Icon { x: 22px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
                 name-text := Text {
-                    x: 26px; y: 15px; width: min(self.preferred-width, parent.width - 78px); text: root.session-title; color: Theme.fg; font-size: 18px; font-weight: 700; letter-spacing: -0.35px; overflow: elide;
-                    TouchArea { double-clicked => { if !root.offline { root.start-renaming(root.session-host-id, root.session-id); } } }
+                    x: bar.start; height: parent.height - 1px; width: max(0px, min(self.preferred-width, bar.width - bar.fixed - bar.warned));
+                    text: root.session-title; color: Theme.fg; font-size: 15px; font-weight: 700; letter-spacing: -0.2px; overflow: elide; vertical-alignment: center;
+                    name-touch := TouchArea { double-clicked => { if !root.offline { root.start-renaming(root.session-host-id, root.session-id); } } }
                 }
                 more := Rectangle {
-                    x: name-text.x + name-text.width + 8px; y: 13px; width: 30px; height: 26px; border-radius: 7px;
+                    x: name-text.x + name-text.width + bar.gap; y: 7px; width: 30px; height: 26px; border-radius: 7px;
                     border-width: tools.at-more ? 1px : 0px; border-color: Theme.mint;
                     background: more-touch.has-hover ? Theme.raised : transparent;
                     accessible-role: button; accessible-label: "Rename or end this session";
@@ -723,47 +754,50 @@ export component Workspace inherits Window {
                     for dot in 3: Rectangle { x: 7px + dot * 6px; width: 4px; height: 4px; border-radius: 2px; background: more-touch.has-hover || tools.at-more ? Theme.fg : Theme.muted; }
                     more-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-title-menu(); } }
                 }
-                Text { x: 26px; y: 43px; width: parent.width - 52px; text: root.session-path; color: Theme.muted; font-size: 12px; overflow: elide; }
-            }
-            strip := Rectangle {
-                private property <bool> tight: pane.width < 560px;
-                x: 0; y: heading.height; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #11191a; clip: true;
-                Rectangle { y: parent.height - 1px; height: 1px; background: #293536; }
-                Icon { x: 26px; y: 12px; commands: Icons.terminal; tint: Theme.purple; }
-                HorizontalLayout {
-                    x: 50px; width: parent.width - 62px; spacing: 6px;
-                    // Little room: what an agent may do matters more than its name, which the list has too.
-                    if !strip.tight || (!root.session-skips && !root.session-controls): Text { text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    // The sidebar names it too, and the state needs the room.
-                    if !strip.tight || !root.can-converse: Text { text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                    if root.session-skips: Text { text: strip.tight ? "Skips prompts" : "· Skips permission prompts"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
-                    if root.session-controls: Text { text: strip.tight ? "Control" : "· Has Control"; color: Theme.amber; font-size: 12px; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Text { text: root.session-state; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                    VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(root.session-tone); } }
-                    Rectangle { width: 6px; }
-                    if root.can-converse: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 26px; width: kinds.preferred-width; border-radius: 7px; background: #1a2425;
-                            kinds := HorizontalLayout {
-                                for name[i] in ["Terminal", "Conversation"]: Rectangle {
-                                    private property <bool> chosen: root.conversing == (i == 1);
-                                    width: kind-caption.preferred-width + 20px; border-radius: 7px;
-                                    background: self.chosen ? #243e38 : kind-touch.has-hover ? Theme.raised : transparent;
-                                    accessible-role: tab; accessible-label: name; accessible-checked: self.chosen;
-                                    accessible-action-default => { root.choose-conversation(i == 1); }
-                                    kind-caption := Text { width: 100%; height: 100%; text: name; color: chosen ? Theme.mint : Theme.muted; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    kind-touch := TouchArea { mouse-cursor: pointer; clicked => { root.choose-conversation(i == 1); } }
-                                }
-                            }
+                kind-text := Text { visible: bar.has-kind; x: more.x + more.width + bar.gap; width: self.preferred-width; height: parent.height - 1px; text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                host-text := Text { visible: bar.has-host; x: kind-text.x + kind-text.width + 5px; width: self.preferred-width; height: parent.height - 1px; text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                // Its end is the folder of the project, so the start goes.
+                path-box := Rectangle {
+                    private property <bool> cut: path-text.preferred-width > path-box.width - 12px + 0.5px;
+                    visible: bar.has-path; x: host-text.x + host-text.width + 5px; width: max(0px, min(bar.path-room, path-text.preferred-width + 12px)); height: parent.height - 1px;
+                    Text { x: 0; width: self.preferred-width; height: parent.height; text: "·"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    if path-box.cut: Text { x: 8px; width: self.preferred-width; height: parent.height; text: "…"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle {
+                        x: path-box.cut ? 20px : 8px; width: max(0px, parent.width - self.x); height: parent.height; clip: true;
+                        path-text := Text { x: min(0px, parent.width - self.width); width: self.preferred-width; height: parent.height; text: root.session-path; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+                if root.session-skips: Text {
+                    x: state-dot.x - (bar.has-state ? bar.state-room : 0px) - bar.gap - (root.session-controls ? (bar.long ? controls-long.preferred-width : controls-short.preferred-width) + bar.gap : 0px) - self.width;
+                    width: self.preferred-width; height: parent.height - 1px; text: bar.long ? skips-long.text : skips-short.text; color: Theme.amber; font-size: 12px; vertical-alignment: center;
+                }
+                if root.session-controls: Text {
+                    x: state-dot.x - (bar.has-state ? bar.state-room : 0px) - bar.gap - self.width;
+                    width: self.preferred-width; height: parent.height - 1px; text: bar.long ? controls-long.text : controls-short.text; color: Theme.amber; font-size: 12px; vertical-alignment: center;
+                }
+                state-text := Text { visible: bar.has-state; x: state-dot.x - bar.gap - self.width; width: self.preferred-width; height: parent.height - 1px; text: root.session-state; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                state-dot := Rectangle {
+                    x: bar.width - 14px - (root.can-converse ? kinds.width + 12px : 0px) - self.width; y: 17px; width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(root.session-tone);
+                    accessible-role: text; accessible-label: root.session-state;
+                }
+                Rectangle {
+                    visible: root.can-converse; x: bar.width - 14px - self.width; y: 7px; height: 26px; width: kinds.width; border-radius: 7px; background: #1a2425;
+                    kinds := HorizontalLayout {
+                        width: self.preferred-width;
+                        for name[i] in root.can-converse ? ["Terminal", "Conversation"] : []: Rectangle {
+                            private property <bool> chosen: root.conversing == (i == 1);
+                            width: kind-caption.preferred-width + 20px; border-radius: 7px;
+                            background: self.chosen ? #243e38 : kind-touch.has-hover ? Theme.raised : transparent;
+                            accessible-role: tab; accessible-label: name; accessible-checked: self.chosen;
+                            accessible-action-default => { root.choose-conversation(i == 1); }
+                            kind-caption := Text { width: 100%; height: 100%; text: name; color: chosen ? Theme.mint : Theme.muted; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            kind-touch := TouchArea { mouse-cursor: pointer; clicked => { root.choose-conversation(i == 1); } }
                         }
                     }
-                    Rectangle { width: 8px; }
                 }
             }
             alert := Rectangle {
-                x: 0; y: heading.height + strip.height; height: self.visible ? 52px : 0px; visible: root.notice != "" || (root.offline && root.has-session); background: #302a20; clip: true;
+                x: 0; y: bar.height; height: self.visible ? 52px : 0px; visible: root.notice != "" || (root.offline && root.has-session); background: #302a20; clip: true;
                 Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice != "" ? root.notice : root.session-host + (root.conversing ? " is offline. Your text is kept until it is back." : " is offline. This is its last output. What you type is not sent."); color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
                 if root.notice == "": Action {
                     x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: root.session-host-id == "local" ? "Start Host" : "Reconnect";
@@ -786,7 +820,7 @@ export component Workspace inherits Window {
                 visible: root.conversing && root.has-session;
                 x: 0; y: alert.y + alert.height; width: parent.width - (side.beside ? side.width : 0px); height: parent.height - self.y;
                 rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
-                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere;
+                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; stop: root.talk-stop; stop-why: root.talk-stop-why;
                 older => { root.talk-older(); }
                 flip(id) => { root.talk-flip(id); }
                 press(id, what) => { root.talk-press(id, what); }
@@ -797,6 +831,7 @@ export component Workspace inherits Window {
                 measured(columns) => { root.talk-measured(columns); }
                 edited(text) => { root.talk-edited(text); }
                 send => { root.talk-send(); }
+                stop-agent => { root.talk-stop-agent(); }
                 again => { root.talk-again(); }
                 typed(text, repeated) => { root.talk-typed(text, repeated) }
                 paste-other => { root.talk-paste-other(); }
@@ -829,6 +864,11 @@ export component Workspace inherits Window {
                 accessible-role: text; accessible-label: root.remark;
                 said := Text { x: 16px; width: parent.width - 32px; height: parent.height; text: root.remark; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }
             }
+            // Everything about the session, also what the bar has no room for.
+            private property <bool> told;
+            private property <bool> over-name: name-touch.has-hover;
+            changed over-name => { if !self.over-name { self.told = false; } }
+            Timer { interval: 500ms; running: pane.over-name && !pane.told; triggered => { pane.told = true; } }
             // One place for every panel. In a narrow window it covers the terminal, which keeps its size.
             side := Rectangle {
                 property <bool> beside: root.side-open && pane.width >= 760px;
@@ -894,6 +934,16 @@ export component Workspace inherits Window {
                     moved => {
                         if self.pressed { root.files-share = clamp((side.width - (self.mouse-x - self.pressed-x)) / pane.width, 0.2, 0.8); }
                     }
+                }
+            }
+            if pane.told && root.has-session: Rectangle {
+                x: 22px; y: bar.height + 2px; width: min(pane.width - 44px, max(told-title.preferred-width, max(told-place.preferred-width, told-path.preferred-width)) + 24px); height: told-lines.preferred-height;
+                background: Theme.raised; border-width: 1px; border-color: #45575a; border-radius: 7px;
+                told-lines := VerticalLayout {
+                    padding: 9px; padding-left: 12px; padding-right: 12px; spacing: 4px;
+                    told-title := Text { text: root.session-title; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+                    told-place := Text { text: root.session-kind + " · " + root.session-host + " · " + root.session-state; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    told-path := Text { text: root.session-path; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
                 }
             }
         }

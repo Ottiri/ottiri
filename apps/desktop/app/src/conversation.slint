@@ -94,6 +94,8 @@ component Line inherits Rectangle {
     in property <length> room;
     in-out property <length> asked-y;
     in-out property <length> asked-beyond;
+    // Where its reader left it. While the card changes its form, all of it may fit for a moment.
+    in-out property <length> asked-at;
     // The question that these two are about.
     in-out property <string> asked;
     private property <bool> tight: root.room < 330px;
@@ -221,14 +223,19 @@ component Line inherits Rectangle {
                     // Without options the text is the end of the screen, and the question its last part.
                     // Its height changes with the window and the reply. That moves nobody who reads it.
                     function place() {
-                        if root.asked != self.shown { root.asked = self.shown; self.content-y = root.elsewhere ? -self.beyond : 0px; }
-                        else if root.elsewhere && self.content-y <= 1px - root.asked-beyond { self.content-y = -self.beyond; }
-                        else { self.content-y = max(self.content-y, -self.beyond); }
+                        if root.asked != self.shown { root.asked = self.shown; root.asked-at = root.elsewhere ? -100000px : 0px; }
+                        self.content-y = max(root.asked-at, -self.beyond);
                         root.asked-beyond = self.beyond;
                     }
                     changed shown => { self.place(); }
                     init => { self.place(); }
                     changed beyond => { self.place(); }
+                    // A reader moved it, not its height. Who is at the end stays there.
+                    changed content-y => {
+                        if self.beyond > 0px && self.beyond == root.asked-beyond && self.content-y != max(root.asked-at, -self.beyond) {
+                            root.asked-at = self.content-y <= 1px - self.beyond ? -100000px : self.content-y;
+                        }
+                    }
                     content-y <=> root.asked-y;
                     // What the card has around it.
                     room: root.room - above - below - 2 * parent.edge - (root.tight ? 0px : 30px) - (root.elsewhere ? 48px : 0px);
@@ -268,6 +275,9 @@ export component Conversation inherits Rectangle {
     in property <bool> elsewhere;
     // Why the last text is still, or again, in the box.
     in property <string> why;
+    // The button that stops the agent, while it works: its text.
+    in property <string> stop;
+    in property <string> stop-why;
     // The newest message is in view, and stays in view.
     out property <bool> at-end: true;
     callback older();
@@ -285,6 +295,7 @@ export component Conversation inherits Rectangle {
     private property <int> starting;
     callback edited(string);
     callback send();
+    callback stop-agent();
     callback again();
     callback open-terminal();
     // A key for the box came while something else had the focus. `false`: it is no text.
@@ -300,6 +311,7 @@ export component Conversation inherits Rectangle {
     // How far a long question is scrolled, and how far it can be.
     private property <length> asked-y;
     private property <length> asked-beyond;
+    private property <length> asked-at;
     private property <string> asked;
     private property <length> moved;
     background: Theme.bg; clip: true;
@@ -388,7 +400,7 @@ export component Conversation inherits Rectangle {
             changed visible-width => { if root.at-end { root.to-end(); } }
             for row in root.rows: Line {
                 of: row; item: root.item; answerable: root.answerable; mono-face: root.mono-face; width: list.visible-width;
-                room: list.height; asked-y <=> root.asked-y; asked-beyond <=> root.asked-beyond; asked <=> root.asked;
+                room: list.height; asked-y <=> root.asked-y; asked-beyond <=> root.asked-beyond; asked-at <=> root.asked-at; asked <=> root.asked;
                 // The button goes away with the focus that a press gave it.
                 older => { root.older(); root.take-keys(); }
                 flip(id) => { root.flip(id); }
@@ -414,6 +426,7 @@ export component Conversation inherits Rectangle {
             }
             if !root.replies: Text { text: "This Host does not take replies here. Reply in the Terminal."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
             if root.why != "": Text { text: root.why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
+            if root.stop-why != "": Text { text: root.stop-why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
             composer := Rectangle {
                 visible: root.replies; height: root.replies ? scroller.height + (root.tight ? 24px : 62px) : 0px;
                 background: Theme.panel; border-width: 1px; border-radius: 12px; border-color: input.has-focus ? Theme.mint : Theme.line;
@@ -446,8 +459,14 @@ export component Conversation inherits Rectangle {
                 }
                 if root.draft == "" && input.preedit-text == "": Text { x: 14px; y: 12px; text: "Reply to " + root.agent; color: #7f908e; font-size: 14px; }
                 Text {
-                    x: root.tight ? parent.width - self.width - 14px : 14px; y: root.tight ? 0px : parent.height - 40px; width: root.tight ? 180px : parent.width - (root.elsewhere ? 170px : 130px); height: root.tight ? parent.height : 32px;
+                    visible: !(root.tight && root.stop != "" && root.gate == "");
+                    x: root.tight ? parent.width - self.width - 14px : 14px; y: root.tight ? 0px : parent.height - 40px; width: root.tight ? 180px : parent.width - (root.elsewhere ? 170px : 130px) - (root.stop != "" ? 130px : 0px); height: root.tight ? parent.height : 32px;
                     text: root.gate != "" ? root.gate : "Enter sends, Shift+Enter starts a new line"; color: root.gate != "" ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-alignment: root.tight ? right : left;
+                }
+                // Its place does not depend on its text: a second press must not meet Send.
+                if root.stop != "" && root.gate == "": Action {
+                    x: root.tight ? parent.width - self.width - 4px : parent.width - self.width - 104px; y: root.tight ? (parent.height - self.height) / 2 : parent.height - 44px; width: 118px; text: root.stop; icon: Icons.stop; enabled: root.stop == "Stop"; name: "Stop " + root.agent;
+                    clicked => { root.stop-agent(); input.focus(); }
                 }
                 if !root.tight && !(root.elsewhere && !root.asks): Action { x: parent.width - self.width - 8px; y: parent.height - 44px; width: self.min-width; text: "Send"; icon: Icons.arrow; primary: true; enabled: root.gate == "" && root.draft != ""; clicked => { root.send(); input.focus(); } }
                 // No card has this button when the Host could not read the question.

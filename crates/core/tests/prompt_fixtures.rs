@@ -376,7 +376,7 @@ fn other(agent: HookAgent) -> HookAgent {
 }
 
 /// Each fixture says whether its screen ends with the agent's chat composer: idle, working
-/// and with a draft it does; a Permission Prompt, a model picker, the bash mode and a form do
+/// and with a draft it does; a Permission Prompt, a model picker and a form do
 /// not. Another agent's composer is never this one's.
 #[test]
 fn composer_is_recognised_only_where_marked() {
@@ -497,7 +497,9 @@ fn composer_text_is_the_input_alone() {
         // A mid-turn screen may need the grid too: Codex's wrapped title, Claude Code's
         // subagent panel (read only with the caret known on the input row).
         // A closed slash command under a list is told by its caret.
-        let needs_grid = fx.name.contains("-midturn-") || fx.name.contains("-command-space-");
+        let needs_grid = fx.name.contains("-midturn-")
+            || fx.name.contains("-command-space-")
+            || fx.name.contains("-argument-space-");
         if !narrow && !(needs_grid && rows_only.is_none()) {
             assert_eq!(rows_only, got, "{}", fx.name);
         }
@@ -518,6 +520,7 @@ fn composer_text_is_the_input_alone() {
             _ if fx.meta["input"].is_string() => fx.meta["input"].as_str().unwrap(),
             n if n.ends_with("-draft") => "first line of a draft\nsecond line",
             n if n.ends_with("-image") => "[Image #1]",
+            n if n.ends_with("-bash-mode") => "!ls",
             _ => "",
         };
         assert_eq!(got.as_deref(), Some(want), "{}", fx.name);

@@ -189,6 +189,7 @@ fn what(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionPage { .. } => "session.page",
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
+        ClientMsg::TermStop { .. } => "term.stop",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
         ClientMsg::TermSubmitCancel { .. } => "term.submit-cancel",

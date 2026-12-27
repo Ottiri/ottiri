@@ -51,6 +51,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_RIGHTS_MOBILE,
     cap::PUSH_ASKS_ACCESS,
     cap::ARTIFACT,
+    cap::TERM_STOP,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -103,6 +104,8 @@ pub struct HostFeatures {
     /// Artifacts (`artifact`): pages the agents made, listed with their Terminal
     /// (`TerminalView::artifacts`). Without it there are none, and a link says to update Ottiri.
     pub artifacts: bool,
+    /// Stopping an agent's turn from the Chat View (`term.stop`). Without it no Stop is offered.
+    pub stop: bool,
 }
 
 impl HostFeatures {
@@ -128,6 +131,7 @@ impl HostFeatures {
             // Rights the phone cannot read cannot be changed from it.
             rights_edit: has(cap::AGENT_CONTROL) && has(cap::TERM_RIGHTS_MOBILE),
             artifacts: has(cap::ARTIFACT),
+            stop: has(cap::TERM_STOP),
         }
     }
 
@@ -141,6 +145,7 @@ impl HostFeatures {
             TERM_FIRST_MESSAGE => self.new_chat,
             cap::TERM_RELAUNCH => self.relaunch,
             cap::AGENT_PROMPT => self.prompt_buttons,
+            cap::TERM_STOP => self.stop,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -388,6 +393,8 @@ mod tests {
             // The Permission Prompt buttons (prompt.rs): `term.answer` and the
             // `permissionPrompt` field, both behind this one gate.
             cap::AGENT_PROMPT => Consumer::Feature(|f| f.prompt_buttons),
+            // The Stop of the Chat View (stop.rs): `term.stop`.
+            cap::TERM_STOP => Consumer::Feature(|f| f.stop),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.

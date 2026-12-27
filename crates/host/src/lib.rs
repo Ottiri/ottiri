@@ -38,8 +38,13 @@ pub const TERMINAL_LICENSES: &str = concat!(
 
 /// Run the Host until it is stopped; the exit code.
 pub fn serve(opts: &cli::Opts) -> i32 {
-    // Before any thread exists, so only the sigwait thread ever receives them.
-    server::block_exit_signals();
+    let signals = match server::catch_exit_signals() {
+        Ok(signals) => signals,
+        Err(e) => {
+            eprintln!("ottirid: cannot start: {e}");
+            return 1;
+        }
+    };
     let Some(home) = opts.home.clone().or_else(dirs::home_dir) else {
         eprintln!("ottirid: cannot determine the home directory");
         return 1;
@@ -60,7 +65,7 @@ pub fn serve(opts: &cli::Opts) -> i32 {
         }
     };
     let stop = std::sync::Arc::new(server::StopLatch::default());
-    if let Err(e) = server::watch_exit_signals(stop.clone()) {
+    if let Err(e) = server::watch_exit_signals(signals, stop.clone()) {
         crate::log!("ERROR", "cannot start: {e}");
         return 1;
     }

@@ -18,7 +18,7 @@ use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::{Config, PromptClock, Role, ServerHandle, TestHook, TestPoint};
 use ottiri_protocol::msg::{
     ClientMsg, OpenSpec, PermissionPrompt, ServerMsg, TerminalInfo, PROMPT_ANSWERED,
-    PROMPT_NO_OPTION,
+    PROMPT_NO_OPTION, STOP_NOT_NOW, STOP_NOT_WORKING,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -1380,4 +1380,176 @@ fn custom_title_supersedes_older_prompt_snapshot_only_confirms_when_durable() {
         assert_eq!(e.info(&t).meta["customTitle"], "newer custom name");
         assert!(t.keys().is_empty());
     }
+}
+
+// ── Stop (`term.stop`) ────────────────────────────────────────────────────
+
+fn stop(c: &mut Client, t: &Term, status_at_ms: u64) -> Result<serde_json::Value, String> {
+    c.request(&ClientMsg::TermStop {
+        terminal: t.id,
+        status_at_ms,
+    })
+}
+
+impl Env {
+    /// `t` works, with `screen` on it and bracketed paste on. The stamp of that status.
+    fn working(&mut self, t: &Term, agent: &str, screen: &str) -> u64 {
+        self.run(t, r"printf '\033[2J\033[H\033[?2004h'");
+        self.show(t, screen);
+        self.status(t, agent, AgentStatus::Working);
+        self.wait_status(t, AgentStatus::Working)
+    }
+
+    fn wait_status(&mut self, t: &Term, s: AgentStatus) -> u64 {
+        let deadline = Instant::now() + T;
+        loop {
+            let i = self.info(t);
+            if i.agent_status == Some(s) {
+                return i.status_at_ms.unwrap();
+            }
+            assert!(Instant::now() < deadline, "{s:?}: {:?}", i.agent_status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn stop_types_one_escape_into_the_turn_that_was_seen() {
+    let mut e = env();
+    let mut m = e.mobile();
+    let t = e.open("claude");
+    let at = e.working(&t, "claude", "claude-composer-idle");
+    assert_eq!(stop(&mut m, &t, at - 1), Err(STOP_NOT_WORKING.into()));
+    assert_eq!(stop(&mut m, &t, at + 1), Err(STOP_NOT_WORKING.into()));
+    t.expect_keys(&[]);
+    assert_eq!(stop(&mut m, &t, at), Ok(serde_json::Value::Null));
+    t.expect_keys(&["1b"]);
+    // Claude Code reports no end of an interrupted turn.
+    e.wait_status(&t, AgentStatus::Finished);
+    assert_eq!(stop(&mut e.desk, &t, at), Err(STOP_NOT_WORKING.into()));
+    // The next turn is another one.
+    e.status(&t, "claude", AgentStatus::Working);
+    let next = e.wait_status(&t, AgentStatus::Working);
+    assert!(next > at);
+    assert_eq!(stop(&mut e.desk, &t, at), Err(STOP_NOT_WORKING.into()));
+    t.expect_keys(&["1b"]);
+    // Nothing took the size.
+    assert!(t.sizes().is_empty(), "{:?}", t.sizes());
+}
+
+/// A question in between and its answer belong to the turn; the question itself is never
+/// answered with the Esc.
+#[test]
+fn stop_never_answers_a_question() {
+    let mut e = env();
+    let t = e.open("claude");
+    let at = e.working(&t, "claude", "claude-composer-idle");
+    // The screen asks before the hook says so.
+    e.run(&t, r"printf '\033[2J\033[H'");
+    e.show(&t, "claude-bash-100x30");
+    assert_eq!(stop(&mut e.desk, &t, at), Err(STOP_NOT_WORKING.into()));
+    e.status(&t, "claude", AgentStatus::NeedsYou);
+    e.wait_status(&t, AgentStatus::NeedsYou);
+    assert_eq!(stop(&mut e.desk, &t, at), Err(STOP_NOT_WORKING.into()));
+    t.expect_keys(&[]);
+    e.working(&t, "claude", "claude-composer-idle");
+    assert_eq!(stop(&mut e.desk, &t, at), Ok(serde_json::Value::Null));
+    t.expect_keys(&["1b"]);
+}
+
+/// Over the agent's input the Esc would close something else. A screen that is only half
+/// drawn is waited for.
+#[test]
+fn stop_needs_the_agents_input_on_the_screen() {
+    let mut e = env();
+    let t = e.open("claude");
+    let at = e.working(&t, "claude", "claude-composer-idle");
+    e.run(&t, r"printf '\033[2J\033[Hanother view'");
+    assert_eq!(stop(&mut e.desk, &t, at), Err(STOP_NOT_NOW.into()));
+    t.expect_keys(&[]);
+    let composer = fixture("claude-composer-idle");
+    e.run(&t, &format!("(sleep 0.15; cat '{}') &", composer.display()));
+    assert_eq!(stop(&mut e.desk, &t, at), Ok(serde_json::Value::Null));
+    t.expect_keys(&["1b"]);
+}
+
+/// The message Claude Code puts back into its input is taken out, a person's text is not.
+#[test]
+fn a_message_given_back_is_cleared_unless_somebody_types() {
+    for types in [None, Some("before"), Some("after")] {
+        let mut e = env();
+        let t = e.open("claude");
+        fs::write(
+            t.cwd.join("on-key.sh"),
+            format!(
+                "[ $k = 1b ] && {{ printf '\\033[2J\\033[H'; cat '{}'; }}",
+                fixture("claude-composer-draft").display()
+            ),
+        )
+        .unwrap();
+        // As the agents do: ^C is a key.
+        e.run(&t, "stty -isig <&3");
+        let at = e.working(&t, "claude", "claude-composer-idle");
+        // What was typed long ago is on the screen.
+        std::thread::sleep(Duration::from_millis(600));
+        if types.is_some() {
+            // Queued right before the Esc, and not drawn yet, or right behind it.
+            if types == Some("before") {
+                e.desk.input(t.id, "x");
+            }
+            let id = e.desk.request_id();
+            let stop = ClientMsg::TermStop {
+                terminal: t.id,
+                status_at_ms: at,
+            };
+            e.desk.send(&stop, Some(id));
+            if types == Some("after") {
+                e.desk.input(t.id, "x");
+                t.expect_keys(&["1b", "78"]);
+            } else {
+                t.expect_keys(&["78", "1b"]);
+            }
+        } else {
+            assert_eq!(stop(&mut e.desk, &t, at), Ok(serde_json::Value::Null));
+            t.expect_keys(&["1b", "03"]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(t.keys().len(), 2);
+    }
+}
+
+/// Claude Code goes on with a message that waited: only its screen says so.
+#[test]
+fn claude_that_goes_on_works_again() {
+    let mut e = env();
+    let t = e.open("claude");
+    let at = e.working(&t, "claude", "claude-composer-idle");
+    let idle = fixture("claude-composer-idle");
+    let busy = format!(
+        "sed 's/? for shortcuts/esc to interrupt/' '{}'",
+        idle.display()
+    );
+    e.run(&t, &busy);
+    assert_eq!(stop(&mut e.desk, &t, at), Ok(serde_json::Value::Null));
+    e.wait_status(&t, AgentStatus::Finished);
+    let next = e.wait_status(&t, AgentStatus::Working);
+    assert!(next > at);
+    t.expect_keys(&["1b"]);
+}
+
+#[test]
+fn stop_is_only_for_agents_with_a_conversation() {
+    let mut e = env();
+    let t = e.open("claude");
+    e.working(&t, "claude", "claude-composer-idle");
+    let nobody = ClientMsg::TermStop {
+        terminal: Uuid::new_v4(),
+        status_at_ms: 1,
+    };
+    assert!(e.desk.request(&nobody).is_err());
+    let mut e = env_with(|c| c.submit = false);
+    let t = e.open("claude");
+    let at = e.working(&t, "claude", "claude-composer-idle");
+    assert!(stop(&mut e.desk, &t, at).is_err());
+    t.expect_keys(&[]);
 }

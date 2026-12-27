@@ -50,12 +50,19 @@ export const initialChat: ChatModel = {
 /** What the reducer takes: the core's events, and the view asking for older entries. */
 export type ChatAction = ChatEvent | { kind: 'request-older' } | { kind: 'dismiss-left-in-input' };
 
+const STOPPED = ['[Request interrupted by user]', '[Request interrupted by user for tool use]'];
+
+/** The agent's note, in the person's name, that its turn was ended early. */
+export function stoppedNote(i: ChatItem): boolean {
+  return i.kind === 'user' && !i.from && STOPPED.includes(i.text.trim());
+}
+
 /**
  * A user message this phone may count as one of its own replies: not one the Host typed for
  * an agent (`from`), nor one that begins with a sender line without saying who sent it.
  */
 export function personMessage(i: ChatItem): boolean {
-  return i.kind === 'user' && !i.from && !i.uncertain;
+  return i.kind === 'user' && !i.from && !i.uncertain && !stoppedNote(i);
 }
 
 // ---- Pending replies (pure; kept per Terminal by replyStore.ts) ---------------------------
@@ -315,6 +322,8 @@ export type ChatRow =
    */
   | { kind: 'user'; key: string; text: string; truncated: boolean; from?: ChatSender }
   | { kind: 'agent'; key: string; text: string; truncated: boolean }
+  /** The person ended the agent's turn. */
+  | { kind: 'stopped'; key: string }
   | {
       kind: 'tool';
       key: string;
@@ -341,6 +350,10 @@ export function chatRows(entries: ChatEntry[], working: boolean): ChatRow[] {
     const i = e.item;
     switch (i.kind) {
       case 'user':
+        if (stoppedNote(i)) {
+          rows.push({ kind: 'stopped', key: e.id });
+          break;
+        }
         rows.push(
           i.from
             ? { kind: 'user', key: e.id, text: withoutSenderLine(i.text), truncated: i.truncated, from: i.from }

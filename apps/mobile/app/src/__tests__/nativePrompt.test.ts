@@ -3,7 +3,7 @@
 
 type SnapListener = { onSnapshot(s: unknown): void };
 
-const mockState: { answers: unknown[][]; outcome: number; snap: SnapListener | null } = {
+const mockState: { answers: unknown[][]; stops?: unknown[][]; stop?: number; outcome: number; snap: SnapListener | null } = {
   answers: [],
   outcome: 1,
   snap: null,
@@ -16,11 +16,16 @@ jest.mock('ottiri-ffi', () => {
       mockState.answers.push(a);
       return mockState.outcome;
     },
+    stopAgent: async (...a: unknown[]) => {
+      (mockState.stops ??= []).push(a);
+      return mockState.stop;
+    },
     dispose() {},
   };
   return {
     AgentState: { Working: 0, NeedsYou: 1, Finished: 2, Ended: 3 },
     AnswerOutcome: { Answered: 1, AlreadyAnswered: 2 },
+    StopOutcome: { Asked: 0, NotWorking: 1, NotNow: 2 },
     KeyProtection: { StrongBox: 0, Tee: 1, SecureEnclave: 2, Software: 3 },
     RosterRole: { Desktop: 0, Daemon: 1, Mobile: 2 },
     Speaker: { User: 0, Agent: 1 },
@@ -103,6 +108,17 @@ describe('native Permission Prompts', () => {
     const s = got as unknown as Snapshot;
     expect(s.hosts[0].terminals[0].prompt).toEqual({ id: 9, text: 'Proceed?', options: ['Yes'] });
     expect(s.hosts[0].terminals[1].prompt).toBeUndefined();
+    client.dispose();
+  });
+
+  it('a Stop passes the stamp it saw, and its outcome converts', async () => {
+    const client = createNativeRingClient();
+    client.subscribe(() => {});
+    for (const [n, said] of [[0, 'asked'], [1, 'not-working'], [2, 'not-now']] as const) {
+      mockState.stop = n;
+      await expect(client.stopAgent('h', 't', 1234, 7)).resolves.toBe(said);
+    }
+    expect(mockState.stops?.[0]).toEqual(['h', 't', BigInt(1234), BigInt(7)]);
     client.dispose();
   });
 

@@ -11,6 +11,7 @@ import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { ChatEvent, Host, ReplyRefusal, RingFailure, Terminal } from '../ring/types';
 import { strings } from '../strings';
 import { clearReplies } from '../ui/replyStore';
+import { STOP_WAIT_MS } from '../ui/useStopAgent';
 import { agent, call, entry, result, user } from '../../test/chat';
 import { featuresWithout, host, snap, terminal } from '../../test/fixtures';
 
@@ -450,6 +451,72 @@ describe('Chat View', () => {
       start(one(terminal('t1', { agentStatus: 'needs-you' }), { features: featuresWithout('terminalView', 'promptButtons') }));
       expect(screen.getByTestId('prompt-on-computer').props.children).toBe(strings.prompt.answerOnComputer);
       expect(screen.queryByTestId('prompt-open-terminal')).toBeNull();
+    });
+  });
+  describe('Stop', () => {
+    const s = strings.chat.stop;
+    const settle = () => act(async () => {});
+    const works = (at = 40, over: Partial<Host> = {}) =>
+      one(terminal('t1', { agentStatus: 'working', statusAtMs: at }), { sessionEpoch: 5, ...over });
+    const opened = (hosts: Host[]) => {
+      const fake = start(hosts);
+      live(fake);
+      emit(fake, { kind: 'reset', session: 's', hasOlder: false, entries: [user('hi', 'u1')] });
+      return fake;
+    };
+    const off = () => screen.getByTestId('chat-stop').props.accessibilityState.disabled;
+    beforeEach(() => clearReplies());
+    afterEach(() => jest.useRealTimers());
+
+    it('is there while the agent works, stops the turn on screen once, and goes with it', async () => {
+      const fake = opened(works());
+      expect(screen.getByTestId('chat-stop').props.accessibilityLabel).toBe(s.a11y(strings.agentName.claude));
+      fireEvent.press(screen.getByTestId('chat-stop'));
+      fireEvent.press(screen.getByTestId('chat-stop'));
+      await settle();
+      expect(fake.calls.filter((c) => c.startsWith('stop:'))).toEqual(['stop:key-h:t1:40:5']);
+      expect(off()).toBe(true);
+      act(() => fake.emit(snap(one(terminal('t1', { agentStatus: 'finished', statusAtMs: 41 }), { sessionEpoch: 5 }))));
+      emit(fake, { kind: 'append', entries: [user('[Request interrupted by user]', 'x')] });
+      expect(screen.queryByTestId('chat-stop')).toBeNull();
+      expect(screen.getByTestId('chat-stopped').props.children).toBe(strings.chat.stopped);
+      expect(screen.queryByTestId('chat-user-x')).toBeNull();
+    });
+
+    it('is not there on an older computer, while it asks, idles or is offline', () => {
+      const fake = opened(works(40, { features: { ...chatOnly.features, stop: false } }));
+      const none = (hosts: Host[]) => {
+        act(() => fake.emit(snap(hosts)));
+        expect(screen.queryByTestId('chat-stop')).toBeNull();
+      };
+      none(works(40, { features: { ...chatOnly.features, stop: false } }));
+      none(one(terminal('t1', { agentStatus: 'needs-you', statusAtMs: 41 })));
+      none(one(terminal('t1', { agentStatus: 'finished', statusAtMs: 42 })));
+      none(works(43, { session: { kind: 'offline' }, stale: true }));
+      act(() => fake.emit(snap(works(44))));
+      expect(screen.getByTestId('chat-stop')).toBeTruthy();
+    });
+
+    it('says when nothing was stopped, and can be pressed again; the next turn starts afresh', async () => {
+      const fake = opened(works());
+      const press = async (r: typeof fake.stopResult) => {
+        fake.stopResult = r;
+        fireEvent.press(screen.getByTestId('chat-stop'));
+        await settle();
+      };
+      await press({ failure: { kind: 'host-offline' } });
+      expect(screen.getByTestId('chat-stop-note').props.children).toBe(s.failed);
+      expect(off()).toBe(false);
+      await press('not-now');
+      expect(screen.getByTestId('chat-stop-note').props.children).toBe(s.notNow);
+      act(() => fake.emit(snap(works(50))));
+      expect(screen.queryByTestId('chat-stop-note')).toBeNull();
+      jest.useFakeTimers();
+      await press('asked');
+      expect(off()).toBe(true);
+      act(() => jest.advanceTimersByTime(STOP_WAIT_MS));
+      expect(screen.getByTestId('chat-stop-note').props.children).toBe(s.stillWorks);
+      expect(off()).toBe(false);
     });
   });
   describe('Replies', () => {

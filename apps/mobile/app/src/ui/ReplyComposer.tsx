@@ -21,6 +21,7 @@ import { pickPhoto, preparePhoto } from '../photo/pick';
 import { useAppLock } from '../security/AppLockProvider';
 import { strings } from '../strings';
 import { replyFailureText, type ReplyGate } from './chat';
+import type { StopAgent } from './useStopAgent';
 import { replyGeneration, setDraft, setDraftPhoto, useReplies, type ReplyNotice } from './replyStore';
 
 /** A line about the photo: why it could not be attached. */
@@ -38,6 +39,7 @@ export function ReplyComposer({
   hostName,
   photos = false,
   onSend,
+  stop,
   onInsertion,
   onTerminal,
   hostNoticeShown = false,
@@ -51,6 +53,8 @@ export function ReplyComposer({
   photos?: boolean;
   /** Send pressed: the screen takes the draft from the reply store. */
   onSend: () => void;
+  /** Stops the agent; absent while it does not work. */
+  stop?: StopAgent;
   onInsertion?: () => void;
   /** Opens the Terminal View; absent where there is none. */
   onTerminal?: () => void;
@@ -184,6 +188,14 @@ export function ReplyComposer({
           {toTerminal && onTerminal ? <ToTerminal onPress={onTerminal} /> : null}
         </View>
       ) : null}
+      {ready && stop?.note ? (
+        <View style={styles.hintRow}>
+          <Text testID="chat-stop-note" style={styles.hint} accessibilityLiveRegion="polite">
+            {stop.note}
+          </Text>
+          {onTerminal ? <ToTerminal onPress={onTerminal} /> : null}
+        </View>
+      ) : null}
       {photoHint ? (
         <View style={styles.hintRow}>
           <Text testID="chat-photo-hint" style={styles.hint} accessibilityLiveRegion="polite">
@@ -248,6 +260,19 @@ export function ReplyComposer({
           placeholderTextColor={palette.text2}
           accessibilityLabel={r.a11y}
         />
+        {ready && stop ? (
+          <Pressable
+            testID="chat-stop"
+            accessibilityRole="button"
+            accessibilityLabel={stop.stopping ? strings.chat.stop.stopping(agent) : strings.chat.stop.a11y(agent)}
+            accessibilityState={{ disabled: stop.stopping || appLock.locked }}
+            disabled={stop.stopping || appLock.locked}
+            onPress={stop.onPress}
+            style={[styles.stop, stop.stopping ? styles.sendOff : null]}
+          >
+            <View style={styles.stopMark} />
+          </Pressable>
+        ) : null}
         <Pressable
           testID="chat-send"
           accessibilityRole="button"
@@ -325,6 +350,17 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   },
   send: { minHeight: minimumTarget(), paddingHorizontal: 14, justifyContent: 'center', borderRadius: 18, backgroundColor: palette.accent },
   sendOff: { opacity: 0.4 },
+  stop: {
+    minWidth: minimumTarget(),
+    minHeight: minimumTarget(),
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: palette.border,
+    backgroundColor: palette.surface,
+  },
+  stopMark: { width: 14, height: 14, borderRadius: 3, backgroundColor: palette.text },
   sendText: { color: palette.onAccent, fontWeight: '600' },
   attach: {
     minWidth: minimumTarget(),
@@ -366,7 +402,7 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.border,
   },
-  secondary: { minHeight: 48, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, backgroundColor: palette.accentTint },
+  secondary: { minHeight: 48, justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, backgroundColor: palette.accentTint },
   secondaryText: { color: palette.accent, fontWeight: '600' },
   backdrop: { flex: 1, backgroundColor: palette.scrim },
   sheet: { backgroundColor: palette.surface, padding: 16, gap: 4, borderTopLeftRadius: 14, borderTopRightRadius: 14 },

@@ -48,6 +48,7 @@ import { ParamsBadge, SkipBadge, TerminalActions } from '../../../ui/TerminalAct
 import { TerminalFallback } from '../../../ui/TerminalFallback';
 import { ReplyComposer } from '../../../ui/ReplyComposer';
 import { cancelReply, editReply, noteChat, noteWorking, retryReply, sendDraft, useReplies } from '../../../ui/replyStore';
+import { useStopAgent } from '../../../ui/useStopAgent';
 import { useKeyboardHeight } from '../../../ui/useKeyboardHeight';
 
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? (v[0] ?? '') : (v ?? ''));
@@ -182,6 +183,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
   // screen, and a second press before the next render finds nothing left to send).
   const action = useTerminalAction(hostKey, id);
   const acknowledge = useAcknowledgeInsertion(hostKey, id);
+  const stop = useStopAgent(hostKey, id, host, t);
   const target = () => {
     const observation = action();
     return observation ? { client, hostKey, terminalId: id, ...observation } : undefined;
@@ -329,6 +331,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
           hostName={hostName}
           photos={!!host?.features?.photo}
           onSend={send}
+          stop={stop}
           onInsertion={acknowledge}
           onTerminal={toTerminal}
           // Each of these says why the Host can't take a reply (connecting, offline, refused,
@@ -474,8 +477,19 @@ const Row = memo(function Row({ row, agent }: { row: ChatRow; agent: string }) {
       return <AgentRow row={row} agent={agent} />;
     case 'tool':
       return <ToolRow row={row} />;
+    case 'stopped':
+      return <StoppedRow />;
   }
 });
+
+function StoppedRow() {
+  const { palette } = useAppearance();
+  return (
+    <Text testID="chat-stopped" style={{ alignSelf: 'center', paddingVertical: 6, color: palette.text2, fontSize: 13 }}>
+      {strings.chat.stopped}
+    </Text>
+  );
+}
 
 function PendingRow({ p, replies }: { p: PendingReply; replies: Replies }) {
   const { palette } = useAppearance();

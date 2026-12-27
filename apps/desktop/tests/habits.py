@@ -80,7 +80,7 @@ def habits(desk):
     # Copy more than fits: drag past the upper edge.
     desk.submit('clear; seq -f "answer %g" 300')
     time.sleep(.8)
-    desk.xd('mousemove', *cell(11, 30), 'mousedown', 1, 'mousemove', *cell(6, 5), 'mousemove', cell(2, 0)[0], 150,
+    desk.xd('mousemove', *cell(11, 30), 'mousedown', 1, 'mousemove', *cell(6, 5), 'mousemove', cell(2, 0)[0], 80,
             'sleep', 1, 'mousemove', *cell(0, 0), 'sleep', '.1', 'mouseup', 1, 'sleep', '.2')
     desk.shot('h-history')
     desk.xd('key', 'ctrl+c', 'sleep', '.4')
@@ -127,7 +127,7 @@ def habits(desk):
     os.kill(pid, signal.SIGKILL)
     time.sleep(3)
     desk.shot('h-dead')
-    desk.click(1320, 212)
+    desk.click(1320, 134)
     def again():
         try:
             return desk.host_pid() != pid

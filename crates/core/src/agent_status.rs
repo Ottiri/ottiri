@@ -179,6 +179,19 @@ impl Tracker {
             && self.set(AgentStatus::Finished)
     }
 
+    /// Claude Code's screen says that it works although the turn was interrupted (it went on with
+    /// a message that waited) or although it asked (the command that "Yes" allowed runs). No
+    /// hook says either.
+    pub fn on_resumed(&mut self) -> bool {
+        self.agent == Some(HookAgent::Claude)
+            && !self.asking
+            && matches!(
+                self.status,
+                Some(AgentStatus::Finished | AgentStatus::NeedsYou)
+            )
+            && self.set(AgentStatus::Working)
+    }
+
     /// Whether a turn is over that `notify` did not report yet: usually it does at once, but
     /// never for `/compact` or a command after `!`.
     pub fn done_unreported(&self) -> bool {
@@ -1841,6 +1854,22 @@ mod tests {
         let a = parse_event_args(&args(&["-", "working", "--stdin"])).unwrap();
         assert!(a.stdin && a.terminal == "-" && a.status == "working" && a.payload.is_none());
         assert!(!parse_event_args(&args(&["-", "working"])).unwrap().stdin);
+    }
+
+    #[test]
+    fn only_claude_resumes_and_only_what_waited() {
+        let mut t = claude();
+        assert!(!t.on_resumed(), "nothing ran");
+        t.on_event(Working).unwrap();
+        assert!(!t.on_resumed(), "it works already");
+        assert!(t.on_input(b"\x1b") && t.on_resumed());
+        t.on_event(NeedsYou).unwrap();
+        assert!(t.on_resumed() && t.status() == Some(Working));
+        t.on_exit();
+        assert!(!t.on_resumed());
+        let mut t = Tracker::new(&spec("codex"));
+        t.on_event(Finished).unwrap();
+        assert!(!t.on_resumed());
     }
 
     #[test]

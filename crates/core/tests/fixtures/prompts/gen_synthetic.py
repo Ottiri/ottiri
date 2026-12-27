@@ -414,7 +414,8 @@ def codex_fixtures(cols):
 # The screens that end with the agent's chat composer; every other one does not.
 COMPOSERS = {"claude-idle", "claude-composer-idle", "claude-composer-working",
              "claude-composer-draft", "codex-composer-idle", "codex-composer-working",
-             "codex-composer-draft", "claude-composer-image", "codex-composer-image"}
+             "codex-composer-draft", "claude-composer-image", "codex-composer-image",
+             "claude-bash-mode"}
 # The composers with an attached image chip, and how many.
 IMAGES = {"claude-composer-image": 1, "codex-composer-image": 1}
 

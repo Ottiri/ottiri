@@ -430,6 +430,20 @@ fn codex_output(output: Option<&Value>) -> (String, bool) {
     }
 }
 
+/// What Claude Code writes in the person's name when its turn is interrupted. Codex's note that
+/// a turn was ([`codex_interrupted`]) becomes the same entry.
+pub const INTERRUPTED: &str = "[Request interrupted by user]";
+
+/// Codex's note that a person ended the turn: Esc, or the "No" of an approval.
+fn codex_interrupted(json: &Value) -> bool {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    s(json, "type").as_deref() == Some("event_msg")
+        && json.get("payload").is_some_and(|p| {
+            s(p, "type").as_deref() == Some("turn_aborted")
+                && s(p, "reason").as_deref() == Some("interrupted")
+        })
+}
+
 fn codex_items(json: &Value) -> Vec<ChatItem> {
     if let Some(m) = crate::codex::message(json) {
         // A user message's images show as one `[image]` each after its text, as Claude's do.
@@ -442,6 +456,9 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
             .chain(std::iter::repeat_n("[image]", m.images))
             .collect();
         return text_item(m.from, &parts.join("\n\n")).into_iter().collect();
+    }
+    if codex_interrupted(json) {
+        return text_item(Speaker::User, INTERRUPTED).into_iter().collect();
     }
     if json.get("type").and_then(Value::as_str) != Some("response_item") {
         return vec![];
@@ -1357,6 +1374,12 @@ mod tests {
         let e = items_from_line(ChatAgent::Codex, &ev("agent_message", "x"), 1, 0);
         assert_eq!(e[0].at_ms, Some(1_767_261_601_000));
         assert_eq!(codex(&ev("token_count", "")), vec![]);
+        // A turn a person ended says so as Claude Code's does; one that failed does not.
+        let aborted = |why: &str| {
+            codex(&json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": why}}))
+        };
+        assert_eq!(aborted("interrupted"), vec![u(INTERRUPTED)]);
+        assert_eq!(aborted("replaced"), vec![]);
         // Shell: `bash -lc` shows its script; exec_command its cmd.
         let shell = rollout_item(
             json!({"type": "function_call", "name": "shell", "call_id": "c1",
@@ -1685,6 +1708,7 @@ mod tests {
             ("result", "Script completed\nWall time 0.2 seconds\nOutput:\nbwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\nexit_code=1", false),
             ("call", "exec", false),
             ("result", "aborted by user after 30.2s", false),
+            ("user", INTERRUPTED, false),
             ("user", "say only word zero", false),
             ("agent", "zero", false),
             ("user", "Run the shell command `./busy.sh 25` and wait until it prints slept (it takes 25 seconds), then reply with only the word done.", false),

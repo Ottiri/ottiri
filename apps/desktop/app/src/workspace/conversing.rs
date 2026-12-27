@@ -7,8 +7,8 @@ use crate::{
     talks::{self, Talks},
 };
 use ottiri_protocol::{
-    cap::{SESSION_STREAM, TERM_SUBMIT},
-    msg::{ChatEntry, ChatItem, SessionPage},
+    cap::{SESSION_STREAM, TERM_STOP, TERM_SUBMIT},
+    msg::{ChatEntry, ChatItem, STOP_NOT_WORKING, SessionPage},
 };
 use slint::platform::WindowEvent;
 
@@ -22,6 +22,9 @@ const PLACED: Duration = Duration::from_millis(20);
 
 /// New rows have their places after this long.
 const LAID_OUT: Duration = Duration::from_millis(50);
+
+/// A Stop that changed nothing can be pressed again after this long.
+const STOPPED: Duration = Duration::from_secs(5);
 
 const PICTURE: &str = "A picture goes in through the terminal: press Escape, then Ctrl+V, and write your message there.";
 
@@ -46,8 +49,13 @@ pub(super) struct Conversing {
     can: Option<Key>,
     /// The session whose draft is in the box.
     typing: Option<Key>,
-    /// What each Host offers: conversations, and replies. Kept while it is offline.
-    offers: HashMap<String, (bool, bool)>,
+    /// What each Host offers: conversations, replies, and to stop an agent. Kept while it is
+    /// offline.
+    offers: HashMap<String, (bool, bool, bool)>,
+    /// The turn on the screen that can be stopped: its session, and since when it works.
+    works: Option<(Key, u64)>,
+    /// The turn that was told to stop, and why it was not.
+    stopped: Option<((Key, u64), String)>,
     /// Sessions whose Host was asked about replies and has not answered.
     asking: HashSet<Key>,
     /// The next question is due.
@@ -90,7 +98,8 @@ impl App {
             let has = |cap: &str| host.status.daemon_capabilities.iter().any(|it| it == cap);
             // The window that owns the connection can be older than this one.
             let asks = has(SESSION_STREAM) && self.hosts.takes_conversations(&host.status.host);
-            let offer = (asks, asks && has(TERM_SUBMIT));
+            let stops = asks && has(TERM_STOP) && self.hosts.takes_stops(&host.status.host);
+            let offer = (asks, asks && has(TERM_SUBMIT), stops);
             talk.offers.insert(host.status.host.clone(), offer);
         }
         let find = |key: &Key| hosts.iter().find(|host| host.status.host == key.0);
@@ -114,7 +123,7 @@ impl App {
             list.find(|info| info.terminal == key.1)
         });
         let offer = active.as_ref().and_then(|key| talk.offers.get(&key.0));
-        let (reads, replies) = offer.copied().unwrap_or_default();
+        let (reads, replies, stops) = offer.copied().unwrap_or_default();
         // A connection that starts has no list for a moment. The session stays as it was.
         let known = host.is_some_and(|host| host.status.usable() && host.terminals.is_some());
         let can = match info {
@@ -129,6 +138,19 @@ impl App {
         let was = ui.get_conversing();
         ui.set_conversing(chosen);
         let key = key.filter(|_| chosen);
+        let works = info.filter(|info| {
+            stops
+                && online
+                && info.exit_code.is_none()
+                && info.permission_prompt.is_none()
+                && info.agent_status == Some(AgentStatus::Working)
+        });
+        let works = works.and_then(|info| info.status_at_ms);
+        talk.works = key.clone().zip(works);
+        if talk.stopped.as_ref().map(|it| &it.0) != talk.works.as_ref() {
+            talk.stopped = None;
+        }
+        self.show_stop(&talk);
 
         if talk.typing != key {
             talk.typing = key.clone();
@@ -460,6 +482,60 @@ impl App {
     pub(super) fn close_talks(&self) {
         if let Err(error) = self.talk.borrow_mut().talks.close() {
             eprintln!("Drafts are not saved: {error}");
+        }
+    }
+
+    /// The button beside the box, and why it did nothing.
+    fn show_stop(&self, talk: &Conversing) {
+        let (text, why) = match (&talk.works, &talk.stopped) {
+            (None, _) => ("", ""),
+            (_, None) => ("Stop", ""),
+            (_, Some((_, why))) if why.is_empty() => ("Stopping…", ""),
+            (_, Some((_, why))) => ("Stop", why.as_str()),
+        };
+        self.ui.set_talk_stop(text.into());
+        self.ui.set_talk_stop_why(why.into());
+    }
+
+    /// Stop what the agent on the screen works on. The Host refuses when it is at something else.
+    pub(super) fn stop_agent(&self) {
+        self.activity();
+        let mut talk = self.talk.borrow_mut();
+        let Some(turn) = talk.works.clone() else {
+            return;
+        };
+        if talk.stopped.as_ref().is_some_and(|it| it.1.is_empty()) {
+            return;
+        }
+        talk.stopped = Some((turn.clone(), String::new()));
+        self.show_stop(&talk);
+        drop(talk);
+        let ((host, id), at) = turn.clone();
+        let asked = turn.clone();
+        self.hosts.stop(&host, id, at, move |result| {
+            // That it is over is what the status says too, in a moment.
+            if let Err(error) = result
+                && error.message != STOP_NOT_WORKING
+            {
+                let why = format!("Not stopped: {}", label(&error.message));
+                post(move |app| app.not_stopped(&asked, why));
+            }
+        });
+        slint::Timer::single_shot(STOPPED, move || {
+            post(move |app| {
+                app.not_stopped(&turn, "It still works. Stop it in the terminal.".into())
+            });
+        });
+    }
+
+    fn not_stopped(&self, turn: &(Key, u64), why: String) {
+        let mut talk = self.talk.borrow_mut();
+        if let Some((asked, said)) = &mut talk.stopped
+            && asked == turn
+            && said.is_empty()
+        {
+            *said = why;
+            self.show_stop(&talk);
         }
     }
 

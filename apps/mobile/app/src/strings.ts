@@ -267,6 +267,14 @@ export const strings = {
       dismiss: 'Dismiss',
     },
     // Replies from the Chat View.
+    stopped: 'Stopped by you',
+    stop: {
+      a11y: (agent: string) => `Stop ${agent}`,
+      stopping: (agent: string) => `Stopping ${agent}`,
+      stillWorks: 'The agent is still working. Stop it in Terminal View.',
+      notNow: 'The agent shows something else right now. Stop it in Terminal View.',
+      failed: 'Not stopped. Try again.',
+    },
     reply: {
       placeholder: (agent: string) => `Reply to ${agent}`,
       send: 'Send',

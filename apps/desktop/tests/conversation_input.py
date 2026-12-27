@@ -21,6 +21,10 @@ QUESTION = {'questions': [{'question': 'Which database should the service use?',
 SCRIPT = '''for f in one two three; do
 mkdir -p out/$f
 touch out/$f/done
+touch out/$f/first
+touch out/$f/second
+touch out/$f/third
+touch out/$f/fourth
 done
 git status --short | head -20
 ls out
@@ -50,7 +54,7 @@ def questions(desk, talks, project, untrusted):
         'writebig': ('Write', {'file_path': str(project/'big.py'),
                                'content': '\n'.join(f'line_{n} = "value number {n}"' for n in range(60))}),
         # A variable: Claude offers Yes and No, which both fit into its small terminal.
-        'fourlines': ('Bash', {'command': 'f=four\nmkdir made\ntouch made/two\ntouch made/three\ntouch made/$f', 'description': 'Make a folder'}),
+        'fourlines': ('Bash', {'command': 'f=four\nmkdir made\ntouch made/two\ntouch made/three\ntouch made/five\ntouch made/six\ntouch made/seven\ntouch made/$f', 'description': 'Make a folder'}),
         'sevenlines': ('Bash', {'command': SCRIPT, 'description': 'Make three folders'}),
     }
 
@@ -95,7 +99,8 @@ def questions(desk, talks, project, untrusted):
     # A reply of three lines takes room from the question, and gives it back.
     desk.xd('key', 'shift+Return', 'shift+Return', 'sleep', '.5')
     desk.shot('small-options-lines')
-    assert question() == end, 'the question went back to its start'
+    # The card has less around it now. Below the last line is its empty edge.
+    assert desk.ink(350, 297, 270, 9) == 0, 'the question went back to its start'
     desk.xd('key', 'BackSpace', 'BackSpace', 'sleep', '.5')
     assert question() == end, 'the question went back to its start'
     # Back from another view, the box still says that the question can be answered here.
@@ -178,12 +183,12 @@ def typing(desk, talks):
     talks.finished(claude, 'lookaround')
     time.sleep(1.5)
     desk.shot('button')
-    opened = lambda: desk.ink(500, 490, 330, 180)
+    opened = lambda: desk.ink(500, 412, 330, 180)
     before = opened()
-    ring = desk.ink(496, 462, 330, 28)
+    ring = desk.ink(496, 384, 330, 28)
     for _ in range(6):
         desk.xd('key', 'shift+Tab', 'sleep', '.2')
-        if desk.ink(496, 462, 330, 28) != ring:
+        if desk.ink(496, 384, 330, 28) != ring:
             break
     desk.xd('key', 'space', 'sleep', '.4')
     during = opened()
@@ -303,7 +308,7 @@ def earlier(desk, talks):
         # Lines of different length: they are the same only when nothing moved.
         lines = lambda: [desk.ink(500, y, 330, 10) for y in range(300, 690, 10)]
         before = lines()
-        desk.click(570, 222)
+        desk.click(570, 144)
         time.sleep(1)
         desk.shot(f'earlier-{n}')
         assert lines() == before, 'the reader is somewhere else'
@@ -313,12 +318,12 @@ def earlier(desk, talks):
 
 
 # In the 1440x900 window: a word of the first message, and the button of the question.
-WORD = (536, 250)
+WORD = (536, 172)
 OPEN = (566, 742)
-TRUST_OPEN = (590, 462)
+TRUST_OPEN = (590, 384)
 # In the 720x498 window.
-SMALL_OPEN = (413, 406)
-SMALL_YES = (491, 364)
+SMALL_OPEN = (413, 382)
+SMALL_YES = (491, 340)
 SMALL_GATE = (462, 450, 184, 24)
 PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier'
 

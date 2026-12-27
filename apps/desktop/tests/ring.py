@@ -791,7 +791,7 @@ def changes(tmp, viewer, daemon, shots):
         wait_for((work/'done').exists, 'end of the output', second)
         time.sleep(4)
         one.shot('c1-after-handover')
-        one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
+        one.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
         one.xd('key', 'ctrl+c')
         text = wait_for(lambda: sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True,
                                        capture_output=True).stdout, 'the copied screen', second)
@@ -907,6 +907,7 @@ def phone(tmp, viewer, daemon, shots):
         one.ring(page=False)
         code = shown('p2-code')
         assert code != withdrawn
+        (steps/'stop').touch()
         device = scan(code, steps)
         wait_for((steps/'paired').exists, 'paired phone', device, one.window)
         wait_for(lambda: one.members() == 3, 'the phone in the Ring', one.window)
@@ -915,6 +916,8 @@ def phone(tmp, viewer, daemon, shots):
         wait_for((steps/'typed').exists, 'the phone in the session', device, one.window)
         wait_for(lambda: any('asked from the phone' in text for text in Model.prompts), 'the question at the agent', device)
         print('PASS: a phone scans the code, sees the agent and asks it something')
+        wait_for((steps/'stopped').exists, 'the Stop from the phone', device, one.window)
+        print('PASS: a phone stops what the agent works on')
 
         one.click(906, 370)
         one.shot('p4-remove')
@@ -1150,7 +1153,7 @@ def hosted(tmp, viewer, daemon, shots):
         time.sleep(12)
 
         def screen():
-            one.xd('mousemove', 350, 205, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
+            one.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
             one.xd('key', 'ctrl+c', 'sleep', '.3')
             text = sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True, capture_output=True).stdout
             return [int(number) for number in re.findall(r'^(\d+)\s*$', text, re.M)]

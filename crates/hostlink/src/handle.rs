@@ -1976,6 +1976,21 @@ impl HostHandle {
         );
     }
 
+    /// Stop the turn of the agent in `terminal` whose working status is stamped `status_at_ms`.
+    /// The Daemon refuses when the agent is not at that any more.
+    pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
+        self.gated(
+            ClientMsg::TermStop {
+                terminal,
+                status_at_ms,
+            },
+            &[ottiri_protocol::cap::TERM_STOP],
+            "this Daemon does not stop an agent; stop it in the terminal",
+            None,
+            w,
+        );
+    }
+
     /// Follow the conversation of agent Terminal `terminal` as `follower`: `sink` gets its
     /// newest page and then what is added, until [`Self::conversation_unfollow`] or
     /// [`crate::ConversationSink::ended`]. `w` hears once whether that worked.

@@ -150,9 +150,10 @@ impl From<String> for Failure {
 }
 
 pub fn run_pair(opts: &Opts, paths: &Paths) -> i32 {
-    crate::server::block_exit_signals();
     let cancel = Arc::new(AtomicBool::new(false));
-    if let Err(error) = crate::server::watch_pair_signals(cancel.clone()) {
+    if let Err(error) = crate::server::catch_exit_signals()
+        .and_then(|signals| crate::server::watch_pair_signals(signals, cancel.clone()))
+    {
         eprintln!("ottirid: cannot watch Pair cancellation: {error}");
         return 1;
     }

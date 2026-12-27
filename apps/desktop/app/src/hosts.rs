@@ -819,6 +819,21 @@ impl Hosts {
         }
     }
 
+    /// Stop the turn an agent works on since `status_at`. Refused when it is at something else.
+    pub fn stop(
+        &self,
+        host: &str,
+        id: Uuid,
+        status_at: u64,
+        done: impl FnOnce(Result<(), HostError>) + Send + 'static,
+    ) {
+        let done = move |reply: Result<serde_json::Value, HostError>| done(reply.map(|_| ()));
+        match self.host(host) {
+            Ok(host) => host.term_stop(id, status_at, Box::new(done)),
+            Err(error) => done(Err(error)),
+        }
+    }
+
     /// Follow the conversation of a session as `follower`, a new id each time. `heard` runs on
     /// another thread, in order.
     pub fn converse(
@@ -847,6 +862,11 @@ impl Hosts {
     /// Whether conversations of this Host can be asked for over its connection.
     pub fn takes_conversations(&self, host: &str) -> bool {
         self.host(host).is_ok_and(|host| host.conversations())
+    }
+
+    /// Whether an agent of this Host can be stopped over its connection.
+    pub fn takes_stops(&self, host: &str) -> bool {
+        self.host(host).is_ok_and(|host| host.stops())
     }
 
     pub fn stop_conversing(&self, (host, id): &(String, Uuid), follower: Uuid) {

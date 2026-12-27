@@ -1,0 +1,10 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": false,
+  "source": "recorded 2026-12-26: what ottirid sent a window from a Terminal of this size, with a temporary home and a model server on loopback; \"/config theme\" pasted",
+  "expect": null,
+  "composer": false
+}

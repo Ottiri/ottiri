@@ -67,7 +67,7 @@ mod session_stream;
 pub use role::Role;
 mod signals;
 pub(crate) use signals::watch_pair_signals;
-pub use signals::{block_exit_signals, watch_exit_signals};
+pub use signals::{catch_exit_signals, watch_exit_signals};
 mod size;
 #[doc(hidden)]
 mod terminal;

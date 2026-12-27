@@ -235,6 +235,16 @@ pub enum ClientMsg {
         prompt: u64,
         option: u32,
     },
+    /// Stop the turn that the agent of Terminal `terminal` works on: the Daemon types Esc,
+    /// without taking the Terminal's size. `status_at_ms` is the `statusAtMs` of the working
+    /// status the person saw; a later one of the same turn does not matter. Refused with
+    /// [`STOP_NOT_WORKING`] when that work is over (nothing is typed into a later turn, a prompt
+    /// or an idle agent), with [`STOP_NOT_NOW`] when the screen shows something over the
+    /// agent's input that Esc would close instead. Answers `null` once the key is queued; the
+    /// status and the conversation tell the rest. Messages that wait in the agent are its next
+    /// turn. Gated on the `term.stop` capability.
+    #[serde(rename = "term.stop", rename_all = "camelCase")]
+    TermStop { terminal: Uuid, status_at_ms: u64 },
     /// Reply to agent Terminal `terminal` from the Chat View: the Daemon
     /// holds the reply in the Terminal's reply queue and types it (`text`, checked and
     /// normalized by [`submit_text`]) into the agent's chat composer as one bracketed paste,
@@ -617,6 +627,11 @@ pub const PROMPT_ANSWERED: &str = "already answered";
 /// prompt has none).
 pub const PROMPT_NO_OPTION: &str = "no such option";
 
+/// The refusal of a `term.stop` whose turn is over, or of an agent that waits for the person.
+pub const STOP_NOT_WORKING: &str = "the agent is not working on that any more";
+/// The refusal of a `term.stop` while the agent's input is not on its screen.
+pub const STOP_NOT_NOW: &str = "the agent shows something else; stop it in the terminal";
+
 /// The most characters (Unicode scalar values) of a [`PermissionPrompt`]'s text.
 pub const PROMPT_TEXT_MAX_CHARS: usize = 500;
 /// The most options a [`PermissionPrompt`] lists (one key each: `1` to `9`).
@@ -986,6 +1001,7 @@ const CLIENT_TYPES: &[&str] = &[
     "session.page",
     "session.unsubscribe",
     "term.answer",
+    "term.stop",
     "term.submit",
     "term.submit-status",
     "term.submit-cancel",
@@ -2652,6 +2668,26 @@ mod tests {
         );
         assert_eq!(decode_inbound(&b).unwrap(), Inbound { id: Some(9), msg });
         assert!(CLIENT_TYPES.contains(&"term.answer"));
+    }
+
+    #[test]
+    fn term_stop_golden_roundtrip() {
+        let id = Uuid::parse_str("00000000-0000-0000-0000-000000000007").unwrap();
+        let msg = ClientMsg::TermStop {
+            terminal: id,
+            status_at_ms: 1_700_000_000_123,
+        };
+        let b = body(encode_msg(&msg, Some(9)).unwrap());
+        assert_eq!(
+            String::from_utf8(b.clone()).unwrap(),
+            r#"{"id":9,"t":"term.stop","terminal":"00000000-0000-0000-0000-000000000007","statusAtMs":1700000000123}"#
+        );
+        assert_eq!(decode_inbound(&b).unwrap(), Inbound { id: Some(9), msg });
+        assert!(CLIENT_TYPES.contains(&"term.stop"));
+        assert!(crate::CAPABILITIES.contains(&crate::cap::TERM_STOP));
+        // Which work it means is never left out.
+        let raw = json!({"t":"term.stop","id":5,"terminal":id});
+        assert!(decode_inbound(raw.to_string().as_bytes()).is_err());
     }
 
     #[test]

@@ -85,6 +85,7 @@ pub(crate) fn msg_name(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionPage { .. } => "session.page",
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
+        ClientMsg::TermStop { .. } => "term.stop",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
         ClientMsg::TermSubmitCancel { .. } => "term.submit-cancel",
@@ -317,9 +318,10 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         ClientMsg::SessionSubscribe { .. }
         | ClientMsg::SessionPage { .. }
         | ClientMsg::SessionUnsubscribe { .. } => Ok(()),
-        // A Mobile answers the prompts of the agent Terminals it sees (`listed`), and replies
-        // to their chats, asks after its replies and takes them back.
+        // A Mobile answers the prompts of the agent Terminals it sees (`listed`), stops their
+        // turns, replies to their chats, asks after its replies and takes them back.
         ClientMsg::TermAnswer { .. }
+        | ClientMsg::TermStop { .. }
         | ClientMsg::TermSubmit { .. }
         | ClientMsg::TermSubmitStatus { .. }
         | ClientMsg::TermSubmitCancel { .. }
@@ -728,6 +730,10 @@ pub(crate) mod tests {
                 prompt: 1,
                 option: 0,
             },
+            ClientMsg::TermStop {
+                terminal: t,
+                status_at_ms: 1,
+            },
             ClientMsg::TermSubmit {
                 terminal: t,
                 reply: t,
@@ -828,6 +834,7 @@ pub(crate) mod tests {
                 ClientMsg::DesktopRingAdminCheck { .. } => 33,
                 ClientMsg::TermControlRemoved { .. } => 34,
                 ClientMsg::TermControlSent { .. } => 35,
+                ClientMsg::TermStop { .. } => 36,
             };
             assert!(seen.insert(kind), "two samples of {}", msg_name(&m));
             let e = check(Role::Peer, &ctx, &m).unwrap_err();
@@ -836,7 +843,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(&m).unwrap();
             assert_eq!(wire["t"], msg_name(&m), "{wire}");
         }
-        assert_eq!(seen.len(), 36, "a variant has no sample");
+        assert_eq!(seen.len(), 37, "a variant has no sample");
     }
 
     #[test]
@@ -1266,6 +1273,10 @@ pub(crate) mod tests {
                 terminal: t,
                 prompt: 1,
                 option: 0,
+            },
+            ClientMsg::TermStop {
+                terminal: t,
+                status_at_ms: 1,
             },
             // Replies too, and asking after them or taking them back.
             ClientMsg::TermSubmit {

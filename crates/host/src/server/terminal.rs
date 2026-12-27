@@ -1,6 +1,8 @@
 //! One Terminal: a PTY process plus its reader, waiter and input threads, its screen state
 //! and the connections attached to it.
 
+mod stop;
+
 use super::outbox::Outbox;
 use super::prompt_cell::{Outcome, PromptCell, Read as PromptRead};
 use super::registry::{frame, now_ms, Daemon, Registry};
@@ -382,7 +384,7 @@ pub(crate) enum Input {
     Submit(Box<Submit>),
 }
 
-/// A guarded prompt answer ([`Input::Keys`]).
+/// A guarded prompt answer or Stop ([`Input::Keys`]).
 pub(crate) struct Keys {
     pub data: Vec<u8>,
     /// Writes what the PTY takes now if the sender still may: the refusal ([`REVOKED`]), or
@@ -688,19 +690,19 @@ impl Typing {
 }
 
 /// Whether the agent completes `text`'s last word: one that starts with `@` (`look at @read`)
-/// or `$` (Codex's skills), or a slash command that is all of the text (`/clear`). Typed as it
+/// or `$` (Codex's skills), or the last of a slash command (`/clear`, `/add-dir /tmp`). Typed as it
 /// is, the caret stays in that word: Claude Code opens its file menu for it a frame or more
 /// later, Codex at once (one that matches nothing too), both their command menu at once, and
 /// Enter would pick from the menu. Typed with a space after it, the word is closed: Enter sends
 /// the text as typed and both drop the space
 /// (`claude-2.1.337-at-read-space`, `codex-0.174.0-at-read-space`, `*-command-space`).
-/// A few commands open a menu of their arguments after the space (`/mcp` and `/goal` of Claude
-/// Code): that menu keeps Enter back, as any other does.
+/// A few commands list their arguments after the space: `prompt::composer_on` knows the lists
+/// that Enter picks nothing from. Any other keeps Enter back.
 /// A bare mark is no such word: nothing is added after it.
 fn ends_in_completion(text: &str) -> bool {
     let word = text.rsplit(char::is_whitespace).next().unwrap_or("");
-    word.len() > 1
-        && (word.starts_with(['@', '$']) || (word.starts_with('/') && word.len() == text.len()))
+    let command = text.starts_with('/') && text.len() > 1 && !text.contains(['\n', '\r']);
+    (word.len() > 1 && word.starts_with(['@', '$'])) || (command && !word.is_empty())
 }
 
 /// What a reply's paste carries for its text: the text, with a space after a final word the
@@ -1005,7 +1007,7 @@ fn write_keys(w: &mut dyn PtyIn, mut k: Keys, sleep: &dyn Fn(Duration)) -> std::
         let rest = k.data[off..].to_vec();
         match (k.gate)(&mut || w.write_now(&rest)) {
             Err(e) if off == 0 => {
-                crate::log!("INFO", "a prompt answer was not typed: {e}");
+                crate::log!("INFO", "a key was not typed: {e}");
                 return Ok(());
             }
             Err(_) => {
@@ -1017,10 +1019,7 @@ fn write_keys(w: &mut dyn PtyIn, mut k: Keys, sleep: &dyn Fn(Duration)) -> std::
                 waited = Duration::ZERO;
             }
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
-                crate::log!(
-                    "INFO",
-                    "a prompt answer was not typed: {SUBMIT_NO_NONBLOCK}"
-                );
+                crate::log!("INFO", "a key was not typed: {SUBMIT_NO_NONBLOCK}");
                 return Ok(());
             }
             Ok(Err(e))
@@ -1036,10 +1035,7 @@ fn write_keys(w: &mut dyn PtyIn, mut k: Keys, sleep: &dyn Fn(Duration)) -> std::
                 waited += SUBMIT_WAIT;
             }
             Ok(_) => {
-                crate::log!(
-                    "WARN",
-                    "a prompt answer was not typed: the terminal takes no input"
-                );
+                crate::log!("WARN", "a key was not typed: the terminal takes no input");
                 return Ok(());
             }
         }
@@ -1135,6 +1131,9 @@ pub(crate) struct Terminal {
     /// Claude Code was given input that may have refused a permission question. No hook says
     /// so: its screen does ([`claude_refused_on`]). Until it reports anything but needs you.
     refusing: AtomicBool,
+    /// Claude Code's turn was interrupted by a key: what its screen says next is watched for a
+    /// moment. Taken before the screen.
+    interruption: Mutex<Option<stop::Interrupted>>,
     /// Output read from the PTY that the screen has not taken yet.
     unfed: AtomicU64,
     /// The screen model holds back the start of a character the last read ended inside of
@@ -1206,6 +1205,9 @@ pub(crate) struct StatusCell {
     /// Every stamp is above this: the last stamp of the run this one replaced.
     floor: u64,
     completion_attention: Option<CompletionAttention>,
+    /// The stamp the current turn began with, while there is one: a question and its answer
+    /// belong to it.
+    turn_from: Option<u64>,
 }
 
 impl StatusCell {
@@ -1215,7 +1217,13 @@ impl StatusCell {
             at_ms: None,
             floor,
             completion_attention: None,
+            turn_from: None,
         }
+    }
+
+    /// Whether the turn that was seen at the status stamped `at` still goes on.
+    fn same_turn(&self, at: u64) -> bool {
+        self.turn_from.is_some_and(|from| at >= from) && at <= self.last_stamp()
     }
 
     /// Pass on a [`Tracker`] method's result; a change is stamped with `now`, or just after
@@ -1230,6 +1238,10 @@ impl StatusCell {
                 });
             }
             self.at_ms = Some(now.max(self.last_stamp() + 1));
+            self.turn_from = match self.tracker.status() {
+                Some(AgentStatus::Working | AgentStatus::NeedsYou) => self.turn_from.or(self.at_ms),
+                _ => None,
+            };
         }
         changed
     }
@@ -1522,6 +1534,7 @@ pub(crate) fn spawn_with(
         starting: AtomicBool::new(true),
         done_at: AtomicU64::new(0),
         refusing: AtomicBool::new(false),
+        interruption: Mutex::new(None),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
     });
@@ -1919,7 +1932,7 @@ impl Terminal {
     /// What the screen says about input before it is written: whether it may refuse Claude
     /// Code's permission question, and whether Codex's composer is empty, so that Enter sends
     /// nothing. Empty counts only on a screen that had time to show what was typed.
-    fn before_input(&self, data: &[u8], may_answer: bool) {
+    fn before_input(&self, d: &Daemon, data: &[u8], may_answer: bool) {
         if !may_answer {
             return;
         }
@@ -1931,6 +1944,8 @@ impl Terminal {
             HookAgent::Claude => {
                 if self.agent_status() == Some(AgentStatus::NeedsYou) || s.read().0.is_some() {
                     self.refusing.store(true, Ordering::SeqCst);
+                    drop(g);
+                    self.watch_answered(d);
                 }
             }
             HookAgent::Codex if data.contains(&b'\r') => {
@@ -2132,6 +2147,9 @@ impl Terminal {
             self.refusing.store(true, Ordering::SeqCst);
             keys
         };
+        if self.status.lock().unwrap().tracker.agent() == Some(HookAgent::Claude) {
+            self.watch_answered(d);
+        }
         // A Codex answer key also says the turn goes on.
         self.note_input(d, &keys);
         self.publish_prompt(d);
@@ -2885,6 +2903,10 @@ impl Terminal {
             c.stamp(changed, now_ms()).then(|| c.listed())
         };
         if let Some((status, stamp)) = changed {
+            // Only Claude Code's turn ends by a key here.
+            if status == Some(AgentStatus::Finished) {
+                self.watch_interrupted(d, stamp, None);
+            }
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
         }
@@ -3430,7 +3452,7 @@ impl Terminal {
             }
         };
         self.finish_query_replies(reply_stage);
-        self.before_input(&bytes, may_answer);
+        self.before_input(d, &bytes, may_answer);
         let spent = {
             let mut p = self.prompt.lock().unwrap();
             let g = self.input.lock().unwrap();
@@ -3983,6 +4005,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         starting: AtomicBool::new(true),
         done_at: AtomicU64::new(0),
         refusing: AtomicBool::new(false),
+        interruption: Mutex::new(None),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
     };
@@ -5166,7 +5189,10 @@ mod status_tests {
             ("/clear", "/clear "),
             ("/unknown", "/unknown "),
             ("/clear ", "/clear "),
-            ("/review the names", "/review the names"),
+            ("/review the names", "/review the names "),
+            ("/add-dir /tmp", "/add-dir /tmp "),
+            ("/tmp\nis full", "/tmp\nis full"),
+            ("!echo hi", "!echo hi"),
             ("see /clear", "see /clear"),
             ("/", "/"),
         ] {

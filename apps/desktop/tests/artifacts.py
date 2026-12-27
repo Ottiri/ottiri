@@ -18,7 +18,7 @@ from links import Opened, follow
 from workspace import ARTIFACTS, Desk, cell, folders
 
 # The buttons of the bar over the terminal: of the long title, and then of the short one.
-DISMISS, OPEN = (1168, 220), (905, 220)
+DISMISS, OPEN = (1168, 142), (905, 142)
 PUBLISH = 'ottiri_artifact_publish'
 
 

@@ -1,5 +1,5 @@
 """What a Host says about the real Claude Code and Codex CLIs where no hook reports it: a refused
-permission question, Enter with nothing to send, the question whether to trust a folder, replies
+permission question, a turn that is stopped, Enter with nothing to send, the question whether to trust a folder, replies
 that wait until Codex can take them, and replies that open a completion menu.
 
 Drives a private Host over its own socket, without a window. A model server on this machine
@@ -31,7 +31,7 @@ class Host:
 
     def __init__(self, tmp, daemon):
         self.tmp, self.said, self.printed, self.answers, self.count = tmp, {}, {}, {}, 0
-        self.sessions = {}
+        self.sessions, self.since = {}, {}
         for name in ('home', 'runtime'):
             (tmp/name).mkdir(mode=0o700)
         self.trusted, self.unknown = tmp/'riverbank', tmp/'unknown'
@@ -76,6 +76,7 @@ class Host:
             message = json.loads(body)
             if message['t'] == 'terminals':
                 for info in message['list']:
+                    self.since[info['terminal']] = info.get('statusAtMs')
                     self.sessions[info['terminal']] = info['spec'].get('sessionId')
                     said = self.said.setdefault(info['terminal'], [])
                     now = info.get('agentStatus'), info.get('permissionPrompt')
@@ -140,6 +141,18 @@ class Host:
             raise TimeoutError(f'{what or text}: {self.reply(id, reply)}') from None
         log = (self.tmp/'host.log').read_text(errors='replace').splitlines()
         assert sum(reply in line and 'Enter written' in line for line in log) == 1, (text, 'one Enter')
+
+    def stop(self, id, since=None):
+        """Asks for a Stop as the button does. Returns why it was refused."""
+        self.count += 1
+        number = self.count
+        self.send({'t': 'term.stop', 'terminal': id, 'statusAtMs': since or self.since[id], 'id': number})
+        return wait_for(lambda: self.answers.get(number), 'the Stop', self.process).get('err')
+
+    def conversation(self, id):
+        """What the agent keeps of the conversation, one line per entry."""
+        files = [*self.tmp.glob('home/.claude/projects/*/*.jsonl'), *self.tmp.glob('home/.codex/sessions/**/*.jsonl')]
+        return [line for file in files if (self.sessions[id] or '?') in file.name for line in file.read_text().splitlines()]
 
     def close(self, raw=None):
         for id, printed in list(self.printed.items()) if raw else ():
@@ -266,6 +279,81 @@ def refused_codex(host, size):
     print(f'PASS: "No" to Codex ends its turn, "Yes" does not ({size[0]} columns)', flush=True)
 
 
+def stops_agent(host, size, agent, mark):
+    """The Stop of the Conversation ends the turn that is meant, and nothing else."""
+    id = host.start(agent, host.trusted, size)
+    name = f'{agent}, {size[0]} columns'
+
+    def working(what):
+        host.until(id, 'working', f'{name}: {what}')
+        time.sleep(1.2)
+
+    host.sent(id, 'hello')
+    host.until(id, 'finished', f'{name}: the first turn')
+    time.sleep(.5)
+    assert host.stop(id), f'{name}: an idle agent was stopped'
+
+    # At once: Claude Code puts the message back into its input, where it would be in the way.
+    host.sent(id, 'slow work\nof two lines')
+    working('the turn')
+    old = host.since[id]
+    assert host.stop(id, old - 1), f'{name}: another turn was stopped'
+    assert (why := host.stop(id)) is None, (name, why, host.seen(id))
+    host.until(id, 'finished', f'{name}: the stopped turn', 3)
+    time.sleep(1.5)
+    assert host.status(id) == 'finished', (name, host.seen(id))
+    host.sent(id, 'say this next', f'{name}: the next message', 4)
+    host.until(id, 'finished', f'{name}: the next turn')
+    said = [line for line in host.conversation(id) if 'say this next' in line]
+    assert said and not any('of two lines' in line and 'say this next' in line for line in said), name
+
+    # The turn of the message before is over: a Stop that was meant for it does nothing.
+    host.sent(id, 'slow again')
+    working('the turn after')
+    assert host.stop(id, old), f'{name}: the wrong turn was stopped'
+    # A message that waits is what the agent does next. That is a turn like any other.
+    host.sent(id, 'slow, the second')
+    host.sent(id, 'slow, the third', f'{name}: a third message')
+    assert (why := host.stop(id)) is None, (name, why, host.seen(id))
+    time.sleep(2.2)
+    assert host.status(id) == 'working', (name, host.seen(id))
+    host.until(id, 'finished', f'{name}: the messages that waited', 25)
+
+    # A list over the input would only be closed by the key.
+    host.sent(id, 'slow once more')
+    working('the last turn')
+    host.keys(id, '/mo')
+    time.sleep(1)
+    assert 'terminal' in (host.stop(id) or ''), f'{name}: over a list'
+    host.until(id, 'finished', f'{name}: its end')
+    host.keys(id, *'\x7f' * 3)
+    time.sleep(1)
+
+    # After an answer, the note is in the conversation. A command that runs ends too.
+    host.sent(id, 'please run-it-long')
+    host.until(id, 'needs-you', f'{name}: the question')
+    wait_for(lambda: (host.said[id][-1][1] or {}).get('options'), f'{name}: its answers', host.process)
+    assert host.stop(id), f'{name}: the question was answered'
+    time.sleep(1)
+    host.keys(id, '1' if agent == 'claude' else 'y')
+    working('the command')
+    before = sum(mark in line for line in host.conversation(id))
+    assert (why := host.stop(id)) is None, (name, why, host.seen(id))
+    host.until(id, 'finished', f'{name}: the stopped command', 4)
+    wait_for(lambda: sum(mark in line for line in host.conversation(id)) > before, f'{name}: the note', host.process)
+    time.sleep(1.5)
+    assert host.status(id) == 'finished' and not (host.trusted/'made-too-long').exists(), name
+    print(f'PASS: Stop ends what {agent} works on, and only that ({size[0]} columns)', flush=True)
+
+
+def stops(host, size):
+    stops_agent(host, size, 'claude', '[Request interrupted by user')
+
+
+def stops_codex(host, size):
+    stops_agent(host, size, 'codex', '"turn_aborted"')
+
+
 def completions(host, size):
     """What a completion menu could take over is sent as written, once, and the next message goes out."""
     (host.trusted/'README.md').write_text('hello\n')
@@ -353,6 +441,24 @@ def completions(host, size):
             host.keys(id, '\x05', '\x15')
             wait_for(lambda: host.reply(id, reply) == 'sent', 'the reply after it', host.process)
             came(asked, 'the reply after it')
+        # These list what can follow them, and Enter sends them as they are.
+        lists = [('/config theme', b'theme'), ('!echo said-by-the-shell', b'said-by-the-shell')]
+        if agent == 'codex':
+            lists = [('/mcp', b'MCP Tools'), ('/goal', b'objective'), lists[1]]
+        for text, shown in lists:
+            start = len(host.printed[id])
+            host.sent(id, text)
+            shows(shown, start)
+            # Codex does not report the end of a shell command: the Host waits 3 s for that.
+            time.sleep(1)
+            wait_for(lambda: host.status(id) != 'working', f'the end of {text}', host.process, seconds=8)
+            prompt(f'the one after {text.split()[0][1:]}')
+        if agent == 'claude':
+            host.sent(id, '/add-dir /tmp')
+            shows(b'Adding')
+            time.sleep(1)
+            host.keys(id, ESC)
+            prompt('the one after the folder')
         # What the command shows has the keys until it is closed.
         start = len(host.printed[id])
         host.sent(id, '/status')
@@ -556,7 +662,7 @@ def replies(host, size):
     print(f'PASS: a reply reaches Codex only in its empty composer ({size[0]} columns)', flush=True)
 
 
-PARTS = refused, refused_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions
+PARTS = refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions
 
 
 def main():
@@ -568,7 +674,7 @@ def main():
     for size in (100, 30), (60, 40):
         with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
             host = Host(Path(tmp), args.daemon.resolve(strict=True))
-            Model.commands = {'run-it': 'touch made-by-codex',
+            Model.commands = {'run-it-long': 'for n in 1 2 3 4 5 6 7 8 9; do sleep 1; done; touch made-too-long', 'run-it': 'touch made-by-codex',
                               **{f'run-long-{n}': f'sleep 6; touch made-long-{n}' for n in range(3)},
                               'new-file': ('Write', {'file_path': str(host.trusted/'never-made'), 'content': 'x'}),
                               'web-page': ('WebFetch', {'url': 'http://127.0.0.1:9/', 'prompt': 'x'})}

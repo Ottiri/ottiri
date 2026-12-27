@@ -1830,7 +1830,11 @@ export type HostFeatures = {
      * Artifacts (`artifact`): pages the agents made, listed with their Terminal
      * (`TerminalView::artifacts`). Without it there are none, and a link says to update Ottiri.
      */
-    artifacts: boolean
+    artifacts: boolean,
+    /**
+     * Stopping an agent's turn from the Chat View (`term.stop`). Without it no Stop is offered.
+     */
+    stop: boolean
 }
 
 /**
@@ -1868,7 +1872,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 rename: FfiConverterBool.readFromCursor(c), 
                 rights: FfiConverterBool.readFromCursor(c), 
                 rightsEdit: FfiConverterBool.readFromCursor(c), 
-                artifacts: FfiConverterBool.readFromCursor(c)
+                artifacts: FfiConverterBool.readFromCursor(c), 
+                stop: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -1887,6 +1892,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.rights, c);
             FfiConverterBool.writeIntoCursor(value.rightsEdit, c);
             FfiConverterBool.writeIntoCursor(value.artifacts, c);
+            FfiConverterBool.writeIntoCursor(value.stop, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -1903,7 +1909,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.rename) +
              FfiConverterBool.allocationSize(value.rights) +
              FfiConverterBool.allocationSize(value.rightsEdit) +
-             FfiConverterBool.allocationSize(value.artifacts);
+             FfiConverterBool.allocationSize(value.artifacts) +
+             FfiConverterBool.allocationSize(value.stop);
             
         }
     };
@@ -9337,6 +9344,49 @@ const FfiConverterTypeRightsChangeView = (() => {
 })();
 
 /**
+ * What became of a Stop.
+ */
+export enum StopOutcome {
+    /**
+     * The Daemon typed the key; the status and the conversation show the end.
+     */
+    Asked,
+    /**
+     * That turn is over already: nothing was typed.
+     */
+    NotWorking,
+    /**
+     * The agent shows something else on its screen: only the Terminal View can stop it now.
+     */
+    NotNow
+}
+
+const FfiConverterTypeStopOutcome = (() => {
+    type TypeName = StopOutcome;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return StopOutcome.Asked;
+                case 2: return StopOutcome.NotWorking;
+                case 3: return StopOutcome.NotNow;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value) {
+                case StopOutcome.Asked: return c.writeI32(1);
+                case StopOutcome.NotWorking: return c.writeI32(2);
+                case StopOutcome.NotNow: return c.writeI32(3);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
  * One usage read the app can ask a Host for.
  */
 export enum UsageRead {
@@ -10550,6 +10600,13 @@ export interface RingHandleLike {
  */
     startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
     status(): DeviceStatus;
+/**
+ * Stops the turn that agent Terminal `terminal_id` of Host `host_sign_key` works on since
+ * `status_at_ms` (its listed stamp): the Daemon types Esc, without taking the Terminal's
+ * size. Needs the Host's `term.stop`. `session_epoch` as for
+ * [`RingHandle::close_terminal`].
+ */
+    stopAgent(hostSignKey: string, terminalId: string, statusAtMs: bigint, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<StopOutcome>;
 /**
  * What the notification with tap handle `handle` opens, once, and only while its
  * enrollment is current. `None` for a handle this phone did not make.
@@ -12306,6 +12363,53 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * Stops the turn that agent Terminal `terminal_id` of Host `host_sign_key` works on since
+ * `status_at_ms` (its listed stamp): the Daemon types Esc, without taking the Terminal's
+ * size. Needs the Host's `term.stop`. `session_epoch` as for
+ * [`RingHandle::close_terminal`].
+ */
+    async stopAgent(hostSignKey: string, terminalId: string, statusAtMs: bigint, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<StopOutcome> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(statusAtMs, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // FFI symbol returns the future handle (u64), and the user-level
+            // RustBuffer comes back via the shared `rust_future_complete_*`
+            // export. The bytes the runtime hands back must be deserialized
+            // here using the per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterTypeStopOutcome.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
  * What the notification with tap handle `handle` opens, once, and only while its
  * enrollment is current. `None` for a handle this phone did not make.
  */
@@ -12906,6 +13010,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_status() !== 24067) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_status");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent() !== 28829) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap() !== 51154) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap");
     }
@@ -13000,6 +13107,7 @@ export default Object.freeze({
     FfiConverterTypeRingSummary,
     FfiConverterTypeRosterRole,
     FfiConverterTypeSpeaker,
+    FfiConverterTypeStopOutcome,
     FfiConverterTypeStoreDates,
     FfiConverterTypeTerminalRefView,
     FfiConverterTypeTerminalView,

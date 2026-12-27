@@ -14,6 +14,7 @@ describe('the lock-guarded RingClient', () => {
     await expect(c.renameTerminal('h', 't', 'name', 1)).rejects.toEqual(stale);
     await expect(c.renameTerminal('h', 't', null, 1)).rejects.toEqual(stale);
     await expect(c.answerPrompt('h', 't', 7, 0, 1)).rejects.toEqual(stale);
+    await expect(c.stopAgent('h', 't', 9, 1)).rejects.toEqual(stale);
     await expect(c.sendReply('h', 't', 'go on', 1, undefined, undefined, 'r1')).rejects.toEqual(stale);
     await expect(c.cancelReply('h', 't', 'r1')).rejects.toEqual(stale);
     await expect(c.acknowledgeInput('h', 't', 'observed-f', 1)).rejects.toEqual(stale);
@@ -30,7 +31,7 @@ describe('the lock-guarded RingClient', () => {
     c.markRead('h', 't', 1);
     const live = c.openLive('h', 't', () => {});
     expect(live.input('x')).toBe(false);
-    expect(fake.calls.filter((x) => /^(rename|relaunch|close|startChat|forget|setAppLock|input|markRead|answerPrompt|reply|reply-cancel|resumeSession|setFavourite|acknowledgeInput)/.test(x))).toEqual([]);
+    expect(fake.calls.filter((x) => /^(rename|relaunch|close|startChat|forget|setAppLock|input|markRead|answerPrompt|stop|reply|reply-cancel|resumeSession|setFavourite|acknowledgeInput)/.test(x))).toEqual([]);
     // Locked in the middle of a handler: the check is at the call.
     locked = false;
     expect(live.input('y', 'observed-f', 7)).toBe(true);
@@ -41,6 +42,7 @@ describe('the lock-guarded RingClient', () => {
     expect(fake.calls).toContain('acknowledgeInput:h:t:observed-f:7');
     await c.setAppLockAfterS(60);
     await expect(c.answerPrompt('h', 't', 7, 0, 1)).resolves.toBe('answered');
+    await expect(c.stopAgent('h', 't', 9, 1)).resolves.toBe('asked');
     await expect(c.sendReply('h', 't', 'go on', 1, undefined, undefined, 'r2')).resolves.toBeUndefined();
     await expect(c.renameTerminal('h', 't', 'name', 1)).resolves.toBeUndefined();
     expect(fake.calls).toContain('rename:h:t:name');

@@ -3,6 +3,7 @@ import {
   RingError,
   emptySnapshot,
   type AnswerOutcome,
+  type StopOutcome,
   type ApprovedMachine,
   type DeviceCodeCheck,
   type ChatEvent,
@@ -877,6 +878,18 @@ export class FakeRingClient implements RingClient {
         h.reject(new RingError(r.failure));
       }
     }
+  }
+
+  /** What the next stopAgent does. */
+  stopResult: StopOutcome | { failure: RingFailure } = 'asked';
+
+  stopAgent(hostKey: string, terminalId: string, statusAtMs: number, sessionEpoch: number): Promise<StopOutcome> {
+    if (this.staleSession(hostKey, sessionEpoch)) {
+      return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
+    }
+    this.calls.push(`stop:${hostKey}:${terminalId}:${statusAtMs}:${sessionEpoch}`);
+    const r = this.stopResult;
+    return typeof r === 'string' ? Promise.resolve(r) : Promise.reject(new RingError(r.failure));
   }
 
   // ---- Chat View replies -----------------------------------------------------------------
