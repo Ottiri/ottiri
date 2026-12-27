@@ -914,6 +914,7 @@ pub(crate) mod tests {
             startup_parameters: vec![],
             prompt: None,
             input_held: false,
+            own_screen: false,
             session_id: Some("sid".into()),
             rights: None,
         }];

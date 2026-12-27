@@ -15,6 +15,7 @@ mod attention;
 mod caps;
 mod channel;
 mod chat;
+mod commands;
 mod control;
 mod entitlement;
 mod error;
@@ -40,6 +41,7 @@ mod usage;
 pub mod vault;
 
 pub use caps::HostFeatures;
+pub use commands::AgentCommandView;
 pub use error::FfiError;
 pub use live::{LiveEvent, LiveState};
 pub use prompt::AnswerOutcome;
@@ -633,6 +635,16 @@ impl RingHandle {
             session_epoch,
         )
         .await
+    }
+
+    /// The skills and own commands that the agent of Terminal `terminal_id` offers, for the
+    /// completion of a reply. Needs the Host's `term.commands`.
+    pub async fn agent_commands(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+    ) -> Result<Vec<AgentCommandView>, FfiError> {
+        commands::agent_commands(self.core.clone(), host_sign_key, terminal_id).await
     }
 
     /// Replies to agent Terminal `terminal_id` of Host `host_sign_key` from the Chat View:

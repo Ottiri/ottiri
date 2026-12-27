@@ -400,6 +400,7 @@ function terminal(t: TerminalView): Terminal {
     startupParameters: [...(t.startupParameters ?? [])],
     prompt: t.prompt ? permissionPrompt(t.prompt) : undefined,
     ...(t.inputHeld ? { inputHeld: true } : {}),
+    ...(t.ownScreen ? { ownScreen: true } : {}),
     sessionId: t.sessionId,
     ...(t.rights ? { rights: rights(t.rights) } : {}),
     ...(t.artifacts?.length
@@ -1298,6 +1299,10 @@ export function createNativeRingClient(): RingClient {
     stopAgent: (hostKey, terminalId, statusAtMs, sessionEpoch) =>
       guarded(async () =>
         stopOutcome(await h().stopAgent(hostKey, terminalId, BigInt(Math.max(0, Math.floor(statusAtMs))), epochArg(sessionEpoch))),
+      ),
+    agentCommands: (hostKey, terminalId) =>
+      guarded(async () =>
+        (await h().agentCommands(hostKey, terminalId)).map(({ name, text, about }) => ({ name, text, about })),
       ),
     sendReply: (hostKey, terminalId, text, sessionEpoch, photo, completionId, replyId, onProgress) =>
       guarded(() =>

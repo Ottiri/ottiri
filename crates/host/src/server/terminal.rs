@@ -384,6 +384,11 @@ pub(crate) enum Input {
     Submit(Box<Submit>),
 }
 
+/// Whether typed text holds an Enter, also as the key code that agents ask for.
+fn enters(data: &[u8]) -> bool {
+    data.contains(&b'\r') || data.windows(5).any(|it| it == b"\x1b[13u")
+}
+
 /// A guarded prompt answer or Stop ([`Input::Keys`]).
 pub(crate) struct Keys {
     pub data: Vec<u8>,
@@ -911,15 +916,19 @@ fn wait_attached(s: &mut Submit, n: usize, sleep: &dyn Fn(Duration)) -> bool {
 /// a menu the paste opens is drawn after its text). Each write runs in the gate, with readiness
 /// checked and held, and never blocks: when the PTY takes nothing the thread waits holding
 /// nothing and checks again. A paste stopped part way is completed ([`close_paste`]). An
-/// error stops the input thread.
+/// error stops the input thread. The answer is whether an Enter was written.
 pub(crate) fn write_item(
     w: &mut dyn PtyIn,
     item: Input,
     sleep: &dyn Fn(Duration),
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let mut s = match item {
-        Input::Bytes(data) => return w.write_all(&data).and_then(|_| w.flush()),
-        Input::Keys(k) => return write_keys(w, *k, sleep),
+        Input::Bytes(data) => {
+            w.write_all(&data)?;
+            w.flush()?;
+            return Ok(enters(&data));
+        }
+        Input::Keys(k) => return write_keys(w, *k, sleep).map(|_| false),
         Input::Submit(s) => s,
     };
     let (mut off, mut waited) = (0, Duration::ZERO);
@@ -949,7 +958,7 @@ pub(crate) fn write_item(
                 if let Some(k) = s.waits.iter().position(|&w| w == off) {
                     if !wait_attached(&mut s, k + 1, sleep) {
                         // At the end of a paste: nothing to complete, nothing more typed.
-                        return close_paste(s, w, off, sleep);
+                        return close_paste(s, w, off, sleep).map(|_| false);
                     }
                 }
                 continue;
@@ -966,9 +975,9 @@ pub(crate) fn write_item(
             }
             Step::Refused(e) if off == 0 => s.stop(e),
             Step::Full if off == 0 => s.stop("input backlog full".into()),
-            Step::Refused(_) | Step::Full => return close_paste(s, w, off, sleep),
+            Step::Refused(_) | Step::Full => return close_paste(s, w, off, sleep).map(|_| false),
         }
-        return Ok(());
+        return Ok(false);
     }
     sleep(s.enter_after);
     let (mut waited, mut settling) = (Duration::ZERO, Duration::ZERO);
@@ -990,12 +999,12 @@ pub(crate) fn write_item(
             }
             Step::Refused(_) | Step::Full => {
                 s.finish(Err(SUBMIT_UNCONFIRMED.into()));
-                return Ok(());
+                return Ok(false);
             }
         }
     }
     s.finish(Ok(()));
-    Ok(())
+    Ok(true)
 }
 
 /// Write a guarded prompt answer: each write through its gate, without blocking; a refusal
@@ -1113,6 +1122,10 @@ pub(crate) struct Terminal {
     fed_at: AtomicU64,
     /// When the input thread last finished an input ([`stamp_of`]).
     wrote_at: Arc<AtomicU64>,
+    /// When it last finished one that held an Enter: only that opens a screen of the agent's.
+    entered_at: Arc<AtomicU64>,
+    /// Whether text was typed after it: what comes up then only completes that text.
+    typed_after: Arc<AtomicBool>,
     /// The reply write fence of this Terminal: a reply's write holds it shared from its
     /// checks through its syscall; Close and Relaunch take it exclusive before they change
     /// the lifecycle. Taken after `screen`, `prompt`, `status` and `Daemon::reply_fence`;
@@ -1149,12 +1162,24 @@ pub(crate) struct Terminal {
 const UNSENT_AFTER: Duration = Duration::from_millis(600);
 /// How long after an input the agent's screen is read for text left in its input.
 const UNSENT_WATCH: Duration = Duration::from_secs(10);
+/// How long after an Enter a screen of the agent's own can come up.
+const SCREEN_WATCH: Duration = Duration::from_secs(5);
 
 /// Whether the agent's input holds text that nobody sent (`TerminalInfo::input_held`).
 #[derive(Default)]
 struct Unsent {
     since: Option<Instant>,
     listed: bool,
+    /// The same for a screen of the agent's own in place of its input
+    /// (`TerminalInfo::own_screen`).
+    screen_since: Option<Instant>,
+    screen: bool,
+}
+
+impl Unsent {
+    fn pending(&self) -> bool {
+        self.since.is_some() || self.screen_since.is_some()
+    }
 }
 
 /// The session an agent reported for its Terminal, and a report the last-line worker has
@@ -1544,6 +1569,8 @@ pub(crate) fn spawn_with(
         pause_epoch: AtomicU64::new(0),
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
+        entered_at: Arc::new(AtomicU64::new(0)),
+        typed_after: Arc::new(AtomicBool::new(false)),
         write_fence: RwLock::new(()),
         prompt_epoch: AtomicU64::new(0),
         starting: AtomicBool::new(true),
@@ -1598,16 +1625,26 @@ pub(crate) fn spawn_with(
             .name(format!("pty-in-{tag}"))
             .spawn({
                 let (written, rev) = (t.written.clone(), t.screen_rev.clone());
-                let wrote_at = t.wrote_at.clone();
+                let (wrote_at, entered_at) = (t.wrote_at.clone(), t.entered_at.clone());
+                let typed_after = t.typed_after.clone();
                 move || {
                     let mut writer = writer;
                     for item in rx {
-                        if write_item(&mut writer, item, &std::thread::sleep).is_err() {
+                        // Keys such as arrows, and what a terminal reports, begin with Escape.
+                        let types = matches!(&item, Input::Bytes(it) if it.first() != Some(&0x1b));
+                        let Ok(entered) = write_item(&mut writer, item, &std::thread::sleep) else {
                             break;
-                        }
+                        };
                         // Before the count: a look that sees every input written also sees
                         // when the last one was.
-                        wrote_at.store(stamp_of(Instant::now()), Ordering::SeqCst);
+                        let now = stamp_of(Instant::now());
+                        wrote_at.store(now, Ordering::SeqCst);
+                        if entered {
+                            entered_at.store(now, Ordering::SeqCst);
+                            typed_after.store(false, Ordering::SeqCst);
+                        } else if types {
+                            typed_after.store(true, Ordering::SeqCst);
+                        }
                         let mut w = written.lock().unwrap();
                         w.0 += 1;
                         w.1 = rev.load(Ordering::SeqCst);
@@ -1839,7 +1876,7 @@ impl Terminal {
             || self.starting.load(Ordering::SeqCst)
             || self.refusing.load(Ordering::SeqCst)
             || watched
-            || self.unsent.lock().unwrap().since.is_some()
+            || self.unsent.lock().unwrap().pending()
             || moment_of(self.wrote_at.load(Ordering::SeqCst)).elapsed() < UNSENT_WATCH;
         drop(p);
         drop(g);
@@ -1887,15 +1924,20 @@ impl Terminal {
     }
 
     /// The prompt worker's look at the agent's input: text that stays in it holds up every
-    /// reply, so it is listed. An input that cannot be seen changes nothing.
+    /// reply, and so does a screen that the agent shows in its place, so both are listed.
     pub fn read_unsent(&self, d: &Daemon) {
-        let input = {
+        let (input, asks) = {
             let g = self.screen.lock().unwrap();
             let Some(s) = g.as_ref().filter(|s| !s.model.pending()) else {
                 return;
             };
-            composer_text_on(s.agent, &s.model)
+            (
+                composer_text_on(s.agent, &s.model),
+                s.prompt(&s.model.rows()).is_some(),
+            )
         };
+        self.read_own_screen(d, input.is_none() && !asks);
+        // An input that cannot be seen says nothing about its text.
         let Some(mut input) = input else {
             return;
         };
@@ -1914,6 +1956,46 @@ impl Terminal {
                 d.prompts.at(self.id, due);
             }
             std::mem::replace(&mut u.listed, listed) != listed
+        };
+        if changed {
+            self.publish_prompt(d);
+        }
+    }
+
+    /// `hidden`: the agent's input is not on its screen, and no question either. That is a screen
+    /// of its own when it follows an Enter that did not begin a turn: some views of a working
+    /// agent are not known here, and while it draws itself in another size it shows no input.
+    fn read_own_screen(&self, d: &Daemon, hidden: bool) {
+        let now = Instant::now();
+        let mut own = hidden;
+        if own {
+            let began = self.unsent.lock().unwrap().screen_since.is_some();
+            let entered = self.entered_at.load(Ordering::SeqCst);
+            let since_enter = moment_of(entered).elapsed();
+            let typed = self.typed_after.load(Ordering::SeqCst);
+            let (status, at) = self.status.lock().unwrap().listed();
+            let turn = status == Some(AgentStatus::Working)
+                && at.is_some_and(|at| {
+                    now_ms().saturating_sub(at) <= since_enter.as_millis() as u64
+                });
+            own = status != Some(AgentStatus::NeedsYou)
+                && !turn
+                && (began || (entered != 0 && !typed && since_enter < SCREEN_WATCH));
+        }
+        // Between a paste and its Enter the agent can show what completes it.
+        if own && d.replies.typing(self.id) {
+            own = false;
+            d.prompts.at(self.id, now + UNSENT_AFTER);
+        }
+        let changed = {
+            let mut u = self.unsent.lock().unwrap();
+            u.screen_since = own.then(|| u.screen_since.unwrap_or(now));
+            let due = u.screen_since.map(|since| since + UNSENT_AFTER);
+            let listed = due.is_some_and(|due| due <= now);
+            if let Some(due) = due.filter(|_| !listed) {
+                d.prompts.at(self.id, due);
+            }
+            std::mem::replace(&mut u.screen, listed) != listed
         };
         if changed {
             self.publish_prompt(d);
@@ -3897,6 +3979,7 @@ impl Terminal {
             last_line: self.last_line.lock().unwrap().clone(),
             permission_prompt: self.prompt.lock().unwrap().listed(),
             input_held: exit_code.is_none() && self.unsent.lock().unwrap().listed,
+            own_screen: exit_code.is_none() && self.unsent.lock().unwrap().screen,
             // Filled in where the list is made.
             artifacts: Vec::new(),
         }
@@ -4054,6 +4137,8 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         pause_epoch: AtomicU64::new(0),
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
+        entered_at: Arc::new(AtomicU64::new(0)),
+        typed_after: Arc::new(AtomicBool::new(false)),
         write_fence: RwLock::new(()),
         prompt_epoch: AtomicU64::new(0),
         starting: AtomicBool::new(true),
@@ -4515,6 +4600,7 @@ mod status_tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         };
         let size = |i: &TerminalInfo| serde_json::to_vec(i).unwrap().len();
         // The widest character in JSON: four UTF-8 bytes, or two for an escaped `"`.

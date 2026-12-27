@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod chat;
 pub mod claude;
 pub mod codex;
+pub mod commands;
 pub mod companion_policy;
 pub mod ctx;
 pub mod cursor;

@@ -387,3 +387,8 @@ brings the draft back into the box (`draft restored`), where it holds up the mes
 Recorded 2026-12-27 in the same way, with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1`. After a turn the
 empty input shows a faint suggestion with the caret on its first letter. Nobody typed it. Where
 Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is not faint.
+
+## Screens of an agent's own (`*-own-screen-*`)
+
+Recorded 2026-12-27: commands that show a screen in place of the input. It is no question that the
+Host reads, and the input is not there until the screen is closed.

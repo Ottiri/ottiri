@@ -883,9 +883,52 @@ impl Talk {
     }
 }
 
+/// The commands that `typed` can become, the best first. An exact one needs nothing more.
+pub fn completions<'a>(list: &'a [msg::AgentCommand], typed: &str) -> Vec<&'a msg::AgentCommand> {
+    // Codex calls its skills with another sign.
+    let typed = typed.trim_start_matches(['/', '$']).to_lowercase();
+    let rank = |it: &msg::AgentCommand| {
+        let name = it.name.to_lowercase();
+        let mut parts = name.split([':', '-', '_', '.']);
+        match () {
+            _ if name.starts_with(&typed) => Some(0),
+            _ if parts.any(|part| part.starts_with(&typed)) => Some(1),
+            _ if name.contains(&typed) => Some(2),
+            _ => None,
+        }
+    };
+    if !typed.is_empty() && list.iter().any(|it| it.name.to_lowercase() == typed) {
+        return Vec::new();
+    }
+    let mut found: Vec<_> = list.iter().filter_map(|it| Some((rank(it)?, it))).collect();
+    found.sort_by_key(|it| it.0);
+    found.into_iter().map(|it| it.1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_is_completed() {
+        let list: Vec<_> = ["code-review", "review", "tools:tidy", "tidy-up", "untidy"]
+            .map(|name| msg::AgentCommand {
+                name: name.into(),
+                text: format!("/{name}"),
+                about: String::new(),
+            })
+            .into();
+        let found = |typed| -> Vec<&str> {
+            let found = completions(&list, typed).into_iter();
+            found.map(|it| it.name.as_str()).collect()
+        };
+        assert_eq!(found("/").len(), 5);
+        assert_eq!(found("/Re"), ["review", "code-review"]);
+        assert_eq!(found("$tidy"), ["tidy-up", "tools:tidy", "untidy"]);
+        // Enter sends what is complete.
+        assert!(found("/review").is_empty());
+        assert!(found("/mcp").is_empty());
+    }
     use serde_json::json;
 
     fn user(id: &str, text: &str) -> serde_json::Value {

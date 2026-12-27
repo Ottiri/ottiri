@@ -201,6 +201,8 @@ export interface Terminal {
   prompt?: PermissionPrompt;
   /** The agent's own input box holds text that nobody sent: a reply waits until it is empty. */
   inputHeld?: boolean;
+  /** The agent shows a screen of its own in place of its input: only the Terminal View has it. */
+  ownScreen?: boolean;
   /** That agent session's id: a past session open here is opened, not resumed again. */
   sessionId?: string;
   /** Its rights (Links, Control, access requests), as its Host shows them; absent: none. */
@@ -257,6 +259,18 @@ export interface HostFeatures {
   artifacts?: boolean;
   /** A working agent can be stopped from the Chat View (`term.stop`). */
   stop?: boolean;
+  /** The skills an agent offers can be listed (`term.commands`). */
+  commands?: boolean;
+}
+
+/** A skill or an own command that an agent offers. */
+export interface AgentCommand {
+  /** What it is called: `tidy`, `plugin:tidy`. */
+  name: string;
+  /** What a message starts with to call it: `/tidy`, or `$tidy` for Codex. */
+  text: string;
+  /** What it says about itself, or empty. */
+  about: string;
 }
 
 /** A page an agent made, in its Terminal's list. */
@@ -1058,6 +1072,8 @@ export interface RingClient {
    * `sessionEpoch` only (otherwise `stale`). Throws a RingError.
    */
   stopAgent(hostKey: string, terminalId: string, statusAtMs: number, sessionEpoch: number): Promise<StopOutcome>;
+  /** The skills and own commands the agent of a Terminal offers. Throws a RingError. */
+  agentCommands(hostKey: string, terminalId: string): Promise<AgentCommand[]>;
   /**
    * Replies to an agent Terminal from the Chat View: the computer holds
    * the reply until the agent's chat input shows, then types `text` as one paste and Enter,

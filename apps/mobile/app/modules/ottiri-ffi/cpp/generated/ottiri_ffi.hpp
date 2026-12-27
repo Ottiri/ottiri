@@ -49,6 +49,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_fn_constructor_ringhandle_open(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_acknowledge_input(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_add_offered_parameters(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_agent_commands(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_answer_prompt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_app_lock_after_s(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_apply_startup_parameters(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
@@ -177,6 +178,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_replylistener_on_progress(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_acknowledge_input(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_add_offered_parameters(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_agent_commands(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_answer_prompt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_app_lock_after_s(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_apply_startup_parameters(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);

@@ -31,6 +31,9 @@ export struct TalkRow {
     copies-code: string,
 }
 
+// A skill or an own command of the agent.
+export struct TalkCommand { name: string, about: string }
+
 component Small inherits Rectangle {
     in property <string> text;
     in property <string> about;
@@ -273,8 +276,13 @@ export component Conversation inherits Rectangle {
     in property <string> gate;
     // It asks something that only the terminal can answer.
     in property <bool> elsewhere;
-    // The agent's own input has text that nobody sent, so nothing can be sent from here.
-    in property <bool> held;
+    // What in the terminal has to end before anything can be sent from here.
+    in property <string> held;
+    // What completes the start of the draft, and which of them Enter takes.
+    in property <[TalkCommand]> commands;
+    in-out property <int> picked: -1;
+    callback fill(int);
+    callback close-commands();
     // Why the last text is still, or again, in the box.
     in property <string> why;
     // The button that stops the agent, while it works: its text.
@@ -324,6 +332,11 @@ export component Conversation inherits Rectangle {
     public function cursor-to(at: int) { input.set-selection-offsets(at, at); }
     out property <int> cursor: input.cursor-position-byte-offset;
     out property <int> anchor: input.anchor-position-byte-offset;
+    public function pick(at: int) {
+        root.picked = at;
+        // Nothing is picked until an arrow key: Enter sends what was typed, such as /model.
+        choices.content-y = at < 0 ? 0px : clamp(choices.content-y, choices.height - (at + 1) * 34px, -at * 34px);
+    }
     function paste() {
         let before = root.draft;
         input.focus();
@@ -428,12 +441,30 @@ export component Conversation inherits Rectangle {
             }
             if !root.replies: Text { text: "This Host does not take replies here. Reply in the Terminal."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
             if root.why != "": Text { text: root.why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
-            if root.held: HorizontalLayout {
+            if root.held != "": HorizontalLayout {
                 spacing: 12px;
-                Text { text: "The input in the terminal has text that was not sent. Send or delete it there first."; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: root.held; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Action { width: self.min-width; text: "Open terminal"; icon: Icons.terminal; clicked => { root.open-terminal(); } } }
             }
             if root.stop-why != "": Text { text: root.stop-why; color: Theme.amber; font-size: 12.5px; wrap: word-wrap; }
+            completion := Rectangle {
+                height: root.commands.length == 0 ? 0px : choices.height + 12px; visible: root.commands.length > 0;
+                background: Theme.panel; border-width: 1px; border-radius: 12px; border-color: Theme.line; clip: true;
+                accessible-role: AccessibleRole.list; accessible-label: "Skills";
+                choices := Flickable {
+                    x: 6px; y: 6px; width: parent.width - 12px; height: min(root.commands.length * 34px, max(68px, min(272px, floor(root.height * 0.4 / 34px) * 34px)));
+                    content-width: self.width; content-height: root.commands.length * 34px;
+                    for command[at] in root.commands: Rectangle {
+                        y: at * 34px; height: 34px; border-radius: 7px;
+                        background: at == root.picked ? #243e38 : choice.has-hover ? Theme.raised : transparent;
+                        accessible-role: list-item; accessible-label: command.name + (command.about != "" ? ", " + command.about : ""); accessible-item-selected: at == root.picked;
+                        accessible-action-default => { root.fill(at); }
+                        called := Text { x: 10px; height: parent.height; width: min(self.preferred-width, parent.width * 0.5); text: command.name; color: at == root.picked ? #dcfff2 : Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                        Text { x: called.x + called.width + 14px; height: parent.height; width: max(0px, parent.width - self.x - 10px); text: command.about; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                        choice := TouchArea { mouse-cursor: pointer; clicked => { root.fill(at); input.focus(); } }
+                    }
+                }
+            }
             composer := Rectangle {
                 visible: root.replies; height: root.replies ? scroller.height + (root.tight ? 24px : 62px) : 0px;
                 background: Theme.panel; border-width: 1px; border-radius: 12px; border-color: input.has-focus ? Theme.mint : Theme.line;
@@ -453,6 +484,15 @@ export component Conversation inherits Rectangle {
                         }
                         key-pressed(event) => {
                             if root.pastes(event) { root.paste(); return accept; }
+                            if root.commands.length > 0 && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
+                                if event.text == Key.DownArrow { root.pick(root.picked + 1 >= root.commands.length ? 0 : root.picked + 1); return accept; }
+                                if event.text == Key.UpArrow { root.pick(root.picked <= 0 ? root.commands.length - 1 : root.picked - 1); return accept; }
+                                if event.text == Key.Tab || (event.text == Key.Return && root.picked >= 0) {
+                                    if !event.repeat { root.fill(max(0, root.picked)); }
+                                    return accept;
+                                }
+                                if event.text == Key.Escape { root.close-commands(); return accept; }
+                            }
                             if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.alt {
                                 if !event.repeat { root.send(); }
                                 return accept;
@@ -466,9 +506,9 @@ export component Conversation inherits Rectangle {
                 }
                 if root.draft == "" && input.preedit-text == "": Text { x: 14px; y: 12px; text: "Reply to " + root.agent; color: #7f908e; font-size: 14px; }
                 Text {
-                    visible: !(root.tight && root.stop != "") && !root.held;
+                    visible: !(root.tight && root.stop != "") && root.held == "";
                     x: root.tight ? parent.width - self.width - 14px : 14px; y: root.tight ? 0px : parent.height - 40px; width: root.tight ? 180px : parent.width - (root.elsewhere ? 170px : 130px) - (root.stop != "" ? 130px : 0px); height: root.tight ? parent.height : 32px;
-                    text: root.gate != "" ? root.gate : "Enter sends, Shift+Enter starts a new line"; color: root.gate != "" ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-alignment: root.tight ? right : left;
+                    text: root.gate != "" ? root.gate : root.commands.length > 0 ? (root.picked < 0 ? "Tab fills in, Enter sends" : "Enter fills in") : "Enter sends, Shift+Enter starts a new line"; color: root.gate != "" ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-alignment: root.tight ? right : left;
                 }
                 // Its place does not depend on its text: a second press must not meet Send.
                 if root.stop != "": Action {

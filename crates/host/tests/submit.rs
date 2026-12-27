@@ -1100,6 +1100,112 @@ fn text_left_in_the_input_is_listed_until_it_is_gone() {
     t.wait_input(&want);
 }
 
+/// A computer and a phone read what the agent offers in the folder of the session.
+#[test]
+fn what_the_agent_offers_is_listed() {
+    let mut e = env();
+    let mut m = e.mobile();
+    let t = e.open("claude");
+    let skill = t.cwd.join(".claude/skills/tidy");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy\ndescription: Tidies a room\n---\n",
+    )
+    .unwrap();
+    let ask = |terminal| ClientMsg::TermCommands { terminal };
+    for c in [&mut e.desk, &mut m] {
+        let list = c.request(&ask(t.id)).unwrap();
+        let list = list.as_array().unwrap();
+        let tidy = list.iter().find(|it| it["name"] == "tidy").unwrap();
+        assert_eq!(tidy["text"], "/tidy");
+        assert_eq!(tidy["about"], "Tidies a room");
+        assert!(c.request(&ask(Uuid::new_v4())).is_err());
+    }
+}
+
+/// A screen that the agent shows in place of its input is listed until it is closed.
+#[test]
+fn a_screen_of_the_agents_own_is_listed_until_it_is_closed() {
+    for (agent, size, idle, screen) in [
+        (
+            "claude",
+            (100, 30),
+            "claude-2.1.358-stashed-again-100x30",
+            "claude-2.1.358-own-screen-mcp-100x30",
+        ),
+        (
+            "claude",
+            (100, 30),
+            "claude-2.1.358-stashed-again-100x30",
+            "claude-2.1.358-own-screen-model-100x30",
+        ),
+        (
+            "claude",
+            (100, 30),
+            "claude-2.1.358-stashed-again-100x30",
+            "claude-2.1.358-own-screen-cost-100x30",
+        ),
+        (
+            "codex",
+            (100, 40),
+            "codex-0.175.0-shaded-idle-100x30",
+            "codex-0.175.0-own-screen-model-100x40",
+        ),
+        (
+            "codex",
+            (100, 40),
+            "codex-0.175.0-shaded-idle-100x30",
+            "codex-0.175.0-own-screen-status-100x40",
+        ),
+    ] {
+        let mut e = env();
+        let mut m = e.mobile();
+        let t = e.open_sized(agent, size.0, size.1);
+        let shown = |e: &Env, want: bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while e.info(&t).own_screen != want {
+                assert!(
+                    Instant::now() < deadline,
+                    "{screen}: own_screen is not {want}"
+                );
+                std::thread::sleep(ms(20));
+            }
+        };
+        // Without an Enter it is only a screen that is being drawn.
+        let input = ClientMsg::TermInput {
+            terminal: t.id,
+            data: "x".into(),
+            handled_completion_id: None,
+        };
+        e.desk.send(&input, None);
+        t.wait_input(b"x");
+        t.show(screen, false);
+        std::thread::sleep(ms(1200));
+        assert!(!e.info(&t).own_screen, "{screen}: nobody asked for it");
+        t.show(idle, true);
+        send_submit(&mut m, &t, "/mcp");
+        let mut want = b"x".to_vec();
+        want.extend(paste_of("/mcp "));
+        t.wait_input(&want);
+        want.extend(b"\r");
+        t.show(idle, true);
+        t.wait_input(&want);
+        t.show(screen, false);
+        shown(&e, true);
+        assert!(!e.info(&t).input_held);
+        t.show(idle, true);
+        shown(&e, false);
+        // What completes a text typed after an Enter is none.
+        e.desk.send(&input, None);
+        want.extend(b"x");
+        t.wait_input(&want);
+        t.show(screen, false);
+        std::thread::sleep(ms(1200));
+        assert!(!e.info(&t).own_screen, "{screen}: only text was typed");
+    }
+}
+
 /// What Claude Code only suggests in its empty input is not text that somebody left there.
 #[test]
 fn a_suggestion_is_not_text_left_in_the_input() {

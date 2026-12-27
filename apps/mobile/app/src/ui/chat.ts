@@ -2,6 +2,7 @@
 // and whether a Terminal has a Chat View at all.
 import { strings } from '../strings';
 import {
+  type AgentCommand,
   RingError,
   type ChatEntry,
   type ChatEvent,
@@ -461,10 +462,11 @@ export function collapsed(text: string): string | null {
  * Whether the Chat View's composer can send now: `offline` (no session with the Host),
  * `stale` (the list is from an earlier session), `needs-you` (a Permission Prompt or question
  * is current: the prompt card shows, and Enter would answer it), `ended` (the agent exited),
+ * `screen` (the agent shows a screen of its own, which only the Terminal View has),
  * `held` (the agent's own input has text that nobody sent, and a reply would wait for it),
  * `unsupported` (the Host has no replies), `gone` (the Terminal was closed).
  */
-export type ReplyGate = 'ok' | 'offline' | 'stale' | 'needs-you' | 'held' | 'ended' | 'unsupported' | 'gone';
+export type ReplyGate = 'ok' | 'offline' | 'stale' | 'needs-you' | 'screen' | 'held' | 'ended' | 'unsupported' | 'gone';
 
 export function replyGate(host: Host | undefined, t: Terminal, gone: boolean): ReplyGate {
   if (gone) {
@@ -489,10 +491,41 @@ export function replyGate(host: Host | undefined, t: Terminal, gone: boolean): R
   if (promptCard(host, t) !== null) {
     return 'needs-you';
   }
+  if (t.ownScreen) {
+    return 'screen';
+  }
   if (t.inputHeld) {
     return 'held';
   }
   return 'ok';
+}
+
+/** Whether `draft` is the start of a command and nothing else: only then something completes it. */
+export function beginsCommand(draft: string): boolean {
+  return /^[/$]\S*$/.test(draft);
+}
+
+/** The commands that `draft` can become, the best first. An exact one needs nothing more. */
+export function completions(list: readonly AgentCommand[], draft: string): AgentCommand[] {
+  if (!beginsCommand(draft)) {
+    return [];
+  }
+  // Codex calls its skills with another sign.
+  const typed = draft.replace(/^[/$]+/, '').toLowerCase();
+  if (typed !== '' && list.some((c) => c.name.toLowerCase() === typed)) {
+    return [];
+  }
+  const rank = (c: AgentCommand) => {
+    const name = c.name.toLowerCase();
+    if (name.startsWith(typed)) {
+      return 0;
+    }
+    if (name.split(/[:\-_.]/).some((part) => part.startsWith(typed))) {
+      return 1;
+    }
+    return name.includes(typed) ? 2 : 3;
+  };
+  return [0, 1, 2].flatMap((r) => list.filter((c) => rank(c) === r));
 }
 
 /** A send's error as a RingFailure. */

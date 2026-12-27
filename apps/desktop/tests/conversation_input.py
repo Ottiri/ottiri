@@ -325,7 +325,7 @@ TRUST_OPEN = (590, 384)
 SMALL_OPEN = (413, 382)
 SMALL_YES = (491, 340)
 SMALL_GATE = (462, 450, 184, 24)
-PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier', 'unsent'
+PARTS = 'questions', 'typing', 'scrolled', 'pictures', 'earlier', 'unsent', 'commands'
 
 
 def unsent(desk, talks):
@@ -353,14 +353,80 @@ def unsent(desk, talks):
     desk.xd('key', 'Return')
     talks.draft(claude, '')
     talks.until(lambda: [reply['stand'] for reply in talks.kept(claude).get('replies', [])] == ['sent'], 'the command is sent')
-    # The command opens a menu, and after it the text comes back.
-    talks.switch()
+    # The command opens a menu in the terminal, and after it the text comes back.
+    talks.until(lambda: not talks.kept(claude).get('chosen'), 'the terminal')
+    time.sleep(1)
     desk.shot('unsent-menu')
     desk.xd('key', 'Escape')
     talks.until(held, 'the text is back after the command')
     talks.switch()
     desk.shot('unsent-back')
     print('PASS: text in the terminal is named and holds a message up, and a stashed one does not')
+
+
+def commands(desk, talks, project):
+    """A skill is completed and stays here. A command with a screen of its own opens the terminal."""
+    def skill(folder, name):
+        (folder/name).mkdir(parents=True)
+        (folder/name/'SKILL.md').write_text(f'---\nname: {name}\ndescription: How to {name} a room\n---\nDo it.\n')
+    for name in ('tidy', 'paint', 'measure', 'my-mcp', 'model-railway'):
+        skill(desk.tmp/'home/.claude/skills', name)
+    skill(project/'.claude/skills', 'tidy-up')
+    for n in range(12):
+        skill(desk.tmp/'home/.claude/skills', f'zone-{n:02}')
+    claude = agent(desk, talks)
+    chosen = lambda: talks.kept(claude).get('chosen', False)
+    desk.xd('type', '--delay', 40, '--', '/')
+    time.sleep(1.5)
+    desk.shot('commands-all')
+    small(desk)
+    time.sleep(.5)
+    desk.shot('commands-small')
+    large(desk)
+    desk.xd('type', '--delay', 40, '--', 'ti')
+    time.sleep(.5)
+    desk.shot('commands-some')
+    desk.xd('key', 'Down', 'sleep', '.2', 'key', 'Down', 'sleep', '.2', 'key', 'Tab')
+    talks.draft(claude, '/tidy-up ')
+    desk.xd('key', 'ctrl+a', 'BackSpace')
+    desk.xd('type', '--delay', 40, '--', '/tid')
+    time.sleep(.3)
+    desk.xd('key', 'Down', 'sleep', '.2', 'key', 'Return')
+    talks.draft(claude, '/tidy ')
+    desk.xd('type', '--delay', 20, '--', 'the kitchen')
+    desk.xd('key', 'Return')
+    talks.finished(claude, 'the kitchen')
+    time.sleep(1)
+    desk.shot('commands-skill')
+    assert chosen(), 'a skill opened the terminal'
+    # Escape closes the list, and only then the Conversation.
+    desk.xd('type', '--delay', 40, '--', '/pa')
+    time.sleep(.5)
+    desk.xd('key', 'Escape', 'sleep', '.5')
+    desk.shot('commands-closed')
+    assert chosen()
+    desk.xd('key', 'ctrl+a', 'BackSpace')
+    desk.submit('/clear')
+    time.sleep(4)
+    assert chosen(), '/clear opened the terminal'
+    # Enter sends what was typed, also when a skill has it in its name.
+    for command in ('/mcp', '/model'):
+        desk.submit(command)
+        talks.until(lambda: not chosen(), f'the terminal for {command}', seconds=12)
+        time.sleep(1)
+        desk.shot(f'commands-{command[1:]}')
+        assert talks.info(claude).get('ownScreen')
+        talks.switch()
+        time.sleep(1)
+        desk.shot(f'commands-{command[1:]}-back')
+        assert chosen(), 'nobody asked for the terminal again'
+        talks.switch()
+        desk.xd('key', 'Escape')
+        talks.until(lambda: not talks.info(claude).get('ownScreen'), 'the screen is closed')
+        talks.switch()
+        time.sleep(1)
+    desk.shot('commands-end')
+    print('PASS: skills are completed, and a screen of the agent opens the terminal')
 
 
 def main():
@@ -377,7 +443,8 @@ def main():
                 project, untrusted = folders(desk.tmp, 'riverbank', 'elsewhere')
                 talks = Sessions(desk, project)
                 desk.open()
-                globals()[part](desk, talks, *([project, untrusted] if part == 'questions' else []))
+                more = {'questions': [project, untrusted], 'commands': [project]}
+                globals()[part](desk, talks, *more.get(part, []))
             except BaseException:
                 desk.shot(f'{part}-failed')
                 raise

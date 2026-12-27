@@ -629,6 +629,9 @@ pub struct TerminalView {
     pub prompt: Option<PromptView>,
     /// The agent's own input box holds text that nobody sent: a reply waits until it is empty.
     pub input_held: bool,
+    /// The agent shows a screen of its own in place of its input: only the Terminal View can
+    /// show and close it.
+    pub own_screen: bool,
     /// That agent session's id (`has_session`): a past session open in this Terminal is
     /// resumed here instead of in a second agent.
     pub session_id: Option<String>,
@@ -703,6 +706,7 @@ impl From<&TerminalInfo> for TerminalView {
                 options: p.options.iter().map(|o| o.label.clone()).collect(),
             }),
             input_held: t.input_held,
+            own_screen: t.own_screen,
             session_id: t.spec.session_id.clone().filter(|s| !s.is_empty()),
             rights: t.rights.as_ref().filter(|r| !r.is_empty()).map(Into::into),
         }
@@ -1379,6 +1383,7 @@ mod terminal_name_tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 
@@ -1583,6 +1588,7 @@ mod tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 

@@ -52,6 +52,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::PUSH_ASKS_ACCESS,
     cap::ARTIFACT,
     cap::TERM_STOP,
+    cap::TERM_COMMANDS,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -106,6 +107,8 @@ pub struct HostFeatures {
     pub artifacts: bool,
     /// Stopping an agent's turn from the Chat View (`term.stop`). Without it no Stop is offered.
     pub stop: bool,
+    /// The skills an agent offers can be listed (`term.commands`).
+    pub commands: bool,
 }
 
 impl HostFeatures {
@@ -132,6 +135,7 @@ impl HostFeatures {
             rights_edit: has(cap::AGENT_CONTROL) && has(cap::TERM_RIGHTS_MOBILE),
             artifacts: has(cap::ARTIFACT),
             stop: has(cap::TERM_STOP),
+            commands: has(cap::TERM_COMMANDS),
         }
     }
 
@@ -146,6 +150,7 @@ impl HostFeatures {
             cap::TERM_RELAUNCH => self.relaunch,
             cap::AGENT_PROMPT => self.prompt_buttons,
             cap::TERM_STOP => self.stop,
+            cap::TERM_COMMANDS => self.commands,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -395,6 +400,8 @@ mod tests {
             cap::AGENT_PROMPT => Consumer::Feature(|f| f.prompt_buttons),
             // The Stop of the Chat View (stop.rs): `term.stop`.
             cap::TERM_STOP => Consumer::Feature(|f| f.stop),
+            // What completes a reply (commands.rs): `term.commands`.
+            cap::TERM_COMMANDS => Consumer::Feature(|f| f.commands),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.
@@ -463,6 +470,7 @@ mod tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 

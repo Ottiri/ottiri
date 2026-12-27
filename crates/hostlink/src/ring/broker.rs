@@ -41,6 +41,8 @@ const FEATURE_CONTROL_DEBT: &str = "control-debt";
 const FEATURE_ANSWER: &str = "answer";
 /// A welcome feature: the owner takes [`BrokerOperation::Stop`]. Without it no Stop is offered.
 const FEATURE_STOP: &str = "stop";
+/// A welcome feature: the owner takes [`BrokerOperation::Commands`].
+const FEATURE_COMMANDS: &str = "commands";
 /// A welcome feature: the owner lets this client follow conversations and reply to agents
 /// ([`BrokerOperation::Follow`] and those after it).
 const FEATURE_CONVERSATION: &str = "conversation";
@@ -180,6 +182,10 @@ pub(crate) enum BrokerOperation {
         terminal: Uuid,
         status_at_ms: u64,
     },
+    /// `term.commands`. Sent only to an owner whose welcome lists [`FEATURE_COMMANDS`].
+    Commands {
+        terminal: Uuid,
+    },
     /// `session.subscribe`: its pages and additions come as [`Event::Conversation`] with
     /// `follower`. This and the following are sent only to an owner whose welcome lists
     /// [`FEATURE_CONVERSATION`].
@@ -238,6 +244,7 @@ impl BrokerOperation {
                 | Self::Follow { .. }
                 | Self::Unfollow { .. }
                 | Self::Page { .. }
+                | Self::Commands { .. }
                 | Self::SubmitStatus { .. }
         )
     }
@@ -1050,6 +1057,7 @@ impl Session {
                             FEATURE_CONTROL_DEBT.into(),
                             FEATURE_ANSWER.into(),
                             FEATURE_STOP.into(),
+                            FEATURE_COMMANDS.into(),
                             FEATURE_CONVERSATION.into(),
                         ],
                     },
@@ -1416,6 +1424,7 @@ impl Session {
                 terminal,
                 status_at_ms,
             } => h.term_stop(terminal, status_at_ms, done),
+            BrokerOperation::Commands { terminal } => h.term_commands(terminal, done),
             BrokerOperation::Unfollow { .. } => unreachable!("handled above"),
             BrokerOperation::Follow { terminal, follower } => {
                 {
@@ -1748,6 +1757,8 @@ struct ClientState {
     answer: bool,
     /// The current owner takes [`BrokerOperation::Stop`].
     stop: bool,
+    /// The current owner takes [`BrokerOperation::Commands`].
+    commands: bool,
     /// The current owner takes [`BrokerOperation::Follow`] and what belongs to it.
     conversation: bool,
     client: Option<Uuid>,
@@ -1789,6 +1800,7 @@ impl BrokerClient {
                 control_debt: false,
                 answer: false,
                 stop: false,
+                commands: false,
                 conversation: false,
                 follows: HashMap::new(),
                 client: None,
@@ -1931,6 +1943,11 @@ impl BrokerClient {
             if matches!(operation, BrokerOperation::Answer { .. }) && !st.answer {
                 return Err(HostError::invalid(
                     "the window that holds this Host's connection is older; answer in the terminal",
+                ));
+            }
+            if matches!(operation, BrokerOperation::Commands { .. }) && !st.commands {
+                return Err(HostError::invalid(
+                    "the window that holds this Host's connection is older",
                 ));
             }
             if matches!(operation, BrokerOperation::Stop { .. }) && !st.stop {
@@ -2155,6 +2172,7 @@ impl BrokerClient {
             st.control_debt = false;
             st.answer = false;
             st.stop = false;
+            st.commands = false;
             st.conversation = false;
             for desired in st.desired.values_mut() {
                 desired.epoch = 0;
@@ -2213,6 +2231,7 @@ impl BrokerClient {
                 st.control_debt = features.iter().any(|f| f == FEATURE_CONTROL_DEBT);
                 st.answer = features.iter().any(|f| f == FEATURE_ANSWER);
                 st.stop = features.iter().any(|f| f == FEATURE_STOP);
+                st.commands = features.iter().any(|f| f == FEATURE_COMMANDS);
                 st.conversation = features.iter().any(|f| f == FEATURE_CONVERSATION);
                 st.client = Some(client_id);
                 st.sequence = 0;
@@ -2693,6 +2712,14 @@ impl BrokerHostProxy {
             None,
             w,
         );
+    }
+    pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
+        self.client
+            .request(self, BrokerOperation::Commands { terminal }, None, w);
+    }
+    /// Whether the window that owns the connection lists what an agent offers.
+    pub fn lists_commands(&self) -> bool {
+        self.client.state.lock().unwrap().commands
     }
     /// Whether the window that owns the connection can stop an agent.
     pub fn stops(&self) -> bool {
@@ -4693,6 +4720,28 @@ mod rights_tests {
         old.stop();
         let (stops, new) = ask(vec![FEATURE_STOP.into()]);
         assert!(stops);
+        assert_eq!(new.state.lock().unwrap().pending.len(), 1);
+        new.stop();
+    }
+
+    /// The same for what an agent offers.
+    #[test]
+    fn a_list_of_commands_needs_an_owner_that_takes_it() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = |features| {
+            let (client, host) = client_with_host(features);
+            let tx = tx.clone();
+            let proxy = client.proxy(&host).unwrap();
+            proxy.term_commands(Uuid::new_v4(), Box::new(move |r| tx.send(r).unwrap()));
+            (proxy.lists_commands(), client)
+        };
+        let (lists, old) = ask(vec![FEATURE_STOP.into(), FEATURE_CONVERSATION.into()]);
+        assert!(!lists);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+        assert!(old.state.lock().unwrap().pending.is_empty());
+        old.stop();
+        let (lists, new) = ask(vec![FEATURE_COMMANDS.into()]);
+        assert!(lists);
         assert_eq!(new.state.lock().unwrap().pending.len(), 1);
         new.stop();
     }

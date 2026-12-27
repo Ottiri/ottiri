@@ -190,6 +190,7 @@ fn what(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
         ClientMsg::TermStop { .. } => "term.stop",
+        ClientMsg::TermCommands { .. } => "term.commands",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
         ClientMsg::TermSubmitCancel { .. } => "term.submit-cancel",
@@ -1065,6 +1066,7 @@ mod tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 

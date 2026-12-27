@@ -81,6 +81,7 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
     cancelRightsChange: (op) => c.cancelRightsChange(op),
     answerPrompt: guard((h, t, prompt, option, epoch) => c.answerPrompt(h, t, prompt, option, epoch)),
     stopAgent: guard((h, t, at, epoch) => c.stopAgent(h, t, at, epoch)),
+    agentCommands: guard((h, t) => c.agentCommands(h, t)),
     sendReply: guard((h, t, text, epoch, photo, id, replyId, onProgress) =>
       c.sendReply(h, t, text, epoch, photo, id, replyId, onProgress),
     ),

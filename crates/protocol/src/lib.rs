@@ -69,6 +69,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM_RIGHTS_MOBILE,
     cap::ARTIFACT,
     cap::TERM_STOP,
+    cap::TERM_COMMANDS,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
@@ -80,6 +81,9 @@ pub mod cap {
     /// `term.stop`: stop the turn an agent works on ([`crate::msg::ClientMsg::TermStop`]), for a
     /// Desktop and a Mobile. Without it no Stop is offered.
     pub const TERM_STOP: &str = "term.stop";
+    /// `term.commands`: the skills and own commands an agent offers
+    /// ([`crate::msg::ClientMsg::TermCommands`]), for a Desktop and a Mobile.
+    pub const TERM_COMMANDS: &str = "term.commands";
     /// `call` requests.
     pub const CALL: &str = "call";
     /// Terminal requests (`term.*`).

@@ -530,6 +530,82 @@ describe('Chat View', () => {
       expect(off()).toBe(false);
     });
   });
+  describe('Commands', () => {
+    const settle = () => act(async () => {});
+    const at = (over: Partial<Terminal> = {}, host: Partial<Host> = {}) =>
+      one(terminal('t1', { agentStatus: 'finished', ...over }), {
+        sessionEpoch: 5,
+        features: { ...chatOnly.features, commands: true },
+        ...host,
+      });
+    const type = (text: string) => fireEvent.changeText(screen.getByTestId('chat-compose'), text);
+    const opened = (hosts: Host[]) => {
+      const fake = start(hosts);
+      fake.commands = ['code-review', 'tidy', 'tidy-up'].map((name) => ({ name, text: `/${name}`, about: `Does ${name}` }));
+      live(fake);
+      emit(fake, { kind: 'reset', session: 's', hasOlder: false, entries: [user('hi', 'u1')] });
+      return fake;
+    };
+    beforeEach(() => clearReplies());
+
+    it('completes a skill and asks the computer once', async () => {
+      const fake = opened(at());
+      type('/');
+      await settle();
+      expect(screen.getByTestId('chat-command-code-review')).toBeTruthy();
+      type('/ti');
+      await settle();
+      expect(screen.queryByTestId('chat-command-code-review')).toBeNull();
+      fireEvent.press(screen.getByTestId('chat-command-tidy-up'));
+      expect(screen.getByTestId('chat-compose').props.value).toBe('/tidy-up ');
+      expect(screen.queryByTestId('chat-commands')).toBeNull();
+      expect(fake.calls.filter((c) => c.startsWith('commands:'))).toEqual(['commands:key-h:t1']);
+    });
+
+    it('offers nothing on an older computer or within a text', async () => {
+      const fake = opened(at({}, { features: chatOnly.features }));
+      type('/');
+      await settle();
+      expect(screen.queryByTestId('chat-commands')).toBeNull();
+      type('see /ti');
+      act(() => fake.emit(snap(at())));
+      await settle();
+      expect(screen.queryByTestId('chat-commands')).toBeNull();
+      expect(fake.calls.filter((c) => c.startsWith('commands:'))).toEqual([]);
+    });
+
+    it('opens the terminal for the screen of a command that was sent here, and for no other', async () => {
+      const features = { ...chatOnly.features, commands: true, terminalView: true };
+      const fake = opened(at({}, { features }));
+      act(() => fake.emit(snap(at({ ownScreen: true }, { features }))));
+      expect(screen).toHavePathname('/terminal/key-h/t1');
+      act(() => fake.emit(snap(at({}, { features }))));
+      const send = async (text: string) => {
+        type(text);
+        fireEvent.press(screen.getByTestId('chat-send'));
+        await settle();
+      };
+      await send('/mcp');
+      // The next message was none.
+      await send('hello');
+      act(() => fake.emit(snap(at({ ownScreen: true }, { features }))));
+      expect(screen).toHavePathname('/terminal/key-h/t1');
+      act(() => fake.emit(snap(at({}, { features }))));
+      await send('/mcp');
+      expect(screen).toHavePathname('/terminal/key-h/t1');
+      act(() => fake.emit(snap(at({ ownScreen: true }, { features }))));
+      expect(screen).toHavePathname('/terminal/key-h/t1/raw');
+    });
+
+    it('says that the agent shows a screen of its own', () => {
+      const fake = opened(at({ ownScreen: true }));
+      type('hello');
+      expect(screen.getByTestId('chat-compose-hint').props.children).toBe(strings.chat.reply.screen);
+      expect(screen.getByTestId('chat-send').props.accessibilityState.disabled).toBe(true);
+      act(() => fake.emit(snap(at())));
+      expect(screen.queryByTestId('chat-compose-hint')).toBeNull();
+    });
+  });
   describe('Replies', () => {
     const r = strings.chat.reply;
     const claude = strings.agentName.claude;

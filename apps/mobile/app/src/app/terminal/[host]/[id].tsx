@@ -5,7 +5,7 @@ import { useAppearance } from '../../../theme/AppearanceProvider';
 import type { Palette } from '../../../theme/palette';
 import { promptCard } from '../../../ui/prompt';
 import { useChatPreferences } from '../../../theme/ChatPreferencesProvider';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,12 +49,16 @@ import { TerminalFallback } from '../../../ui/TerminalFallback';
 import { ReplyComposer } from '../../../ui/ReplyComposer';
 import { cancelReply, editReply, noteChat, noteWorking, retryReply, sendDraft, useReplies } from '../../../ui/replyStore';
 import { useStopAgent } from '../../../ui/useStopAgent';
+import { useAgentCommands } from '../../../ui/useAgentCommands';
 import { useKeyboardHeight } from '../../../ui/useKeyboardHeight';
 
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? (v[0] ?? '') : (v ?? ''));
 
 /** Scrolled this far from the newest entry, new entries show "Jump to latest". */
 const SCROLLED_UP = 200;
+
+/** A command that was sent this long ago is not why the agent shows a screen now. */
+const CALLED_MS = 30_000;
 
 /** An opened agent Terminal: its Chat View. */
 export default function TerminalScreen() {
@@ -171,7 +175,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
 
   // ---- Replies -----------------------------------------------------------------------
   const keyboard = useKeyboardHeight();
-  const { pending, notice } = useReplies(hostKey, id);
+  const { draft, pending, notice } = useReplies(hostKey, id);
   // Whether the agent works now, for a reply typed meanwhile ("sent while it was working");
   // not known once this screen is gone.
   noteWorking(hostKey, id, t ? t.agentStatus === 'working' : undefined);
@@ -184,6 +188,18 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
   const action = useTerminalAction(hostKey, id);
   const acknowledge = useAcknowledgeInsertion(hostKey, id);
   const stop = useStopAgent(hostKey, id, host, t);
+  const commands = useAgentCommands(hostKey, id, host, draft);
+  // A command can open a screen of the agent's own. Only the Terminal View can show that.
+  // Not in place of a page that was opened over this one.
+  const navigation = useNavigation();
+  const called = useRef(0);
+  const opened = gate === 'screen';
+  useEffect(() => {
+    if (opened && called.current !== 0 && Date.now() - called.current < CALLED_MS && terminalViewAvailable && navigation.isFocused()) {
+      called.current = 0;
+      router.replace(terminalViewRoute(hostKey, id) as never);
+    }
+  }, [opened, router, navigation, hostKey, id]);
   const target = () => {
     const observation = action();
     return observation ? { client, hostKey, terminalId: id, ...observation } : undefined;
@@ -191,7 +207,10 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
   const send = () => {
     if (!isLocked() && gate === 'ok') {
       const t = target();
-      if (t) sendDraft(t);
+      if (t) {
+        called.current = draft.startsWith('/') ? Date.now() : 0;
+        sendDraft(t);
+      }
     }
   };
   const retry = (p: PendingReply) => {
@@ -332,6 +351,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
           photos={!!host?.features?.photo}
           onSend={send}
           stop={stop}
+          commands={commands}
           onInsertion={acknowledge}
           onTerminal={toTerminal}
           // Each of these says why the Host can't take a reply (connecting, offline, refused,

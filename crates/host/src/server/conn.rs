@@ -959,6 +959,10 @@ impl Conn {
                 };
                 reply(&self.ob, id, r);
             }
+            ClientMsg::TermCommands { terminal } => match self.terminal(&terminal) {
+                Ok(t) => super::calls::spawn_commands(&d, &self.ob, &self.inflight, id, t.spec()),
+                Err(e) => reply(&self.ob, id, Err(e)),
+            },
             // A reply from the Chat View. Not typing at the Terminal View: no size
             // claim, no burst of output pacing, nothing to release on disconnect. Admitted to
             // the Terminal's reply queue (answered `queued`) or refused here; a reply id the

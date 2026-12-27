@@ -86,6 +86,7 @@ pub(crate) fn msg_name(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
         ClientMsg::TermStop { .. } => "term.stop",
+        ClientMsg::TermCommands { .. } => "term.commands",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
         ClientMsg::TermSubmitCancel { .. } => "term.submit-cancel",
@@ -322,6 +323,8 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         // turns, replies to their chats, asks after its replies and takes them back.
         ClientMsg::TermAnswer { .. }
         | ClientMsg::TermStop { .. }
+        // The skills of the Terminals it sees, by name: the folder is the Terminal's own.
+        | ClientMsg::TermCommands { .. }
         | ClientMsg::TermSubmit { .. }
         | ClientMsg::TermSubmitStatus { .. }
         | ClientMsg::TermSubmitCancel { .. }
@@ -734,6 +737,7 @@ pub(crate) mod tests {
                 terminal: t,
                 status_at_ms: 1,
             },
+            ClientMsg::TermCommands { terminal: t },
             ClientMsg::TermSubmit {
                 terminal: t,
                 reply: t,
@@ -835,6 +839,7 @@ pub(crate) mod tests {
                 ClientMsg::TermControlRemoved { .. } => 34,
                 ClientMsg::TermControlSent { .. } => 35,
                 ClientMsg::TermStop { .. } => 36,
+                ClientMsg::TermCommands { .. } => 37,
             };
             assert!(seen.insert(kind), "two samples of {}", msg_name(&m));
             let e = check(Role::Peer, &ctx, &m).unwrap_err();
@@ -843,7 +848,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(&m).unwrap();
             assert_eq!(wire["t"], msg_name(&m), "{wire}");
         }
-        assert_eq!(seen.len(), 37, "a variant has no sample");
+        assert_eq!(seen.len(), 38, "a variant has no sample");
     }
 
     #[test]
@@ -1278,6 +1283,7 @@ pub(crate) mod tests {
                 terminal: t,
                 status_at_ms: 1,
             },
+            ClientMsg::TermCommands { terminal: t },
             // Replies too, and asking after them or taking them back.
             ClientMsg::TermSubmit {
                 handled_completion_id: None,

@@ -402,6 +402,11 @@ pub fn parse_plugin_manifest(
 // Read a JSON file's top-level `enabledPlugins: { "<key>": bool }` map.
 pub fn read_enabled_plugins(path: &std::path::Path) -> HashMap<String, bool> {
     let mut out = HashMap::new();
+    // A project can put anything here, also a link to a device that never ends.
+    let small = |it: &fs::Metadata| it.is_file() && it.len() <= 1024 * 1024;
+    if !fs::metadata(path).is_ok_and(|it| small(&it)) {
+        return out;
+    }
     if let Ok(content) = fs::read_to_string(path) {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
             if let Some(obj) = json.get("enabledPlugins").and_then(|v| v.as_object()) {
@@ -469,39 +474,17 @@ pub fn parse_plugin_key(key: &str) -> (String, Option<String>) {
     }
 }
 
-pub fn get_project_skills(ctx: &HostCtx, project_path: String) -> ProjectSkills {
-    let empty = || ProjectSkills {
-        personal_skills: vec![],
-        project_skills: vec![],
-        plugins: vec![],
-        user_mcps: vec![],
-        project_mcps: vec![],
-        subagents: vec![],
-        slash_commands: vec![],
-        hooks: vec![],
-        claude_md_files: vec![],
-        settings_sources: vec![],
+/// The installed plugins that count for `project_path`, also those that are off.
+pub fn installed_plugins(ctx: &HostCtx, project_path: &str) -> Vec<Plugin> {
+    let Some(home) = ctx.home.clone() else {
+        return vec![];
     };
-    let home = match ctx.home.clone() {
-        Some(h) => h,
-        None => return empty(),
-    };
-
-    // Regular skills (not plugin-bundled)
-    let personal_skills = scan_skills_dir(&home.join(".claude").join("skills"), "personal");
-    let project_skills = scan_skills_dir(
-        &std::path::Path::new(&project_path)
-            .join(".claude")
-            .join("skills"),
-        "project",
-    );
-
     // Enabled maps
     let user_enabled = read_enabled_plugins(&home.join(".claude").join("settings.json"));
-    let project_settings_local = std::path::Path::new(&project_path)
+    let project_settings_local = std::path::Path::new(project_path)
         .join(".claude")
         .join("settings.local.json");
-    let project_settings = std::path::Path::new(&project_path)
+    let project_settings = std::path::Path::new(project_path)
         .join(".claude")
         .join("settings.json");
     let mut project_enabled = read_enabled_plugins(&project_settings_local);
@@ -544,7 +527,7 @@ pub fn get_project_skills(ctx: &HostCtx, project_path: String) -> ProjectSkills 
                         let relevant = match scope.as_str() {
                             "user" => true,
                             "local" => entry_project
-                                .map(|p| paths_equal(p, &project_path))
+                                .map(|p| paths_equal(p, project_path))
                                 .unwrap_or(false),
                             _ => false,
                         };
@@ -593,6 +576,37 @@ pub fn get_project_skills(ctx: &HostCtx, project_path: String) -> ProjectSkills 
             .cmp(&a.enabled)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+    plugins
+}
+
+pub fn get_project_skills(ctx: &HostCtx, project_path: String) -> ProjectSkills {
+    let empty = || ProjectSkills {
+        personal_skills: vec![],
+        project_skills: vec![],
+        plugins: vec![],
+        user_mcps: vec![],
+        project_mcps: vec![],
+        subagents: vec![],
+        slash_commands: vec![],
+        hooks: vec![],
+        claude_md_files: vec![],
+        settings_sources: vec![],
+    };
+    let home = match ctx.home.clone() {
+        Some(h) => h,
+        None => return empty(),
+    };
+
+    // Regular skills (not plugin-bundled)
+    let personal_skills = scan_skills_dir(&home.join(".claude").join("skills"), "personal");
+    let project_skills = scan_skills_dir(
+        &std::path::Path::new(&project_path)
+            .join(".claude")
+            .join("skills"),
+        "project",
+    );
+
+    let plugins = installed_plugins(ctx, &project_path);
 
     // Standalone MCPs from ~/.claude.json (user-level + per-project)
     let mut user_mcps: Vec<McpInfo> = vec![];

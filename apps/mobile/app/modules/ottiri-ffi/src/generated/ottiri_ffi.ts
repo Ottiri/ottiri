@@ -168,6 +168,65 @@ const stringConverter = (() => {
 const FfiConverterString = uniffiCreateFfiConverterString(stringConverter);
 
 /**
+ * One skill or own command.
+ */
+export type AgentCommandView = {
+    /**
+     * What it is called: `tidy`, `plugin:tidy`.
+     */
+    name: string,
+    /**
+     * What a message starts with to call it: `/tidy`, or `$tidy` for Codex.
+     */
+    text: string,
+    /**
+     * What it says about itself, or empty.
+     */
+    about: string
+}
+
+/**
+ * Generated factory for {@link AgentCommandView} record objects.
+ */
+export const AgentCommandView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<AgentCommandView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<AgentCommandView>,
+    });
+})();
+
+const FfiConverterTypeAgentCommandView = (() => {
+    type TypeName = AgentCommandView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                name: FfiConverterString.readFromCursor(c), 
+                text: FfiConverterString.readFromCursor(c), 
+                about: FfiConverterString.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.name, c);
+            FfiConverterString.writeIntoCursor(value.text, c);
+            FfiConverterString.writeIntoCursor(value.about, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.name) +
+             FfiConverterString.allocationSize(value.text) +
+             FfiConverterString.allocationSize(value.about);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
  * A Terminal a right names: its id, and the Host it lives on when that is not the Host
  * that listed it (b64u sign key; `None`: the same Host).
  */
@@ -1834,7 +1893,11 @@ export type HostFeatures = {
     /**
      * Stopping an agent's turn from the Chat View (`term.stop`). Without it no Stop is offered.
      */
-    stop: boolean
+    stop: boolean,
+    /**
+     * The skills an agent offers can be listed (`term.commands`).
+     */
+    commands: boolean
 }
 
 /**
@@ -1873,7 +1936,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 rights: FfiConverterBool.readFromCursor(c), 
                 rightsEdit: FfiConverterBool.readFromCursor(c), 
                 artifacts: FfiConverterBool.readFromCursor(c), 
-                stop: FfiConverterBool.readFromCursor(c)
+                stop: FfiConverterBool.readFromCursor(c), 
+                commands: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -1893,6 +1957,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.rightsEdit, c);
             FfiConverterBool.writeIntoCursor(value.artifacts, c);
             FfiConverterBool.writeIntoCursor(value.stop, c);
+            FfiConverterBool.writeIntoCursor(value.commands, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -1910,7 +1975,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.rights) +
              FfiConverterBool.allocationSize(value.rightsEdit) +
              FfiConverterBool.allocationSize(value.artifacts) +
-             FfiConverterBool.allocationSize(value.stop);
+             FfiConverterBool.allocationSize(value.stop) +
+             FfiConverterBool.allocationSize(value.commands);
             
         }
     };
@@ -3360,6 +3426,11 @@ export type TerminalView = {
      */
     inputHeld: boolean,
     /**
+     * The agent shows a screen of its own in place of its input: only the Terminal View can
+     * show and close it.
+     */
+    ownScreen: boolean,
+    /**
      * That agent session's id (`has_session`): a past session open in this Terminal is
      * resumed here instead of in a second agent.
      */
@@ -3414,6 +3485,7 @@ const FfiConverterTypeTerminalView = (() => {
                 startupParameters: FfiConverterSequenceString.readFromCursor(c), 
                 prompt: FfiConverterOptionalTypePromptView.readFromCursor(c), 
                 inputHeld: FfiConverterBool.readFromCursor(c), 
+                ownScreen: FfiConverterBool.readFromCursor(c), 
                 sessionId: FfiConverterOptionalString.readFromCursor(c), 
                 rights: FfiConverterOptionalTypeRightsView.readFromCursor(c), 
                 artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c)
@@ -3438,6 +3510,7 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterSequenceString.writeIntoCursor(value.startupParameters, c);
             FfiConverterOptionalTypePromptView.writeIntoCursor(value.prompt, c);
             FfiConverterBool.writeIntoCursor(value.inputHeld, c);
+            FfiConverterBool.writeIntoCursor(value.ownScreen, c);
             FfiConverterOptionalString.writeIntoCursor(value.sessionId, c);
             FfiConverterOptionalTypeRightsView.writeIntoCursor(value.rights, c);
             FfiConverterSequenceTypeArtifactView.writeIntoCursor(value.artifacts, c);
@@ -3461,6 +3534,7 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterSequenceString.allocationSize(value.startupParameters) +
              FfiConverterOptionalTypePromptView.allocationSize(value.prompt) +
              FfiConverterBool.allocationSize(value.inputHeld) +
+             FfiConverterBool.allocationSize(value.ownScreen) +
              FfiConverterOptionalString.allocationSize(value.sessionId) +
              FfiConverterOptionalTypeRightsView.allocationSize(value.rights) +
              FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts);
@@ -10243,6 +10317,11 @@ export interface RingHandleLike {
  */
     addOfferedParameters(agent: string, entries: Array<string>, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
+ * The skills and own commands that the agent of Terminal `terminal_id` offers, for the
+ * completion of a reply. Needs the Host's `term.commands`.
+ */
+    agentCommands(hostSignKey: string, terminalId: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<Array<AgentCommandView>>;
+/**
  * Answers Permission Prompt `prompt_id` of agent Terminal `terminal_id` of Host
  * `host_sign_key` with its option `option` (0-based): the Daemon types that option's key,
  * without taking the Terminal's size. Needs the Host's `agent.prompt`.
@@ -10715,6 +10794,51 @@ private constructor(pointer: UniffiHandle) {
             /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
             /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
             /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
+ * The skills and own commands that the agent of Terminal `terminal_id` offers, for the
+ * completion of a reply. Needs the Host's `term.commands`.
+ */
+    async agentCommands(hostSignKey: string, terminalId: string, asyncOpts_?: { signal: AbortSignal }): Promise<Array<AgentCommandView>> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_agent_commands(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // FFI symbol returns the future handle (u64), and the user-level
+            // RustBuffer comes back via the shared `rust_future_complete_*`
+            // export. The bytes the runtime hands back must be deserialized
+            // here using the per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterSequenceTypeAgentCommandView.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
             /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
@@ -12776,6 +12900,9 @@ const FfiConverterOptionalTypeAsideNotice = new FfiConverterOptional(FfiConverte
 // FfiConverter for RingSummary | undefined
 const FfiConverterOptionalTypeRingSummary = new FfiConverterOptional(FfiConverterTypeRingSummary);
 
+// FfiConverter for Array<AgentCommandView>
+const FfiConverterSequenceTypeAgentCommandView = new FfiConverterArray(FfiConverterTypeAgentCommandView);
+
 // FfiConverter for Array<FavouriteView>
 const FfiConverterSequenceTypeFavouriteView = new FfiConverterArray(FfiConverterTypeFavouriteView);
 
@@ -12857,6 +12984,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_add_offered_parameters() !== 52847) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_add_offered_parameters");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_agent_commands() !== 30596) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_agent_commands");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_answer_prompt() !== 44595) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_answer_prompt");
@@ -13036,6 +13166,7 @@ function uniffiEnsureInitialized() {
 export default Object.freeze({
   initialize: uniffiEnsureInitialized,
   converters: {
+    FfiConverterTypeAgentCommandView,
     FfiConverterTypeAgentState,
     FfiConverterTypeAnswerOutcome,
     FfiConverterTypeAnsweredView,

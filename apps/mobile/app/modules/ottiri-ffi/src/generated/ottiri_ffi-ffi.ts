@@ -102,6 +102,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_constructor_ringhandle_open(dataDir: Uint8Array, pushDir: Uint8Array, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_acknowledge_input(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, completionId: Uint8Array, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_add_offered_parameters(uniffiSelf: bigint, agent: Uint8Array, entries: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_agent_commands(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_answer_prompt(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, promptId: bigint, option: number, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_app_lock_after_s(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): number;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_apply_startup_parameters(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, parameters: Uint8Array, agentSession: Uint8Array, sessionEpoch: bigint, op: bigint): bigint;
@@ -176,6 +177,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_constructor_ringhandle_open(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_acknowledge_input(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_add_offered_parameters(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_agent_commands(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_answer_prompt(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_app_lock_after_s(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_apply_startup_parameters(): number;

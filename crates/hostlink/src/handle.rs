@@ -1991,6 +1991,18 @@ impl HostHandle {
         );
     }
 
+    /// The skills and own commands that the agent in `terminal` offers, as a list of
+    /// [`ottiri_protocol::msg::AgentCommand`].
+    pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
+        self.gated(
+            ClientMsg::TermCommands { terminal },
+            &[ottiri_protocol::cap::TERM_COMMANDS],
+            "this Daemon does not list the skills of an agent",
+            None,
+            w,
+        );
+    }
+
     /// Follow the conversation of agent Terminal `terminal` as `follower`: `sink` gets its
     /// newest page and then what is added, until [`Self::conversation_unfollow`] or
     /// [`crate::ConversationSink::ended`]. `w` hears once whether that worked.
@@ -2631,6 +2643,7 @@ pub(crate) mod tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 

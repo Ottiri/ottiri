@@ -424,6 +424,7 @@ mod tests {
             startup_parameters: vec![],
             prompt: None,
             input_held: false,
+            own_screen: false,
             session_id: sid.map(str::to_string),
             rights: None,
         }

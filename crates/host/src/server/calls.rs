@@ -10,6 +10,38 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// `term.commands`, which reads files: off the connection's reader, and counted as a call.
+pub(crate) fn spawn_commands(
+    d: &Arc<Daemon>,
+    ob: &Arc<Outbox>,
+    inflight: &Arc<AtomicUsize>,
+    id: Option<u64>,
+    spec: ottiri_protocol::LaunchSpec,
+) {
+    if inflight.fetch_add(1, Ordering::SeqCst) >= d.cfg.max_calls_per_conn {
+        inflight.fetch_sub(1, Ordering::SeqCst);
+        return reply(ob, id, Err("too many concurrent calls".into()));
+    }
+    let (ctx, ob2, inflight2) = (d.ctx.clone(), ob.clone(), inflight.clone());
+    let r = std::thread::Builder::new()
+        .name("commands".into())
+        .spawn(move || {
+            let list = catch_unwind(AssertUnwindSafe(|| {
+                let agent = ottiri_core::agent_status::Tracker::new(&spec).agent();
+                let list =
+                    agent.map(|agent| ottiri_core::commands::commands(&ctx, agent, &spec.cwd));
+                serde_json::to_value(list.unwrap_or_default()).map_err(|e| e.to_string())
+            }));
+            inflight2.fetch_sub(1, Ordering::SeqCst);
+            let list = list.unwrap_or_else(|_| Err("the commands could not be read".into()));
+            reply(&ob2, id, list);
+        });
+    if let Err(e) = r {
+        inflight.fetch_sub(1, Ordering::SeqCst);
+        reply(ob, id, Err(e.to_string()));
+    }
+}
+
 pub(crate) fn spawn_call(
     d: &Arc<Daemon>,
     ob: &Arc<Outbox>,

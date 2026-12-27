@@ -245,6 +245,11 @@ pub enum ClientMsg {
     /// turn. Gated on the `term.stop` capability.
     #[serde(rename = "term.stop", rename_all = "camelCase")]
     TermStop { terminal: Uuid, status_at_ms: u64 },
+    /// The skills and own commands that agent Terminal `terminal` offers in its folder, for the
+    /// completion in the Conversation. Answers a list of [`AgentCommand`]; it is empty for an
+    /// agent without any. Gated on the `term.commands` capability.
+    #[serde(rename = "term.commands")]
+    TermCommands { terminal: Uuid },
     /// Reply to agent Terminal `terminal` from the Chat View: the Daemon
     /// holds the reply in the Terminal's reply queue and types it (`text`, checked and
     /// normalized by [`submit_text`]) into the agent's chat composer as one bracketed paste,
@@ -474,6 +479,18 @@ pub enum ReturnReason {
 pub struct SubmitAccepted {
     #[serde(flatten)]
     pub state: ReplyState,
+}
+
+/// One entry of a `term.commands` answer.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct AgentCommand {
+    /// What it is called: `tidy`, `plugin:tidy`.
+    pub name: String,
+    /// What the agent takes for it at the start of a message: `/tidy`, or `$tidy` for Codex.
+    pub text: String,
+    /// What it says about itself, in one line. It can be empty.
+    #[serde(default)]
+    pub about: String,
 }
 
 /// One reply's state in a `term.submit-status` answer: `{"reply":…,"state":…}`.
@@ -1002,6 +1019,7 @@ const CLIENT_TYPES: &[&str] = &[
     "session.unsubscribe",
     "term.answer",
     "term.stop",
+    "term.commands",
     "term.submit",
     "term.submit-status",
     "term.submit-cancel",
@@ -1115,6 +1133,11 @@ pub struct TerminalInfo {
     /// Absent when it is empty or cannot be told, and from older Daemons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input_held: bool,
+    /// The agent shows a screen of its own in place of its input (Claude Code's `/mcp`), which
+    /// only the Terminal View can show and end. A reply waits until it is closed. Absent when it
+    /// shows none or that cannot be told, and from older Daemons.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_screen: bool,
     /// The Terminal's rights (ADR-0012, capability `agent.control`): its Links, the Links
     /// to it, Control and pending requests. Absent when it has none, and from older
     /// Daemons; a value this side cannot read reads as absent.
@@ -1757,6 +1780,7 @@ mod tests {
                 artifacts: Vec::new(),
                 permission_prompt: None,
                 input_held: false,
+                own_screen: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -1897,6 +1921,7 @@ mod tests {
                 artifacts: Vec::new(),
                 permission_prompt: None,
                 input_held: false,
+                own_screen: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -1923,6 +1948,7 @@ mod tests {
                 artifacts: Vec::new(),
                 permission_prompt: None,
                 input_held: false,
+                own_screen: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2029,6 +2055,7 @@ mod tests {
             artifacts: Vec::new(),
             permission_prompt: None,
             input_held: false,
+            own_screen: false,
         }
     }
 
@@ -2696,6 +2723,22 @@ mod tests {
         // Which work it means is never left out.
         let raw = json!({"t":"term.stop","id":5,"terminal":id});
         assert!(decode_inbound(raw.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn term_commands_golden_roundtrip() {
+        let id = Uuid::parse_str("00000000-0000-0000-0000-000000000007").unwrap();
+        let msg = ClientMsg::TermCommands { terminal: id };
+        let b = body(encode_msg(&msg, Some(9)).unwrap());
+        assert_eq!(
+            String::from_utf8(b.clone()).unwrap(),
+            r#"{"id":9,"t":"term.commands","terminal":"00000000-0000-0000-0000-000000000007"}"#
+        );
+        assert_eq!(decode_inbound(&b).unwrap(), Inbound { id: Some(9), msg });
+        assert!(CLIENT_TYPES.contains(&"term.commands"));
+        assert!(crate::CAPABILITIES.contains(&crate::cap::TERM_COMMANDS));
+        let bare: AgentCommand = serde_json::from_str(r#"{"name":"a","text":"/a"}"#).unwrap();
+        assert!(bare.about.is_empty());
     }
 
     #[test]

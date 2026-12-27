@@ -1,0 +1,11 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 100,
+  "rows": 30,
+  "synthetic": false,
+  "source": "recorded 2026-12-27 from a PTY of this size with a temporary home and a model server on loopback; /cost and Enter. The path of the folder is replaced by one of the same length",
+  "expect": null,
+  "composer": false,
+  "says": null
+}

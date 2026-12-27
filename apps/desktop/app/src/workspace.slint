@@ -8,14 +8,14 @@ import { FilesPanel, FileRow, FileLine } from "files.slint";
 import { SettingsDialog, BuildRow } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
 import { RingPanel, RingDevice, RingStanding, RingDoing, GivenRow } from "ring.slint";
-import { Conversation, TalkRow, TalkKind } from "conversation.slint";
+import { Conversation, TalkRow, TalkCommand, TalkKind } from "conversation.slint";
 import { TerminalView, CellRun } from "../../terminal/src/terminal.slint";
 import "../fonts/inter-500.ttf";
 import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, CellRun, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow }
 
 export struct TreeRow {
     host-row: bool,
@@ -196,8 +196,12 @@ export component Workspace inherits Window {
     in property <string> talk-stop;
     in property <string> talk-stop-why;
     in property <bool> talk-elsewhere;
-    // The agent's own input has text that nobody sent.
-    in property <bool> talk-held;
+    // What in the terminal has to end before anything can be sent.
+    in property <string> talk-held;
+    in property <[TalkCommand]> talk-commands;
+    in-out property <int> talk-picked: -1;
+    callback talk-fill(int);
+    callback talk-close-commands();
     out property <bool> talk-at-end: talk.at-end;
     callback choose-conversation(bool);
     callback talk-older();
@@ -223,6 +227,7 @@ export component Workspace inherits Window {
     public function talk-before-older() { talk.before-older(); }
     public function talk-after-older(lost: bool) { talk.after-older(lost); }
     public function talk-look() { talk.look(); }
+    public function talk-pick(at: int) { talk.pick(at); }
     public function talk-to-end() { talk.to-end(); }
     private property <bool> talk-keys: talk.has-keys;
     changed talk-keys => { root.attend(); }
@@ -822,7 +827,7 @@ export component Workspace inherits Window {
                 visible: root.conversing && root.has-session;
                 x: 0; y: alert.y + alert.height; width: parent.width - (side.beside ? side.width : 0px); height: parent.height - self.y;
                 rows: root.talk-rows; empty: root.talk-empty; trouble: root.talk-trouble; item: root.talk-item; answerable: root.answerable;
-                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; held: root.talk-held; stop: root.talk-stop; stop-why: root.talk-stop-why;
+                agent: root.session-kind; mono-face: root.mono-face; replies: root.talk-replies; gate: root.talk-gate; why: root.talk-why; elsewhere: root.talk-elsewhere; held: root.talk-held; commands: root.talk-commands; picked <=> root.talk-picked; stop: root.talk-stop; stop-why: root.talk-stop-why;
                 older => { root.talk-older(); }
                 flip(id) => { root.talk-flip(id); }
                 press(id, what) => { root.talk-press(id, what); }
@@ -834,6 +839,8 @@ export component Workspace inherits Window {
                 edited(text) => { root.talk-edited(text); }
                 send => { root.talk-send(); }
                 stop-agent => { root.talk-stop-agent(); }
+                fill(at) => { root.talk-fill(at); }
+                close-commands => { root.talk-close-commands(); }
                 again => { root.talk-again(); }
                 typed(text, repeated) => { root.talk-typed(text, repeated) }
                 paste-other => { root.talk-paste-other(); }

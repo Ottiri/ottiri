@@ -25,8 +25,8 @@ use ottiri_protocol::{
     artifact::ArtifactInfo,
     build::BuildId,
     msg::{
-        OpenReply, OpenSpec, ReplyState, ReplyStatusEntry, SessionPage, SubmitAccepted,
-        TerminalInfo,
+        AgentCommand, OpenReply, OpenSpec, ReplyState, ReplyStatusEntry, SessionPage,
+        SubmitAccepted, TerminalInfo,
     },
     ring_admin::RingAdminOutcome,
 };
@@ -834,6 +834,23 @@ impl Hosts {
         }
     }
 
+    /// The skills and own commands that the agent of a session offers.
+    pub fn commands(
+        &self,
+        (host, id): &(String, Uuid),
+        done: impl FnOnce(Result<Vec<AgentCommand>, HostError>) + Send + 'static,
+    ) {
+        let done = move |reply: Result<serde_json::Value, HostError>| {
+            done(reply.and_then(|list| {
+                serde_json::from_value(list).map_err(|error| HostError::invalid(error.to_string()))
+            }))
+        };
+        match self.host(host) {
+            Ok(host) => host.term_commands(*id, Box::new(done)),
+            Err(error) => done(Err(error)),
+        }
+    }
+
     /// Follow the conversation of a session as `follower`, a new id each time. `heard` runs on
     /// another thread, in order.
     pub fn converse(
@@ -867,6 +884,11 @@ impl Hosts {
     /// Whether an agent of this Host can be stopped over its connection.
     pub fn takes_stops(&self, host: &str) -> bool {
         self.host(host).is_ok_and(|host| host.stops())
+    }
+
+    /// The same for what it offers.
+    pub fn takes_commands(&self, host: &str) -> bool {
+        self.host(host).is_ok_and(|host| host.lists_commands())
     }
 
     pub fn stop_conversing(&self, (host, id): &(String, Uuid), follower: Uuid) {

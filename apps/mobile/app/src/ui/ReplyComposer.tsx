@@ -16,11 +16,12 @@ import type { Palette } from '../theme/palette';
 // for its permission on first use; when it is off, a hint says so, with a button to the
 // phone's settings when only they can turn it on.
 import { useEffect, useRef, useState } from 'react';
-import { Image, Keyboard, Linking, Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { pickPhoto, preparePhoto } from '../photo/pick';
 import { useAppLock } from '../security/AppLockProvider';
 import { strings } from '../strings';
 import { replyFailureText, type ReplyGate } from './chat';
+import type { AgentCommand } from '../ring/types';
 import type { StopAgent } from './useStopAgent';
 import { replyGeneration, setDraft, setDraftPhoto, useReplies, type ReplyNotice } from './replyStore';
 
@@ -40,6 +41,7 @@ export function ReplyComposer({
   photos = false,
   onSend,
   stop,
+  commands = [],
   onInsertion,
   onTerminal,
   hostNoticeShown = false,
@@ -55,6 +57,8 @@ export function ReplyComposer({
   onSend: () => void;
   /** Stops the agent; absent while it does not work. */
   stop?: StopAgent;
+  /** What completes the draft: skills and own commands. */
+  commands?: AgentCommand[];
   onInsertion?: () => void;
   /** Opens the Terminal View; absent where there is none. */
   onTerminal?: () => void;
@@ -172,10 +176,10 @@ export function ReplyComposer({
   const hasDraft = draft.trim() !== '' || !!photo;
   // A waiting reply that came back not ready: why, and the Terminal View, together here
   // (always in sight); its row does not say it again.
-  const held = gate === 'held';
+  const held = gate === 'held' || gate === 'screen';
   const toTerminal = (held || (ready && !!notice?.toTerminal)) && !!onTerminal;
   const hint = held
-    ? r.held
+    ? gate === 'screen' ? r.screen : r.held
     : !ready
     ? hostNoticeShown ? (hasDraft ? r.draftKept : null) : r.offline(hostName)
     : notice ? replyFailureText(notice.failure, agent, hostName) : null;
@@ -235,6 +239,24 @@ export function ReplyComposer({
             <Text style={styles.removeText}>×</Text>
           </Pressable>
         </View>
+      ) : null}
+      {commands.length > 0 && !appLock.locked ? (
+        <ScrollView testID="chat-commands" style={styles.commands} keyboardShouldPersistTaps="always">
+          {commands.map((c) => (
+            <Pressable
+              key={c.text}
+              testID={`chat-command-${c.name}`}
+              accessibilityRole="button"
+              accessibilityLabel={c.about ? `${c.text}, ${c.about}` : c.text}
+              // What it is about comes after it.
+              onPress={() => setDraft(hostKey, terminalId, `${c.text} `)}
+              style={styles.command}
+            >
+              <Text style={styles.commandName} numberOfLines={1}>{c.text}</Text>
+              {c.about ? <Text style={styles.commandAbout} numberOfLines={1}>{c.about}</Text> : null}
+            </Pressable>
+          ))}
+        </ScrollView>
       ) : null}
       <View style={styles.row}>
         {photos ? (
@@ -340,6 +362,10 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
     gap: 4,
   },
   row: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
+  commands: { maxHeight: 220, flexGrow: 0, borderRadius: 14, backgroundColor: palette.surface },
+  command: { minHeight: minimumTarget(), justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6 },
+  commandName: { color: palette.text, fontSize: 15, fontWeight: '600' },
+  commandAbout: { color: palette.text2, fontSize: 13 },
   input: {
     flex: 1,
     minHeight: minimumTarget(),

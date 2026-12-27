@@ -1,5 +1,6 @@
 // A scriptable RingClient for tests and UI work (EXPO_PUBLIC_FAKE_RING=1).
 import {
+  type AgentCommand,
   RingError,
   emptySnapshot,
   type AnswerOutcome,
@@ -890,6 +891,14 @@ export class FakeRingClient implements RingClient {
     this.calls.push(`stop:${hostKey}:${terminalId}:${statusAtMs}:${sessionEpoch}`);
     const r = this.stopResult;
     return typeof r === 'string' ? Promise.resolve(r) : Promise.reject(new RingError(r.failure));
+  }
+
+  /** What every agent offers. */
+  commands: AgentCommand[] = [];
+
+  agentCommands(hostKey: string, terminalId: string): Promise<AgentCommand[]> {
+    this.calls.push(`commands:${hostKey}:${terminalId}`);
+    return Promise.resolve(this.commands);
   }
 
   // ---- Chat View replies -----------------------------------------------------------------

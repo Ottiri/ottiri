@@ -7,8 +7,8 @@ use crate::{
     talks::{self, Talks},
 };
 use ottiri_protocol::{
-    cap::{SESSION_STREAM, TERM_STOP, TERM_SUBMIT},
-    msg::{ChatEntry, ChatItem, STOP_NOT_WORKING, SessionPage},
+    cap::{SESSION_STREAM, TERM_COMMANDS, TERM_STOP, TERM_SUBMIT},
+    msg::{AgentCommand, ChatEntry, ChatItem, STOP_NOT_WORKING, SessionPage},
 };
 use slint::platform::WindowEvent;
 
@@ -25,6 +25,12 @@ const LAID_OUT: Duration = Duration::from_millis(50);
 
 /// A Stop that changed nothing can be pressed again after this long.
 const STOPPED: Duration = Duration::from_secs(5);
+
+/// A command that was sent this long ago is not why the agent shows a screen now.
+const CALLED: Duration = Duration::from_secs(30);
+
+/// The skills of a session are asked for again after this long.
+const COMMANDS: Duration = Duration::from_secs(20);
 
 const PICTURE: &str = "A picture goes in through the terminal: press Escape, then Ctrl+V, and write your message there.";
 
@@ -52,6 +58,16 @@ pub(super) struct Conversing {
     /// What each Host offers: conversations, replies, and to stop an agent. Kept while it is
     /// offline.
     offers: HashMap<String, (bool, bool, bool)>,
+    /// The sessions whose Host lists what the agent offers, what it was, and when the answer
+    /// came. There is no time while the Host is asked.
+    lists: HashSet<String>,
+    commands: Option<(Key, Option<Instant>, Vec<AgentCommand>)>,
+    /// What the list above the box fills in, in its order.
+    fills: Vec<String>,
+    /// The draft whose list was closed.
+    closed: Option<String>,
+    /// The last message was a command, which can open a screen of the agent's own.
+    called: Option<(Key, Instant)>,
     /// The turn on the screen that can be stopped: its session, and since when it works.
     works: Option<(Key, u64)>,
     /// The turn that was told to stop, and why it was not.
@@ -101,6 +117,10 @@ impl App {
             let stops = asks && has(TERM_STOP) && self.hosts.takes_stops(&host.status.host);
             let offer = (asks, asks && has(TERM_SUBMIT), stops);
             talk.offers.insert(host.status.host.clone(), offer);
+            match asks && has(TERM_COMMANDS) && self.hosts.takes_commands(&host.status.host) {
+                true => talk.lists.insert(host.status.host.clone()),
+                false => talk.lists.remove(&host.status.host),
+            };
         }
         let find = |key: &Key| hosts.iter().find(|host| host.status.host == key.0);
         talk.talks.tidy(
@@ -156,6 +176,7 @@ impl App {
             talk.typing = key.clone();
             let draft = key.as_ref().and_then(|key| talk.talks.get(key));
             ui.invoke_talk_write(draft.map(|talk| talk.draft.as_str()).unwrap_or("").into());
+            post(App::complete);
         }
         let mut elsewhere = false;
         let gate = match info {
@@ -173,6 +194,7 @@ impl App {
                     None => "The agent asks something in the terminal",
                 }
             }
+            Some(info) if info.own_screen => "The agent shows a screen in the terminal",
             // The Host waits for an empty input. The person has to know what for.
             Some(info) if info.input_held => "The input in the terminal has unsent text",
             Some(_) => "",
@@ -181,7 +203,28 @@ impl App {
         let asks = info.is_some_and(|info| {
             info.permission_prompt.is_some() || info.agent_status == Some(AgentStatus::NeedsYou)
         });
-        ui.set_talk_held(online && !asks && info.is_some_and(|info| info.input_held));
+        let held = match info.filter(|_| online && !asks) {
+            Some(info) if info.own_screen => {
+                "The agent shows a screen of its own in the terminal. Close it there first."
+            }
+            Some(info) if info.input_held => {
+                "The input in the terminal has text that was not sent. Send or delete it there first."
+            }
+            _ => "",
+        };
+        ui.set_talk_held(held.into());
+        // Only the terminal can show what the command opened.
+        let opened = info.is_some_and(|info| info.own_screen);
+        if opened
+            && let Some((of, at)) = talk.called.take_if(|it| Some(&it.0) == key.as_ref())
+            && at.elapsed() < CALLED
+        {
+            post(move |app| {
+                if app.state.borrow().active.as_ref() == Some(&of) {
+                    app.choose_conversation(false);
+                }
+            });
+        }
         ui.set_talk_gate(gate.into());
         ui.set_talk_elsewhere(elsewhere);
         ui.set_talk_replies(replies);
@@ -375,7 +418,11 @@ impl App {
         if !self.ui.get_can_converse() || chosen == self.ui.get_conversing() {
             return self.ui.invoke_focus_terminal();
         }
-        self.talk.borrow_mut().talks.edit(&key).chosen = chosen;
+        let mut talk = self.talk.borrow_mut();
+        talk.talks.edit(&key).chosen = chosen;
+        // Whoever went to look has seen it.
+        talk.called = None;
+        drop(talk);
         self.keep_talks();
         self.refresh();
         if !chosen {
@@ -399,6 +446,81 @@ impl App {
         }
         drop(talk);
         self.keep_talks();
+        self.complete();
+    }
+
+    /// Show what completes the draft: the start of a skill, and nothing else in the box.
+    fn complete(&self) {
+        let mut talk = self.talk.borrow_mut();
+        let draft = self.ui.get_talk_draft();
+        let begins = draft.starts_with('/') || draft.starts_with('$');
+        let begins = begins && !draft.contains(char::is_whitespace);
+        let key = talk
+            .typing
+            .clone()
+            .filter(|key| begins && talk.lists.contains(&key.0));
+        if talk.closed.as_deref() != Some(draft.as_str()) {
+            talk.closed = None;
+        }
+        let Some(key) = key else {
+            talk.fills.clear();
+            drop(talk);
+            return sync(&self.talk_commands, Vec::new());
+        };
+        let known = talk.commands.as_ref().filter(|it| it.0 == key);
+        if known.is_none_or(|it| it.1.is_some_and(|at| at.elapsed() > COMMANDS)) {
+            // What is known stays while the Host looks again.
+            let list = known.map(|it| it.2.clone()).unwrap_or_default();
+            talk.commands = Some((key.clone(), None, list));
+            let of = key.clone();
+            self.hosts.commands(&of, move |list| {
+                post(move |app| {
+                    if let Some(known) = &mut app.talk.borrow_mut().commands
+                        && known.0 == key
+                    {
+                        known.1 = Some(Instant::now());
+                        if let Ok(list) = list {
+                            known.2 = list;
+                        }
+                    }
+                    app.complete();
+                });
+            });
+        }
+        let list = talk.commands.as_ref().map(|it| it.2.as_slice());
+        let found = match talk.closed {
+            Some(_) => Vec::new(),
+            None => crate::conversation::completions(list.unwrap_or_default(), &draft),
+        };
+        let rows = found.iter().map(|it| TalkCommand {
+            name: it.text.as_str().into(),
+            about: it.about.as_str().into(),
+        });
+        let rows = rows.collect();
+        let fills: Vec<_> = found.iter().map(|it| it.text.clone()).collect();
+        let changed = fills != talk.fills;
+        talk.fills = fills;
+        drop(talk);
+        if changed {
+            self.ui.invoke_talk_pick(-1);
+        }
+        sync(&self.talk_commands, rows);
+    }
+
+    pub(super) fn fill_command(&self, at: i32) {
+        let fill = usize::try_from(at).ok();
+        let fill = fill.and_then(|at| self.talk.borrow().fills.get(at).cloned());
+        if let Some(fill) = fill {
+            // What it is about comes after it.
+            let text = format!("{fill} ");
+            self.ui.invoke_talk_write(text.as_str().into());
+            self.draft(&text);
+        }
+    }
+
+    pub(super) fn close_commands(&self) {
+        self.talk.borrow_mut().closed = Some(self.ui.get_talk_draft().into());
+        self.complete();
     }
 
     /// A key that came while something else in the Conversation had the focus. The box gets it
@@ -566,8 +688,10 @@ impl App {
                 return;
             }
         };
+        talk.called = text.starts_with('/').then(|| (key.clone(), Instant::now()));
         drop(talk);
         self.ui.invoke_talk_write(Default::default());
+        self.complete();
         // Before it leaves: a window that ends now must not forget that it did.
         self.save_talks();
         self.show_thread(true);
@@ -609,6 +733,7 @@ impl App {
         drop(talk);
         if let Some(draft) = draft {
             self.ui.invoke_talk_write(draft.into());
+            self.complete();
         }
         if shown && changed {
             self.show_thread(false);

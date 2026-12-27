@@ -109,6 +109,10 @@ impl HostAccess {
     pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
         delegate!(self, term_stop, terminal, status_at_ms, w)
     }
+    /// What the agent offers to call ([`HostHandle::term_commands`]).
+    pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
+        delegate!(self, term_commands, terminal, w)
+    }
     /// Choose `option` of the Permission Prompt `prompt` ([`HostHandle::term_answer`]).
     pub fn term_answer(&self, terminal: Uuid, prompt: u64, option: u32, w: Waiter) {
         delegate!(self, term_answer, terminal, prompt, option, w)
@@ -138,6 +142,13 @@ impl HostAccess {
         match self {
             Self::Direct(_) => true,
             Self::Broker(h) => h.stops(),
+        }
+    }
+    /// The same for [`Self::term_commands`].
+    pub fn lists_commands(&self) -> bool {
+        match self {
+            Self::Direct(_) => true,
+            Self::Broker(h) => h.lists_commands(),
         }
     }
     pub fn conversation_unfollow(&self, terminal: Uuid, follower: Uuid) {

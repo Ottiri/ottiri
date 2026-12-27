@@ -61,7 +61,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingDevice, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, BuildRow, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -189,6 +189,7 @@ struct App {
     file_lines: Rc<VecModel<FileLine>>,
     talk: RefCell<conversing::Conversing>,
     talk_rows: Rc<VecModel<TalkRow>>,
+    talk_commands: Rc<VecModel<TalkCommand>>,
     /// Sessions with output the window has not read yet.
     dirty: RefCell<HashSet<Key>>,
     /// When the last frame was drawn; `None` while the next one is already scheduled.
@@ -2440,6 +2441,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         file_lines: Rc::default(),
         talk: RefCell::new(conversing::Conversing::load(root)),
         talk_rows: Rc::default(),
+        talk_commands: Rc::default(),
         dirty: RefCell::default(),
         drawn: Cell::new(Some(Instant::now())),
     });
@@ -2460,6 +2462,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.set_files_rows(app.file_rows.clone().into());
     ui.set_files_lines(app.file_lines.clone().into());
     ui.set_talk_rows(app.talk_rows.clone().into());
+    ui.set_talk_commands(app.talk_commands.clone().into());
     ui.set_ring_devices(app.ring_devices.clone().into());
     ui.set_ring_given(app.ring_given.clone().into());
     ui.set_builds(app.build_rows.clone().into());
@@ -2566,6 +2569,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_talk_edited, |app, text| app.draft(&text));
     on!(on_talk_send, |app| app.send_draft());
     on!(on_talk_stop_agent, |app| app.stop_agent());
+    on!(on_talk_fill, |app, at| app.fill_command(at));
+    on!(on_talk_close_commands, |app| app.close_commands());
     on!(on_talk_typed, |app, text, repeated| app
         .type_reply(&text, repeated));
     on!(on_talk_paste_other, |app| app.paste_other());
