@@ -1126,6 +1126,8 @@ pub(crate) struct Terminal {
     wrote_at: Arc<AtomicU64>,
     /// When it last finished one that held an Enter: only that opens a screen of the agent's.
     entered_at: Arc<AtomicU64>,
+    /// When a turn last began, or was reported again ([`stamp_of`]). It can be over.
+    turn_at: AtomicU64,
     /// Whether text was typed after it: what comes up then only completes that text.
     typed_after: Arc<AtomicBool>,
     /// The reply write fence of this Terminal: a reply's write holds it shared from its
@@ -1634,6 +1636,7 @@ pub(crate) fn spawn_with(
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
         entered_at: Arc::new(AtomicU64::new(0)),
+        turn_at: AtomicU64::new(0),
         typed_after: Arc::new(AtomicBool::new(false)),
         write_fence: RwLock::new(()),
         prompt_epoch: AtomicU64::new(0),
@@ -2037,11 +2040,9 @@ impl Terminal {
             let entered = self.entered_at.load(Ordering::SeqCst);
             let since_enter = moment_of(entered).elapsed();
             let typed = self.typed_after.load(Ordering::SeqCst);
-            let (status, at) = self.status.lock().unwrap().listed();
-            let turn = status == Some(AgentStatus::Working)
-                && at.is_some_and(|at| {
-                    now_ms().saturating_sub(at) <= since_enter.as_millis() as u64
-                });
+            let (status, _) = self.status.lock().unwrap().listed();
+            // A short one is over by now.
+            let turn = entered != 0 && self.turn_at.load(Ordering::SeqCst) >= entered;
             own = status != Some(AgentStatus::NeedsYou)
                 && !turn
                 && (began || (entered != 0 && !typed && since_enter < SCREEN_WATCH));
@@ -2208,6 +2209,10 @@ impl Terminal {
         if status == Some(AgentStatus::NeedsYou) {
             self.saw_needs_you(d);
         } else {
+            if status == Some(AgentStatus::Working) {
+                self.turn_at
+                    .store(stamp_of(Instant::now()), Ordering::SeqCst);
+            }
             d.replies.kick(self.id);
         }
         if self.screen.lock().unwrap().is_none() {
@@ -4272,6 +4277,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
         entered_at: Arc::new(AtomicU64::new(0)),
+        turn_at: AtomicU64::new(0),
         typed_after: Arc::new(AtomicBool::new(false)),
         write_fence: RwLock::new(()),
         prompt_epoch: AtomicU64::new(0),

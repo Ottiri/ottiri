@@ -1018,7 +1018,7 @@ it('steps fold into one card, and opening one moves the list by what it grew', (
   });
   const w = strings.chat.steps;
   expect(screen.getByText(strings.chat.answer(strings.agentName.claude))).toBeTruthy();
-  expect(screen.getByTestId('chat-steps-s1').props.accessibilityLabel).toBe('3 steps, 1 edit · 1 command · 1 file read, 1 failed');
+  expect(screen.getByTestId('chat-steps-s1').props.accessibilityLabel).toBe('3 steps, 1 failed · 1 edit · 1 command · 1 file read');
   expect(screen.queryByTestId('chat-tool-s1')).toBeNull();
   expect(screen.getByTestId('chat-tool-state-s2').props.children).toBe(w.failed);
   expect(screen.getByText('TypeError: no')).toBeTruthy();

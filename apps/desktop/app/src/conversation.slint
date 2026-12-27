@@ -572,6 +572,16 @@ export component Conversation inherits Rectangle {
     // A closed group whose first line is above.
     public function show-row(row: int) { list.ensure-row-visible(row, ScrollBehavior.instant); }
     public function look() { root.at-end = list.content-y <= list.visible-height - list.content-height + 8px; }
+    private property <length> reveal;
+    private property <int> reveals;
+    // Once the new rows have their places.
+    Timer {
+        interval: 20ms; running: root.reveals > 0;
+        triggered => {
+            root.reveals -= 1;
+            if root.reveals == 0 { list.content-y = min(0px, max(list.content-y - root.reveal, list.visible-height - list.content-height)); root.look(); }
+        }
+    }
     function scroll(by: length) {
         root.starting = 0; root.seeking = false;
         root.settles = 0; root.goal = -1;
@@ -629,7 +639,15 @@ export component Conversation inherits Rectangle {
                 // The button goes away with the focus that a press gave it.
                 older => { root.older(); root.take-keys(); }
                 // The line at the end of a group goes away with the focus.
-                flip(id, open) => { if row.kind == TalkKind.close { root.take-keys(); } root.flip(id, open); }
+                flip(id, open) => {
+                    if row.kind == TalkKind.close { root.take-keys(); }
+                    // What opens near the end of the view would be out of sight.
+                    if row.kind == TalkKind.step && !open {
+                        root.reveal = clamp(self.top + self.height + 200px - list.visible-height, 0px, max(0px, self.top - 44px));
+                        root.reveals = root.reveal > 0px ? 2 : 0;
+                    }
+                    root.flip(id, open);
+                }
                 press(id, what) => { root.press(id, what); }
                 answer(option) => { root.answer(option); }
                 open-link(url) => { root.open-link(url); }
@@ -645,7 +663,7 @@ export component Conversation inherits Rectangle {
             HorizontalLayout {
                 y: parent.height - 42px; height: 36px; alignment: center; spacing: 8px;
                 if (root.first-own >= 0 || root.has-older) && list.content-y < -8px: Action { width: self.min-width; text: "Your message"; icon: "M18 15l-6-6-6 6"; clicked => { root.go-to-own(false); root.take-keys(); } }
-                if root.last-failed >= 0: Action { width: self.min-width; text: "Failed"; icon: Steps.icon(TalkIcon.failed); name: "Last failed step"; clicked => { root.go-to(root.last-failed); root.take-keys(); } }
+                if root.last-failed >= 0: Action { width: self.min-width; text: "Last failure"; icon: Steps.icon(TalkIcon.failed); name: "Last failed step"; clicked => { root.go-to(root.last-failed); root.take-keys(); } }
                 Action { width: self.min-width; text: "Newest"; icon: Icons.chevron; clicked => { root.to-end(); root.take-keys(); } }
             }
         }

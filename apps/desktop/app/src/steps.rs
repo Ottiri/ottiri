@@ -171,13 +171,15 @@ fn icon(kind: Option<StepKind>) -> TalkIcon {
     }
 }
 
-/// "3 edits · 1 command", in the order of what matters.
+/// "1 failed · 3 edits · 1 command", in the order of what matters.
 fn counts(steps: &[&Step]) -> String {
     use StepKind::*;
     let kinds: Vec<_> = steps.iter().filter_map(|it| it.kind()).collect();
+    let bad = steps.iter().filter(|it| it.stand == Stand::Failed).count();
+    let failed = (bad > 0).then(|| format!("{bad} failed"));
     if kinds.is_empty() {
         // An old Host does not say what they are.
-        return String::new();
+        return failed.unwrap_or_default();
     }
     let number = |of: &[StepKind]| kinds.iter().filter(|kind| of.contains(kind)).count();
     let some = |n: usize, one: &str, more: &str| match n {
@@ -187,6 +189,7 @@ fn counts(steps: &[&Step]) -> String {
     };
     let rest = number(&[Wait, Plan, Question, Other]) + steps.len() - kinds.len();
     let parts = [
+        failed,
         some(number(&[Edit]), "edit", "edits"),
         some(number(&[Write]), "new file", "new files"),
         some(number(&[Run]), "command", "commands"),

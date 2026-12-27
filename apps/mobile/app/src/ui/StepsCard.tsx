@@ -36,7 +36,6 @@ export const StepsCard = memo(function StepsCard({ steps, ...shared }: { steps: 
   const w = strings.chat.steps;
   const close = (below: boolean) => shared.flip(steps.flatMap((s) => [foldKey(s.key), s.key]), false, below);
   const counts = head ? stepCounts(head.steps) : '';
-  const failures = steps.filter((s) => s.stand === 'failed').length;
   return (
     <View style={styles.card}>
       {head ? (
@@ -44,7 +43,7 @@ export const StepsCard = memo(function StepsCard({ steps, ...shared }: { steps: 
           testID={`chat-steps-${steps[0].key}`}
           accessibilityRole="button"
           accessibilityState={{ expanded: head.open }}
-          accessibilityLabel={[w.number(head.done), counts, failures ? `${failures} ${w.failed.toLowerCase()}` : ''].filter(Boolean).join(', ')}
+          accessibilityLabel={[w.number(head.done), counts].filter(Boolean).join(', ')}
           onPress={() => (head.open ? close(true) : shared.flip([foldKey(steps[0].key)], true, true))}
           style={styles.row}
         >

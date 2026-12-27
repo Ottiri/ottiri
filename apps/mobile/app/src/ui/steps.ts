@@ -167,8 +167,10 @@ export function standWord(stand: Stand): string {
 
 /** "3 edits · 1 command", in the order of what matters. An older Host does not say it. */
 export function stepCounts(steps: Step[]): string {
+  const bad = steps.filter((s) => s.stand === 'failed').length;
+  const failed = bad > 0 ? [`${bad} ${strings.chat.steps.failed.toLowerCase()}`] : [];
   if (!steps.some((s) => s.told)) {
-    return '';
+    return failed.join();
   }
   const n = (...of: StepKind[]) => steps.filter((s) => s.told && of.includes(s.told.kind)).length;
   const c = strings.chat.steps.count;
@@ -182,10 +184,8 @@ export function stepCounts(steps: Step[]): string {
     [n('agent'), c.agent],
   ];
   const rest = steps.length - known.reduce((sum, [k]) => sum + k, 0);
-  return [...known, [rest, c.other] as const]
-    .filter(([k]) => k > 0)
-    .map(([k, [one, more]]) => `${k} ${k === 1 ? one : more}`)
-    .join(' · ');
+  const kinds = [...known, [rest, c.other] as const].filter(([k]) => k > 0);
+  return [...failed, ...kinds.map(([k, [one, more]]) => `${k} ${k === 1 ? one : more}`)].join(' · ');
 }
 
 /** The line that says why it failed. */

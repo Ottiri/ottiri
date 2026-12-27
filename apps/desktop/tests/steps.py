@@ -146,7 +146,7 @@ def tell(file, told):
 
 # In the 1280x880 window: what is above the last group, and the failed test after Home.
 ABOVE = (480, 270, 640, 220)
-FAILED_TEST = (600, 230)
+FAILED_TEST = (600, 695)
 # Right of the icons, which are not drawn the same each time.
 VIEW, RESULT = (480, 110, 640, 560), (470, 280, 640, 200)
 MANY, MANY_ABOVE, MANY_CLOSE = (600, 598), (480, 480, 640, 90), (600, 653)
@@ -175,6 +175,7 @@ def claude(desk, talks, project):
     for width, height in ((720, 880), (1280, 880)):
         size(desk, width, height)
         desk.shot(f'end-{width}')
+        assert not talks.info(id).get('ownScreen'), 'an agent that draws itself again shows no screen of its own'
         desk.xd('key', 'Prior', 'sleep', '.5')
         desk.shot(f'up-{width}')
         desk.xd('key', 'Home', 'sleep', '.8')
@@ -211,9 +212,11 @@ def claude(desk, talks, project):
     print('PASS: a group and its steps open and close with the keyboard, and nothing above them moves')
     # The start of a long result, and all of it.
     desk.xd('key', 'Home', 'sleep', '.8')
+    before = desk.ink(*RESULT)
     desk.click(*FAILED_TEST)
+    desk.xd('sleep', '.5')
     desk.shot('long-result')
-    assert desk.ink(*RESULT) > 300, 'the failed step does not open'
+    assert desk.ink(*RESULT) != before, 'the failed step does not open in view'
     # Eighty steps in one group: from its end back to where it began.
     tell(file, many(project))
     desk.says('All old files have a new place.')

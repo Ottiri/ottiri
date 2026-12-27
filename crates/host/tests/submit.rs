@@ -1205,6 +1205,23 @@ fn a_screen_of_the_agents_own_is_listed_until_it_is_closed() {
         t.show(screen, false);
         std::thread::sleep(ms(1200));
         assert!(!e.info(&t).own_screen, "{screen}: only text was typed");
+        // Nor what is there instead of the input after a turn that was over at once.
+        t.show(idle, true);
+        e.desk.send(
+            &ClientMsg::TermInput {
+                terminal: t.id,
+                data: "\r".into(),
+                handled_completion_id: None,
+            },
+            None,
+        );
+        want.extend(b"\r");
+        t.wait_input(&want);
+        e.status(&t, AgentStatus::Working);
+        e.status(&t, AgentStatus::Finished);
+        t.show(screen, false);
+        std::thread::sleep(ms(1200));
+        assert!(!e.info(&t).own_screen, "{screen}: the Enter began a turn");
     }
 }
 

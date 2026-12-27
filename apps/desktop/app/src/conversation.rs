@@ -1164,7 +1164,7 @@ mod tests {
             [
                 "Text You",
                 "Text ",
-                "Fold 3 steps|1 edit · 1 command · 1 file read",
+                "Fold 3 steps|1 failed · 1 edit · 1 command · 1 file read",
                 "Step Failed|npm test",
                 "Cause TypeError: no",
                 "Step Running|sleep 9",
@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(
             seen(&thread, &now)[2..],
             [
-                "Fold 4 steps|1 edit · 2 commands · 1 file read",
+                "Fold 4 steps|1 failed · 1 edit · 2 commands · 1 file read",
                 "Step Failed|npm test",
                 "Cause TypeError: no",
                 "Step Read|src/a.rs",

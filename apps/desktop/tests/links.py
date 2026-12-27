@@ -243,7 +243,7 @@ def conversation(desk, tmp):
     desk.click(596, 629)
     desk.xd('sleep', '.5')
     desk.shot('tool')
-    desk.click(1194, 690)
+    desk.click(1194, 646)
     assert clipboard(desk) == 'one\ntwo', clipboard(desk)
     print('PASS: a step shows what it did and what came out, not JSON')
 
