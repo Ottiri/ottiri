@@ -436,3 +436,29 @@ describe('Projects tab', () => {
     expect(screen.queryByTestId('projects-host-offline-one')).toBeNull();
   });
 });
+
+it('a pull reads the projects of every computer it can reach again', async () => {
+  const fake = start(two());
+  await openProjects();
+  expect(listCalls(fake)).toHaveLength(1);
+  fake.projects.set('key-one', [...projects, { path: '/home/dev/new', name: 'new', lastActive: '', agents: ['claude'] }]);
+  await act(async () => { screen.getByTestId('projects-scroll').props.refreshControl.props.onRefresh(); });
+  await settle();
+  expect(fake.calls).toContain('refresh');
+  expect(listCalls(fake)).toHaveLength(2);
+  expect(screen.getByTestId('projects-project-one-new')).toBeTruthy();
+});
+
+// Bug: the sign stayed for ten seconds, because nobody said that the last load had gone.
+it('a pull ends when the computer it waits for leaves', async () => {
+  const fake = start(two());
+  await openProjects();
+  fake.holdProjects = true;
+  const list = () => screen.getByTestId('projects-scroll').props.refreshControl.props;
+  await act(async () => { list().onRefresh(); });
+  await act(async () => { jest.advanceTimersByTime(550); });
+  expect(list().refreshing).toBe(true);
+  await act(async () => { fake.emit(snap([host('one', away, { kind: 'offline' }), host('two', away, { kind: 'offline' })])); });
+  await settle();
+  expect(list().refreshing).toBe(false);
+});

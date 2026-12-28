@@ -29,8 +29,8 @@ use ottiri_protocol::ring::relay::pair::{
 };
 use ottiri_protocol::ring::relay::sessions::{SessionEvents, Sessions, SessionsConfig};
 use ottiri_protocol::ring::relay::{
-    ByeReason, Connector, ConnectorConfig, ConnectorEvents, ErrorCode, LinkState, MemberPresence,
-    RingClientConfig, RingTimeouts,
+    ByeReason, Check, Connector, ConnectorConfig, ConnectorEvents, ErrorCode, LinkState,
+    MemberPresence, RingClientConfig, RingTimeouts,
 };
 use ottiri_protocol::ring::url::{normalize_origin, HOSTED_RELAY_URL};
 use ottiri_protocol::ring::RingError;
@@ -168,6 +168,11 @@ pub struct Config {
     /// How long a Host session waits for the Daemon's `hello` after it opened (30 s): a
     /// session the Daemon dropped is opened again rather than left opening.
     pub hello_timeout: Duration,
+    /// How long the Relay, and then each Host, may take to answer when the person refreshes
+    /// ([`Core::refresh`]) before its connection counts as dead.
+    pub check_within: Duration,
+    /// When a refresh ends at the latest.
+    pub refresh_limit: Duration,
     /// How long a Chat View reply admitted by its Host may wait for its outcome before it is
     /// `Indeterminate { timeout }` ([`crate::reply_book`]): the Daemon's wait bound (30 min)
     /// plus 5 minutes.
@@ -216,6 +221,8 @@ impl Config {
             hook: None,
             list_gate: None,
             hello_timeout: crate::hosts::HELLO_TIMEOUT,
+            check_within: Duration::from_secs(3),
+            refresh_limit: Duration::from_secs(10),
             reply_book_wait: crate::reply_book::BOOK_WAIT,
             #[cfg(any(test, feature = "test-support"))]
             crash_at: None,
@@ -241,6 +248,8 @@ pub(crate) struct St {
     /// Checked on the first unwrap and remembered.
     pub(crate) keys_unavailable: bool,
     pub(crate) link: Link,
+    /// Counts what [`set_link`] was told.
+    link_changes: u64,
     pub(crate) presence: HashMap<SignKey, MemberPresence>,
     pub(crate) live: Option<Live>,
     pub(crate) hosts: HashMap<SignKey, Host>,
@@ -450,6 +459,7 @@ impl Core {
                     chain,
                     keys_unavailable: false,
                     link: Link::Idle,
+                    link_changes: 0,
                     presence: HashMap::new(),
                     live: None,
                     hosts: HashMap::new(),
@@ -1288,6 +1298,63 @@ impl Core {
     pub(crate) fn connect(&self) -> futures_channel::oneshot::Receiver<Result<(), FfiError>> {
         let gen = self.generation();
         self.enqueue(move |core| core.connect_job(gen))
+    }
+
+    /// The person asks for the newest state: retries what waits, finds out which connections are
+    /// dead and connects those again. Ends when every Host that can be reached has listed its
+    /// Terminals, when trying failed, or at the limit; what came of it is in the snapshot. Does
+    /// nothing without a connection the app wants ([`Core::connect`]).
+    pub(crate) fn refresh(self: &Arc<Self>) -> futures_channel::oneshot::Receiver<()> {
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let core = self.clone();
+        // On a thread of its own: the operations that the app asks for meanwhile go on.
+        let _ = std::thread::Builder::new()
+            .name("ottiri-ffi-refresh".into())
+            .spawn(move || {
+                core.refresh_now();
+                let _ = tx.send(());
+            });
+        rx
+    }
+
+    fn refresh_now(&self) {
+        let end = Instant::now() + self.cfg.refresh_limit;
+        let gen = self.generation();
+        let (live, before) = {
+            let st = self.st();
+            let live = st.live.as_ref().filter(|l| l.gen == gen);
+            (live.map(|l| l.connector.clone()), st.link_changes)
+        };
+        let Some(connector) = live else { return };
+        let found = connector.check(self.cfg.check_within);
+        if found != Check::Gone {
+            hosts::hurry(self, &connector, self.cfg.check_within);
+        }
+        // A dial that fails at once is over before anyone sees it.
+        let tried = Instant::now() + Duration::from_secs(1);
+        // The Hosts follow the link a moment later: only what lasts counts.
+        let mut since = None;
+        while Instant::now() < end && self.generation() == gen {
+            let (link, changes) = {
+                let st = self.st();
+                (st.link.clone(), st.link_changes)
+            };
+            let over = match link {
+                // The end of the dead connection is not known here yet.
+                Link::Connected { .. } if found == Check::Gone && changes == before => false,
+                Link::Connected { limited } => limited || hosts::settled(self),
+                Link::Connecting { .. } => false,
+                Link::Waiting { .. } => Instant::now() > tried,
+                Link::Idle | Link::Removed { .. } | Link::Stopped => true,
+            };
+            if !over {
+                since = None;
+            } else if since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(150)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     fn connect_job(self: &Arc<Self>, gen: u64) -> Result<(), FfiError> {
@@ -2264,6 +2331,7 @@ fn set_link(st: &mut St, link: Link) {
         }
     }
     st.link = link;
+    st.link_changes += 1;
 }
 
 /// Every presence report goes through here, so a Host's `NeedsUpdate` latch sees each one.

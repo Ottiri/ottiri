@@ -783,6 +783,14 @@ pub enum ChatItem {
     /// at most [`CHAT_STEP_TEXT_MAX_CHARS`]), else to the newest call before it. A client that
     /// does not know this kind skips it.
     CommandFailed { command: String },
+    /// The agent replaced what came before by a summary of its own, to make room. Nobody said
+    /// this. `summary` is empty when the agent keeps it to itself. A client that does not know
+    /// this kind skips it.
+    Compacted {
+        summary: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
     /// A tool's output, cut to [`CHAT_TOOL_RESULT_MAX_CHARS`]; `error` when the tool failed.
     /// `declined`: it did not run, or not to its end, because the person said no or stopped it.
     ToolResult {

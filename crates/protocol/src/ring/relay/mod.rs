@@ -36,5 +36,5 @@ pub use client::{
     Ticket, VerifiedProposal,
 };
 #[cfg(feature = "relay-client")]
-pub use connector::{Connector, ConnectorConfig, ConnectorEvents, LinkState};
+pub use connector::{Check, Connector, ConnectorConfig, ConnectorEvents, LinkState};
 pub use wire::{ByeReason, CloseReason, ErrorCode, MemberPresence, Presence};

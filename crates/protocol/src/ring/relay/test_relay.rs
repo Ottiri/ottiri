@@ -170,7 +170,8 @@ enum Cmd {
     Text(String),
     Inject(String),
     Close(u16),
-    Fault(Fault),
+    /// The sender is dropped once the fault holds.
+    Fault(Fault, mpsc::Sender<()>),
 }
 
 struct ConnRef {
@@ -761,9 +762,14 @@ impl TestRelay {
         self.command(ring, key, Cmd::Inject(raw.to_string()))
     }
 
-    /// Makes `key`'s socket misbehave.
+    /// Makes `key`'s socket misbehave, from before this returns: what the client sends next
+    /// meets the fault.
     pub fn fault(&self, ring: &RingId, key: &SignKey, fault: Fault) -> bool {
-        self.command(ring, key, Cmd::Fault(fault))
+        let (taken, wait) = mpsc::channel();
+        let found = self.command(ring, key, Cmd::Fault(fault, taken));
+        // Ends when the socket's thread drops its end.
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+        found
     }
 
     /// Closes `key`'s socket with `code` and no error frame, as a Relay that lost the
@@ -1391,8 +1397,8 @@ impl Conn {
                         }
                     }
                     Cmd::Close(code) => self.close(code),
-                    Cmd::Fault(Fault::Mute) => self.muted = true,
-                    Cmd::Fault(f) => {
+                    Cmd::Fault(Fault::Mute, _taken) => self.muted = true,
+                    Cmd::Fault(f, _taken) => {
                         if let Fault::ZeroFragmentFlood = f {
                             let _ = self
                                 .ws

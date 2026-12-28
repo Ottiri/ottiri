@@ -433,6 +433,14 @@ pub(crate) fn unwrap_pasted(s: &str) -> &str {
     }
 }
 
+/// Whether Claude Code wrote this line in the user's name for itself: a caveat (`isMeta`), or
+/// the summary that takes the place of a compacted conversation (`isCompactSummary`, which has
+/// no `isMeta`).
+pub(crate) fn injected(json: &serde_json::Value) -> bool {
+    let flag = |k: &str| json.get(k).and_then(|v| v.as_bool()) == Some(true);
+    flag("isMeta") || flag("isCompactSummary")
+}
+
 /// The prompt of a message the user sent while Claude Code was working: Claude Code takes it
 /// into the running turn and records it only as an `attachment` of type `queued_command` with
 /// `commandMode` `prompt` and the text in `prompt`, not as a `user` line (its
@@ -488,7 +496,7 @@ pub(crate) fn queued_prompt(json: &serde_json::Value) -> Option<&str> {
 /// [`crate::chat::claude_user_text`]), nor the `/clear` that a session begins with after one.
 pub(crate) fn user_prompt(json: &serde_json::Value) -> Option<String> {
     let flag = |k: &str| json.get(k).and_then(|v| v.as_bool()) == Some(true);
-    if flag("isMeta") || flag("isSidechain") {
+    if injected(json) || flag("isSidechain") {
         return None;
     }
     let typed = |s: &str| {
@@ -695,7 +703,7 @@ fn message_text(json: &serde_json::Value) -> Option<(&str, &str)> {
 }
 
 /// The newest user or assistant text message in the tail of a Claude session file.
-/// Meta entries (caveats Claude Code injects as user messages) do not count.
+/// What Claude Code injects as user messages ([`injected`]) does not count.
 pub fn last_line_in(path: &Path) -> Option<LastLine> {
     last_line_in_window(path, crate::last_line::TAIL_WINDOW)
 }
@@ -715,7 +723,7 @@ pub(crate) fn last_line_at_from(
     window: u64,
 ) -> Option<(LastLine, u64, serde_json::Value)> {
     crate::last_line::newest_in_tail_at(f, window, |json| {
-        if json.get("isMeta").and_then(|v| v.as_bool()) == Some(true) {
+        if injected(json) {
             return None;
         }
         let (from, text) = match message_text(json) {

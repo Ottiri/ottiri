@@ -282,3 +282,9 @@ it('labels rows with the Desktop\'s words, and this phone\'s own row has no stat
   act(() => fake.emit(ringSnap({ machines: [work, box, own], members: [{ signKey: 'me-key', name: 'Pixel', role: 'mobile', presence: online, isMe: true }] })));
   expect(screen.getByTestId('devices-status-Pixel')).toBeTruthy();
 });
+
+it('refreshes when it is pulled down', async () => {
+  const fake = start();
+  await act(async () => { screen.getByTestId('devices').props.refreshControl.props.onRefresh(); });
+  expect(fake.calls).toContain('refresh');
+});

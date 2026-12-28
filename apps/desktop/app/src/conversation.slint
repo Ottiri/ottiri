@@ -3,7 +3,7 @@ import { ListView } from "std-widgets.slint";
 import { Tone, Theme, Icons, Icon, Action } from "parts.slint";
 import { Decision, Item } from "overview.slint";
 
-export enum TalkKind { top, older, text, heading, code, rule, note, fold, step, cause, diff, more, close, reply, question, end }
+export enum TalkKind { top, older, text, heading, code, rule, note, compacted, fold, step, cause, diff, more, close, reply, question, end }
 // What a row is part of: a text on its way, a message of the person or of somebody else, an
 // answer, the newest answer, or what the agent did.
 export enum TalkLook { plain, mine, other, answer, latest, work }
@@ -287,6 +287,18 @@ component Line inherits Rectangle {
         }
         if root.of.kind == TalkKind.rule: Rectangle { height: 21px; Rectangle { height: 1px; background: Theme.line; } }
         if root.of.kind == TalkKind.note: Text { height: 24px; text: root.of.note; color: Theme.muted; font-size: root.work ? 12.5px : 12px; vertical-alignment: center; overflow: elide; }
+        if root.of.kind == TalkKind.compacted: HorizontalLayout {
+            alignment: start;
+            compacts := Press {
+                width: compacts-line.preferred-width; height: 28px; of: root.of; name: root.of.note;
+                flip(id, open) => { root.flip(id, open); } focused => { root.focused(); }
+                compacts-line := HorizontalLayout {
+                    padding-right: 8px; spacing: 6px;
+                    VerticalLayout { alignment: center; Icon { commands: root.of.open ? Icons.chevron : Icons.closed; size: 13px; } }
+                    Text { text: root.of.note; color: compacts.hovered ? Theme.fg : Theme.muted; font-size: 12px; vertical-alignment: center; }
+                }
+            }
+        }
         if root.of.kind == TalkKind.cause: Text { height: 22px; text: root.of.note; color: Theme.muted; font-size: 12px; vertical-alignment: top; overflow: elide; }
         if root.of.kind == TalkKind.fold: folded := Press {
             height: 34px; of: root.of; flip(id, open) => { root.flip(id, open); } focused => { root.focused(); }
@@ -642,7 +654,7 @@ export component Conversation inherits Rectangle {
                 flip(id, open) => {
                     if row.kind == TalkKind.close { root.take-keys(); }
                     // What opens near the end of the view would be out of sight.
-                    if row.kind == TalkKind.step && !open {
+                    if (row.kind == TalkKind.step || row.kind == TalkKind.compacted) && !open {
                         root.reveal = clamp(self.top + self.height + 200px - list.visible-height, 0px, max(0px, self.top - 44px));
                         root.reveals = root.reveal > 0px ? 2 : 0;
                     }

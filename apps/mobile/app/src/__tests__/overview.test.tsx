@@ -144,3 +144,10 @@ it('the dock makes room for the keyboard', () => {
   expect(screen.getByTestId('tab-inbox')).toBeTruthy();
   listen.mockRestore();
 });
+
+it.each([['/inbox', 'inbox-list'], ['/board', 'board'], ['/terminals', 'terminals']])('%s refreshes when it is pulled down, also when it is empty', async (url, list) => {
+  const fake = start(url);
+  act(() => fake.emit(snap([])));
+  await act(async () => { screen.getByTestId(list).props.refreshControl.props.onRefresh(); });
+  expect(fake.calls).toContain('refresh');
+});

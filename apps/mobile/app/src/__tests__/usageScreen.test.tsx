@@ -7,6 +7,7 @@ import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { Host, RingFailure } from '../ring/types';
 import Settings from '../screens/Settings';
 import { strings } from '../strings';
+import { PULL_SHOWN_MS } from '../ui/usePull';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
 import { palettes } from '../theme/palette';
 import { USAGE_POLL_MS, usageStore } from '../ui/useUsage';
@@ -123,6 +124,9 @@ it('refreshes on pull and with the button, and polls every 30 s only while shown
   await act(async () => { await screen.getByTestId('usage-screen').props.refreshControl.props.onRefresh(); });
   await flush();
   expect(reads(fake)).toHaveLength(6);
+  // It shows long enough to be seen.
+  await act(async () => { jest.advanceTimersByTime(PULL_SHOWN_MS); });
+  await flush();
   fireEvent.press(screen.getByTestId('usage-refresh'));
   await flush();
   expect(reads(fake)).toHaveLength(9);

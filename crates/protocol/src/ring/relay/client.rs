@@ -844,6 +844,16 @@ impl RingClient {
         self.outbox.is_closed()
     }
 
+    /// Whether so much is on the line that an answer may only be late.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.outbox.is_busy()
+    }
+
+    /// Ends the connection without a goodbye, as when the Relay stops answering.
+    pub(crate) fn give_up(&self) {
+        self.outbox.shutdown();
+    }
+
     /// Sends one envelope (at most 64 KiB) to `to`. Delivery failures come back as
     /// [`RingEvents::error`].
     pub fn send(&self, to: &SignKey, payload: &[u8]) -> Result<(), RingError> {

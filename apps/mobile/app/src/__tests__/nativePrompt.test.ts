@@ -32,7 +32,7 @@ jest.mock('ottiri-ffi', () => {
     StepKind: { Read: 0, Search: 1, Run: 2, Edit: 3, Write: 4, Web: 5, WebSearch: 6, Agent: 7, Wait: 8, Plan: 9, Question: 10, Other: 11 },
     UpdateSide: { App: 0, Daemon: 1 },
     ChatEvent_Tags: tags(['Reset', 'Append', 'Older', 'OlderFailed', 'State']),
-    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed']),
+    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed', 'Compacted']),
     ChatState_Tags: tags(['Connecting', 'Live', 'Unsupported', 'Unavailable', 'Gone']),
     LiveEvent_Tags: tags(['State', 'Size', 'Output', 'Exit']),
     LiveState_Tags: tags(['Waiting', 'Live', 'Unsupported', 'Refused', 'Gone']),

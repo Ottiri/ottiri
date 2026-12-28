@@ -14,6 +14,7 @@ import { TopBar } from '../ui/TopBar';
 import { useKeyboardOverlap } from '../ui/useKeyboardOverlap';
 import { useNow } from '../ui/useNow';
 import { useOpenSession } from '../ui/useOpenSession';
+import { usePull } from '../ui/usePull';
 
 /** The Inbox: every computer's agent sessions in one list, what needs the person first. */
 export default function Inbox() {
@@ -22,6 +23,7 @@ export default function Inbox() {
   const { viewport, measureViewport, overlap } = useKeyboardOverlap();
   const textSize = useTextSizeKey();
   const now = useNow();
+  const { refreshControl } = usePull();
   const { snapshot } = useRing();
   const { project, query } = useOverview();
   const { open, canReviewAccess } = useOpenSession();
@@ -51,6 +53,7 @@ export default function Inbox() {
         <SectionList
           key={textSize}
           testID="inbox-list"
+          refreshControl={refreshControl}
           style={overlap > 0 ? { marginBottom: overlap } : undefined}
           contentContainerStyle={styles.content}
           automaticallyAdjustKeyboardInsets={false}

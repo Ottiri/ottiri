@@ -12,11 +12,14 @@ const mockState: {
   renames: unknown[][];
   error: unknown;
   cancelled: boolean;
-} = { replies: [], cancels: [], reads: [], acknowledgements: [], renames: [], error: null, cancelled: true };
+  refreshed: (() => void) | null;
+} = { replies: [], cancels: [], reads: [], acknowledgements: [], renames: [], error: null, cancelled: true, refreshed: null };
 
 jest.mock('ottiri-ffi', () => {
   const tags = (names: string[]) => Object.fromEntries(names.map((n) => [n, n]));
   const handle = {
+    connect: async () => {},
+    refresh: () => new Promise<void>((done) => { mockState.refreshed = done; }),
     sendReply: async (...a: unknown[]) => {
       mockState.replies.push(a);
       if (mockState.error) {
@@ -54,7 +57,7 @@ jest.mock('ottiri-ffi', () => {
     UpdateSide: { App: 0, Daemon: 1 },
     ReplyProgress: { Queued: 0, Typing: 1 },
     ChatEvent_Tags: tags(['Reset', 'Append', 'Older', 'OlderFailed', 'State']),
-    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed']),
+    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed', 'Compacted']),
     ChatState_Tags: tags(['Connecting', 'Live', 'Unsupported', 'Unavailable', 'Gone']),
     LiveEvent_Tags: tags(['State', 'Size', 'Output', 'Exit']),
     LiveState_Tags: tags(['Waiting', 'Live', 'Unsupported', 'Refused', 'Gone']),
@@ -118,6 +121,19 @@ describe('native Chat View replies', () => {
     await expect(c.cancelReply('hk', 't1', 'r3')).rejects.toEqual(new RingError({ kind: 'host-offline' }));
     mockState.error = null;
     mockState.cancelled = true;
+  });
+
+  it('a refresh ends when the core has looked at every connection, not before', async () => {
+    const c = createNativeRingClient();
+    c.subscribe(() => {});
+    let ended = false;
+    const refresh = c.refresh().then(() => { ended = true; });
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(mockState.refreshed).not.toBeNull();
+    expect(ended).toBe(false);
+    mockState.refreshed!();
+    await refresh;
+    expect(ended).toBe(true);
   });
 
   it('passes observed local reads and standalone identity without draft payload', async () => {

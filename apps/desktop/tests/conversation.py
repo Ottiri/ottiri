@@ -102,7 +102,7 @@ class Sessions:
 
 def conversation(desk):
     project, = folders(desk.tmp, 'riverbank')
-    talks = Sessions(desk, project, {'markdown': MARKDOWN}, {'lookaround': 'echo one; echo two', 'codexmakes': 'touch made-by-codex'})
+    talks = Sessions(desk, project, {'markdown': MARKDOWN, 'detailed summary': '<summary>What-was-kept</summary>'}, {'lookaround': 'echo one; echo two', 'codexmakes': 'touch made-by-codex'})
     info, kept, until, stands, begin = talks.info, talks.kept, talks.until, talks.stands, talks.begin
     switch, prompts, finished, draft, prompt = talks.switch, talks.prompts, talks.finished, talks.draft, talks.prompt
     file = talks.file
@@ -258,6 +258,25 @@ def conversation(desk):
     time.sleep(1)
     desk.shot('claude-relinked')
     print('PASS: the Conversation follows the session that Claude links')
+
+    # Claude writes the summary as a message of the person. It is one quiet line that opens.
+    switch()
+    desk.xd('type', '--delay', 20, '--', '/compact')
+    desk.xd('sleep', '.5', 'key', 'Return')
+    time.sleep(4)
+    switch()
+    time.sleep(1)
+    desk.shot('claude-compacted')
+    before = desk.ink(500, 440, 730, 340)
+    desk.click(*COMPACTED)
+    time.sleep(.5)
+    desk.shot('claude-compacted-open')
+    assert abs(desk.ink(500, 440, 730, 340) - before) > 500, 'the summary does not open'
+    desk.click(*COMPACTED)
+    desk.click(861, 827)
+    desk.submit('after compacting')
+    finished(claude, 'after compacting')
+    print('PASS: a compaction is a line that opens, and nobody said it')
 
     # Codex keeps its file only from the first turn.
     codex = begin(2)
@@ -524,6 +543,7 @@ def over_ssh_too(tmp, viewer, daemon, shots):
 
 # In the 1440x900 window.
 TOOL = (596, 674)
+COMPACTED = (590, 425)
 EARLIER = (570, 152)
 TAKE_BACK = (1177, 738)
 USE_AGAIN = (1117, 738)

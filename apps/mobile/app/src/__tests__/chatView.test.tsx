@@ -1046,3 +1046,20 @@ it('steps fold into one card, and opening one moves the list by what it grew', (
   expect(screen.queryByTestId('chat-tool-detail-s3')).toBeNull();
   scrolled.mockRestore();
 });
+
+it('shows a compaction as a line that opens and closes, and only as a line without a summary', () => {
+  const fake = start(one(terminal('t1', { agentStatus: 'finished' })));
+  live(fake);
+  const made = (id: string, summary: string) => ({ id, item: { kind: 'compacted' as const, summary, truncated: false } });
+  emit(fake, { kind: 'reset', session: 's', hasOlder: false, entries: [user('go', 'u1'), made('c1', 'It did the work.'), made('c2', '')] });
+  const line = () => screen.getByTestId('chat-compacted-c1');
+  expect(line().props.accessibilityLabel).toBe(strings.chat.compacted);
+  expect(line().props.accessibilityState).toMatchObject({ expanded: false });
+  expect(screen.queryByText('It did the work.')).toBeNull();
+  fireEvent.press(line());
+  expect(line().props.accessibilityState).toMatchObject({ expanded: true });
+  expect(screen.getByTestId('chat-compacted-summary-c1')).toBeTruthy();
+  fireEvent.press(line());
+  expect(screen.queryByTestId('chat-compacted-summary-c1')).toBeNull();
+  expect(screen.getByTestId('chat-compacted-c2').props.accessibilityRole).toBeUndefined();
+});

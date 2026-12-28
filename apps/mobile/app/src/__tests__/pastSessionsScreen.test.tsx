@@ -395,3 +395,79 @@ describe('past sessions screen', () => {
     expect(resumeCalls(fake)).toHaveLength(1);
   });
 });
+
+describe('pull to refresh', () => {
+  const pull = async () => {
+    await act(async () => { screen.getByTestId('past-list').props.refreshControl.props.onRefresh(); });
+    await settle();
+  };
+
+  it('reads the first page again and keeps the rows until it is there', async () => {
+    const fake = start(hosts());
+    await settle();
+    fake.holdPast = true;
+    await pull();
+    expect(fake.calls).toContain('refresh');
+    expect(listCalls(fake)).toHaveLength(2);
+    expect(screen.getByTestId('past-row-s0')).toBeTruthy();
+    fake.pastSessions.set(`key-one:${WEB}`, [past(7)]);
+    await act(async () => { fake.releasePast(); });
+    await settle();
+    expect(screen.getByTestId('past-row-s7')).toBeTruthy();
+    expect(screen.queryByTestId('past-row-s0')).toBeNull();
+  });
+
+  // Bug: the rows and the place in the list went, because only one state counted as a list.
+  it.each(['failed', 'on its way'])('keeps every row when the next page is %s', async (next) => {
+    const fake = start(hosts());
+    await settle();
+    if (next === 'failed') {
+      fake.failPast.set(`key-one:${WEB}`, { kind: 'network', message: 'timeout' });
+    } else {
+      fake.holdPast = true;
+    }
+    fireEvent(screen.getByTestId('past-list'), 'onEndReached');
+    await settle();
+    fake.holdPast = true;
+    await pull();
+    expect(screen.getByTestId('past-row-s0')).toBeTruthy();
+    // The end of the list asks for nothing before the first page is there, and its late page is dropped.
+    const asked = listCalls(fake).length;
+    fireEvent(screen.getByTestId('past-list'), 'onEndReached');
+    expect(listCalls(fake)).toHaveLength(asked);
+    fake.pastSessions.set(`key-one:${WEB}`, [past(7)]);
+    await act(async () => { fake.releasePast(); fake.releasePast(); });
+    await settle();
+    expect(screen.getByTestId('past-row-s7')).toBeTruthy();
+    expect(screen.queryByTestId('past-row-s0')).toBeNull();
+  });
+
+  it('follows a project that leaves the history and comes back', async () => {
+    const fake = start(hosts());
+    await settle();
+    fake.failPast.set(`key-one:${WEB}`, { kind: 'daemon', message: 'no', forbidden: true } as RingFailure);
+    await pull();
+    expect(screen.getByTestId('past-unknown-project')).toBeTruthy();
+    await act(async () => { jest.advanceTimersByTime(550); });
+    await pull();
+    expect(screen.queryByTestId('past-unknown-project')).toBeNull();
+  });
+
+  it('keeps the rows when it fails', async () => {
+    const fake = start(hosts());
+    await settle();
+    fake.failPast.set(`key-one:${WEB}`, { kind: 'network', message: 'timeout' });
+    await pull();
+    expect(screen.getByTestId('past-row-s0')).toBeTruthy();
+    expect(screen.queryByTestId('past-failed')).toBeNull();
+  });
+
+  it('tries a list again that could not be read', async () => {
+    const fake = start(hosts(), (f) => f.failPast.set(`key-one:${WEB}`, { kind: 'network', message: 'timeout' }));
+    await settle();
+    expect(screen.getByTestId('past-failed')).toBeTruthy();
+    await pull();
+    expect(screen.getByTestId('past-row-s0')).toBeTruthy();
+    expect(listCalls(fake)).toHaveLength(2);
+  });
+});

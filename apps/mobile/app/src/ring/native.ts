@@ -681,6 +681,8 @@ function chatItem(i: ChatEntryView['item']): ChatItem {
       };
     case ChatItemView_Tags.CommandFailed:
       return { kind: 'command-failed', command: i.inner.command };
+    case ChatItemView_Tags.Compacted:
+      return { kind: 'compacted', summary: i.inner.summary, truncated: i.inner.truncated };
     default:
       return {
         kind: 'tool-result',
@@ -1100,6 +1102,11 @@ export function createNativeRingClient(): RingClient {
     pair: (offer, deviceName) => guarded(async () => summary(await h().pair(offer, deviceName))),
     cancelPairing: () => h().cancelPairing(),
     connect: () => guarded(() => h().connect()),
+    refresh: () =>
+      guarded(async () => {
+        await h().connect();
+        await h().refresh();
+      }),
     disconnect: () => h().disconnect(),
     forget: () => {
       revokeChats(() => true);

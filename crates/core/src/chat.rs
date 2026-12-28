@@ -178,6 +178,11 @@ fn text_item(from: Speaker, text: &str) -> Option<ChatItem> {
     })
 }
 
+fn compacted(summary: &str) -> ChatItem {
+    let (summary, truncated) = cap(summary.trim(), CHAT_TEXT_MAX_CHARS);
+    ChatItem::Compacted { summary, truncated }
+}
+
 /// `args`: what the step is read from.
 fn tool_call(
     call: Option<&str>,
@@ -334,7 +339,14 @@ fn claude_items(json: &Value) -> Vec<ChatItem> {
         _ => return vec![],
     };
     let flag = |k: &str| json.get(k).and_then(Value::as_bool) == Some(true);
-    if flag("isMeta") || flag("isSidechain") {
+    if flag("isSidechain") {
+        return vec![];
+    }
+    if flag("isCompactSummary") {
+        let content = json.get("message").and_then(|m| m.get("content"));
+        return vec![compacted(&claude_result_text(content))];
+    }
+    if crate::claude::injected(json) {
         return vec![];
     }
     let Some(content) = json.get("message").and_then(|m| m.get("content")) else {
@@ -536,6 +548,13 @@ fn codex_items(json: &Value) -> Vec<ChatItem> {
     if let Some(failed) = codex_failed_command(json) {
         return vec![failed];
     }
+    // Older versions also write an `event_msg` `context_compacted` for it, which says no more.
+    if json.get("type").and_then(Value::as_str) == Some("compacted") {
+        let summary = json.get("payload").and_then(|p| p.get("message"));
+        return vec![compacted(
+            summary.and_then(Value::as_str).unwrap_or_default(),
+        )];
+    }
     if json.get("type").and_then(Value::as_str) != Some("response_item") {
         return vec![];
     }
@@ -674,6 +693,7 @@ fn fit_line(es: &mut Vec<ChatEntry>, budget: usize) {
                 }
             }
             ChatItem::CommandFailed { command } => cut(command, short, &mut false),
+            ChatItem::Compacted { summary, truncated } => cut(summary, long, truncated),
             ChatItem::ToolResult {
                 call,
                 text,
@@ -714,6 +734,7 @@ fn claude_link(json: &Value) -> Option<Link> {
         return None;
     }
     let content = json.get("message").and_then(|m| m.get("content"));
+    // The summary of a compaction is one too: it goes on from the line it names.
     let is_prompt = json.get("type").and_then(Value::as_str) == Some("user")
         && json.get("isMeta").and_then(Value::as_bool) != Some(true)
         && match content {
@@ -1561,6 +1582,9 @@ mod tests {
                     ("call", step.as_ref().unwrap().target.clone(), false)
                 }
                 ChatItem::CommandFailed { command } => ("failed", command.clone(), true),
+                ChatItem::Compacted { summary, truncated } => {
+                    ("compacted", summary.clone(), *truncated)
+                }
                 ChatItem::ToolResult { text, error, .. } => ("result", text.clone(), *error),
             })
             .collect()
@@ -2040,6 +2064,7 @@ mod tests {
                 ChatItem::ToolCall { summary, .. } => format!("call {summary}"),
                 ChatItem::ToolResult { text, .. } => format!("result {text}"),
                 ChatItem::CommandFailed { command } => format!("failed {command}"),
+                ChatItem::Compacted { summary, .. } => format!("compacted {summary}"),
             })
             .collect()
     }
@@ -2922,5 +2947,23 @@ mod tests {
         assert_eq!(t[0], "A");
         assert!(t[1].starts_with('B'));
         assert_eq!(pg2.before, None);
+    }
+
+    #[test]
+    fn codex_says_once_that_it_compacted() {
+        let items = |v: Value| items_from_line(ChatAgent::Codex, &v, 1, 0);
+        let kept = items(json!({"type": "compacted", "payload": {"message": "What was done."}}));
+        assert!(
+            matches!(&kept[0].item, ChatItem::Compacted { summary, .. } if summary == "What was done.")
+        );
+        // Compacted on the server: the summary is not in the file.
+        let secret = items(
+            json!({"type": "compacted", "payload": {"message": "", "replacement_history": []}}),
+        );
+        assert!(
+            matches!(&secret[0].item, ChatItem::Compacted { summary, .. } if summary.is_empty())
+        );
+        let event = json!({"type": "event_msg", "payload": {"type": "context_compacted"}});
+        assert!(items(event).is_empty());
     }
 }

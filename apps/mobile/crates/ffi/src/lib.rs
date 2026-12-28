@@ -184,6 +184,13 @@ impl RingHandle {
         self.core.connect().await.map_err(FfiError::internal)?
     }
 
+    /// The person asks for the newest state: retries now what waits, and connects again what no
+    /// longer answers. Resolves when that is over, after 10 s at the latest, and never fails:
+    /// the snapshot says what came of it. Does nothing while disconnected.
+    pub async fn refresh(&self) {
+        let _ = self.core.refresh().await;
+    }
+
     /// Says goodbye to the Relay and drops the keys from memory (the app went to the
     /// background).
     pub async fn disconnect(&self) {

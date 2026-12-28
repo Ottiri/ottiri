@@ -1291,6 +1291,35 @@ fn photo_upload_unanswered_is_not_indeterminate() {
     t.expect_input(b"");
 }
 
+/// A pull to refresh never ends a session whose answers are only late behind a photo, also when
+/// the photo starts after the pull has asked the Host.
+#[test]
+fn a_refresh_leaves_a_session_alone_that_uploads() {
+    use ottiri_protocol::ring::relay::test_relay::{Tamper, Verdict};
+    let mut e = env(false);
+    let t = e.open("claude", "web");
+    let (h, epoch) = (e.phone.h.clone(), e.epoch());
+    let me = e.phone.rec.last().unwrap().me.unwrap().sign_key;
+    let me = ottiri_protocol::ring::SignKey::parse(&me).unwrap();
+    // The Relay itself answers; what the Host says does not arrive in time.
+    let late: Tamper = Box::new(|_, _| Verdict::Deliver(vec![]));
+    e.w.relay.tamper(&e.w.ring_id(), &me, Some(late));
+    e.w.relay.record_payloads(true);
+    let refresh = std::thread::spawn(move || block_on(h.refresh()));
+    wait_until("the question to the Host", T, || {
+        e.w.relay.recorded_attempts().iter().any(|a| a.0 == me)
+    });
+    assert!(!refresh.is_finished());
+    let photo = e.photo_reply(&t, "look", &camera_jpeg(1_000_000));
+    refresh.join().unwrap();
+    assert_eq!(e.dropped().len(), 1, "the photo went out meanwhile");
+    let s = e.phone.h.snapshot();
+    assert!(ready(&s), "{:?}", s.hosts[0].session);
+    assert_eq!(s.hosts[0].session_epoch, epoch);
+    block_on(e.phone.h.disconnect());
+    let _ = photo.join().unwrap();
+}
+
 /// Over 2 MiB once cleaned, or not a JPEG: refused on the phone, nothing goes out.
 #[test]
 fn oversized_photo_refused_before_upload() {

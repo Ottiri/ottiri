@@ -10,7 +10,7 @@ use ottiri_protocol::ring::relay::test_relay::{
 };
 use ottiri_protocol::ring::relay::wire::{ByeReason, ErrorCode, MemberPresence};
 use ottiri_protocol::ring::relay::{
-    Connector, ConnectorConfig, ConnectorEvents, LinkState, RingTimeouts,
+    Check, Connector, ConnectorConfig, ConnectorEvents, LinkState, RingTimeouts,
 };
 use ottiri_protocol::ring::{testing, DeviceKeys, RingError, RingId, RosterChain, SignKey, Signer};
 use std::sync::{Arc, Condvar, Mutex};
@@ -1349,4 +1349,40 @@ fn accepted_chain_readback_timeout_does_not_replace_or_poison_the_client() {
     assert!(!client.is_closed());
     assert_eq!(client.read_accepted_chain(&pin).unwrap(), chain);
     client.bye(ByeReason::quit()).unwrap();
+}
+
+/// Bug: a check during a large upload ended the healthy connection, and the upload with it.
+#[test]
+fn a_check_ends_a_silent_connection_but_never_a_busy_one() {
+    let r = relay();
+    let ring = TestRing::new(&r.url());
+    let mut cc = cfg(&r, &ring.chain, ring.daemon.clone());
+    cc.stable_after = Duration::ZERO;
+    let (c, rec) = start(cc);
+    assert!(rec.connected());
+    let within = Duration::from_millis(300);
+    assert_eq!(c.check(within), Check::Answers);
+
+    rec.clear();
+    let desktop = ring.desktop.sign_key();
+    for _ in 0..6 {
+        c.send(&desktop, &[0; 60 * 1024]).unwrap();
+    }
+    r.fail_next_roster_get(GetFault::Ignore);
+    assert_eq!(c.check(within), Check::Busy);
+    std::thread::sleep(within);
+    assert!(
+        !rec.all().iter().any(|e| matches!(e, Ev::State(_))),
+        "the connection stays: {:?}",
+        rec.all()
+    );
+
+    // Another one, with nothing on the line.
+    assert!(r.kick(&ring.ring_id(), &ring.daemon.sign_key(), 1011));
+    assert!(rec.connected());
+    rec.clear();
+    r.fail_next_roster_get(GetFault::Ignore);
+    assert_eq!(c.check(within), Check::Gone);
+    assert!(rec.connected(), "dialed again at once");
+    c.stop(ByeReason::quit());
 }

@@ -15,6 +15,7 @@ import { TopBar } from '../ui/TopBar';
 import { useKeyboardOverlap } from '../ui/useKeyboardOverlap';
 import { useNow } from '../ui/useNow';
 import { useOpenSession } from '../ui/useOpenSession';
+import { usePull } from '../ui/usePull';
 
 /** The Board: the sessions by stage, the same stages as on the computer. */
 export default function Board() {
@@ -23,6 +24,7 @@ export default function Board() {
   const { viewport, measureViewport, overlap } = useKeyboardOverlap();
   const textSize = useTextSizeKey();
   const now = useNow();
+  const { refreshControl } = usePull();
   const { snapshot } = useRing();
   const { project, query } = useOverview();
   const { open, canReviewAccess } = useOpenSession();
@@ -39,7 +41,7 @@ export default function Board() {
     <View style={styles.screen}>
       <TopBar />
       <View ref={viewport} onLayout={measureViewport} collapsable={false} style={styles.viewport}>
-        <ScrollView key={textSize} testID="board" style={overlap > 0 ? { marginBottom: overlap } : undefined} keyboardShouldPersistTaps="handled">
+        <ScrollView key={textSize} testID="board" refreshControl={refreshControl} style={overlap > 0 ? { marginBottom: overlap } : undefined} keyboardShouldPersistTaps="handled">
           <OverviewNotices />
           <View style={styles.content}>
             <Text accessibilityRole="header" style={styles.title}>{o.board}</Text>

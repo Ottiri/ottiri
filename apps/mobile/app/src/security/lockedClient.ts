@@ -34,6 +34,7 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
     pair: guard((offer, name) => c.pair(offer, name)),
     cancelPairing: () => c.cancelPairing(),
     connect: () => c.connect(),
+    refresh: guard(() => c.refresh()),
     disconnect: () => c.disconnect(),
     forget: guard(() => c.forget()),
     markRead: (h, t, at, id) => {

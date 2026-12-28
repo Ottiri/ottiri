@@ -537,3 +537,109 @@ fn set_app_lock_rejects_unlisted_values() {
         assert_eq!(phone.h.app_lock_after_s(), s);
     }
 }
+
+// ---- Pull to refresh ------------------------------------------------------------------------
+
+fn is_ready(s: &ottiri_ffi::RingSnapshot) -> bool {
+    matches!(s.link, Link::Connected { .. })
+        && daemon_host(s).is_some_and(|h| h.session == HostSession::Ready && !h.stale)
+}
+
+/// A phone that would take a minute to notice or to retry anything by itself.
+fn patient(c: &mut ottiri_ffi::Config) {
+    c.timeouts.dead_after = Duration::from_secs(60);
+    c.backoff_unit = Duration::from_secs(60);
+    c.stable_after = Duration::from_secs(600);
+    c.check_within = Duration::from_millis(700);
+}
+
+fn my_key(phone: &Phone) -> SignKey {
+    let me = phone.rec.wait("this phone", |s| s.me.is_some()).me.unwrap();
+    SignKey::parse(&me.sign_key).unwrap()
+}
+
+#[test]
+fn a_refresh_of_a_live_connection_ends_soon_and_keeps_it() {
+    let w = World::new();
+    let phone = paired_with(&w, patient);
+    phone.connect();
+    let epoch = |s: &ottiri_ffi::RingSnapshot| daemon_host(s).unwrap().session_epoch;
+    let before = epoch(&phone.rec.wait("ready", is_ready));
+    let at = std::time::Instant::now();
+    block_on(phone.h.refresh());
+    assert!(at.elapsed() < Duration::from_secs(5));
+    let after = phone.rec.last().unwrap();
+    assert!(is_ready(&after));
+    assert_eq!(epoch(&after), before);
+}
+
+#[test]
+fn a_refresh_retries_now_instead_of_waiting() {
+    let w = World::new();
+    let phone = paired_with(&w, patient);
+    phone.connect();
+    phone.rec.wait("ready", is_ready);
+    let me = my_key(&phone);
+    assert!(w.relay.kick(&w.ring_id(), &me, 1011));
+    phone
+        .rec
+        .wait("waiting", |s| matches!(s.link, Link::Waiting { .. }));
+    block_on(phone.h.refresh());
+    assert!(is_ready(&phone.h.snapshot()));
+}
+
+#[test]
+fn a_refresh_finds_a_dead_connection() {
+    let w = World::new();
+    let phone = paired_with(&w, patient);
+    phone.connect();
+    phone.rec.wait("ready", is_ready);
+    let me = my_key(&phone);
+    assert!(w.relay.fault(
+        &w.ring_id(),
+        &me,
+        ottiri_protocol::ring::relay::test_relay::Fault::PongsOnly
+    ));
+    let epoch = daemon_host(&phone.rec.last().unwrap())
+        .unwrap()
+        .session_epoch;
+    block_on(phone.h.refresh());
+    // Bug: it ended while the dead connection still looked alive, before the next one was tried.
+    let s = phone.h.snapshot();
+    assert!(is_ready(&s) && daemon_host(&s).unwrap().session_epoch > epoch);
+}
+
+#[test]
+fn a_refresh_finds_a_host_that_does_not_answer_and_always_ends() {
+    let w = World::new();
+    let phone = paired_with(&w, |c| {
+        patient(c);
+        c.refresh_limit = Duration::from_secs(4);
+    });
+    phone.connect();
+    phone.rec.wait("ready", is_ready);
+    let me = my_key(&phone);
+    // The Relay answers; nothing from the Host arrives.
+    assert!(w.relay.fault(
+        &w.ring_id(),
+        &me,
+        ottiri_protocol::ring::relay::test_relay::Fault::Mute
+    ));
+    let at = std::time::Instant::now();
+    block_on(phone.h.refresh());
+    assert!(at.elapsed() < Duration::from_secs(8));
+    phone.rec.wait("the session is not shown as ready", |s| {
+        daemon_host(s).is_some_and(|h| h.session != HostSession::Ready)
+    });
+}
+
+#[test]
+fn a_refresh_connects_nothing_that_the_app_disconnected() {
+    let w = World::new();
+    let phone = paired_with(&w, patient);
+    phone.connect();
+    phone.rec.wait("ready", is_ready);
+    block_on(phone.h.disconnect());
+    block_on(phone.h.refresh());
+    phone.rec.wait("idle", |s| s.link == Link::Idle);
+}

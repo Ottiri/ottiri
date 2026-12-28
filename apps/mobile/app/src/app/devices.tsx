@@ -14,6 +14,7 @@ import { deviceConnection, hostStatus, toneColors, type Tone } from '../ui/hostS
 import { pendingText, removeBlocked, removeConfirmBody, runRemove } from '../ui/removeMachine';
 import { StatusMark } from '../ui/StatusMark';
 import { useBottomInset } from '../ui/useBottomInset';
+import { usePull } from '../ui/usePull';
 import { useRingOutcome } from '../ui/useRingOutcome';
 
 /** A status in its tone's colour after a dot of the same colour, as on the Inbox. */
@@ -38,6 +39,7 @@ export default function Devices() {
   const { palette } = useAppearance();
   const styles = stylesFor(palette);
   const bottom = useBottomInset();
+  const { refreshControl } = usePull();
   const d = strings.devices;
   // The machine whose confirm sheet is open, the one being removed, and the last message.
   const [confirm, setConfirm] = useState<Machine | null>(null);
@@ -119,7 +121,7 @@ export default function Devices() {
     const member = fallback ?? snapshot.members.find(x => keys.includes(x.signKey));
     return member ? { st: deviceConnection(member, snapshot.link), stale: false } : null;
   };
-  return <ScrollView style={{ backgroundColor: palette.bg }} contentContainerStyle={[{ padding: 16, gap: 16 }, bottom]} keyboardShouldPersistTaps="handled">
+  return <ScrollView testID="devices" refreshControl={refreshControl} style={{ backgroundColor: palette.bg }} contentContainerStyle={[{ padding: 16, gap: 16 }, bottom]} keyboardShouldPersistTaps="handled">
     {/* The native header already says "Your devices". */}
     {outcomeLine ? <Text testID="devices-outcome" accessibilityRole="alert">{outcomeLine}</Text> : null}
     {snapshot.pending ? <View style={styles.card}>

@@ -121,6 +121,7 @@ export const strings = {
 
   /** The Inbox, the Board and the Terminals: the three views of the same sessions. */
   overview: {
+    refreshing: 'Refreshing',
     board: 'Board',
     terminals: 'Terminals',
     allProjects: 'All projects',
@@ -307,6 +308,7 @@ export const strings = {
     },
     // Replies from the Chat View.
     stopped: 'Stopped by you',
+    compacted: 'Conversation compacted',
     stop: {
       a11y: (agent: string) => `Stop ${agent}`,
       stopping: (agent: string) => `Stopping ${agent}`,

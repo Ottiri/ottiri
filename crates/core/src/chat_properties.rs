@@ -19,6 +19,8 @@ enum Op {
     /// A line that is not part of the conversation's tree.
     Snapshot,
     Progress,
+    /// Claude Code makes room: a boundary, then its summary in the user's name.
+    Compact,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -30,6 +32,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::TurnEnd),
         1 => Just(Op::Snapshot),
         1 => Just(Op::Progress),
+        1 => Just(Op::Compact),
     ]
 }
 
@@ -72,6 +75,16 @@ fn session(ops: &[Op]) -> (Vec<String>, Vec<bool>, Vec<String>) {
             }
             Op::Snapshot => json!({"type": "file-history-snapshot", "messageId": id}),
             Op::Progress => json!({"type": "progress", "uuid": id, "parentUuid": parent}),
+            Op::Compact => {
+                let edge = format!("edge{n}");
+                let line = json!({"type": "system", "subtype": "compact_boundary", "uuid": edge,
+                    "parentUuid": null, "logicalParentUuid": parent});
+                lines.push(format!("{line}\n"));
+                rewinds.push(false);
+                active.push((id.clone(), false));
+                json!({"type": "user", "uuid": id, "parentUuid": edge, "isCompactSummary": true,
+                    "isVisibleInTranscriptOnly": true, "message": {"role": "user", "content": id}})
+            }
         };
         lines.push(format!("{line}\n"));
         rewinds.push(rewind);
@@ -84,6 +97,7 @@ fn session(ops: &[Op]) -> (Vec<String>, Vec<bool>, Vec<String>) {
 fn texts(items: &[ChatEntry]) -> Vec<String> {
     let text = |e: &ChatEntry| match &e.item {
         ChatItem::User { text, .. } | ChatItem::Agent { text, .. } => text.clone(),
+        ChatItem::Compacted { summary, .. } => summary.clone(),
         other => format!("{other:?}"),
     };
     items.iter().map(text).collect()
@@ -201,5 +215,40 @@ proptest! {
         };
         let line = json!({"type": "user", "message": {"role": "user", "content": typed}});
         prop_assert_eq!(texts(&items_from_line(ChatAgent::Claude, &line, 1, 0)), vec![typed]);
+    }
+
+    /// Bug: the summary that Claude Code writes when it compacts a conversation showed as a long
+    /// message of the user, as the last line of the session, in its count and as its title.
+    /// Nothing that the user typed goes missing for it.
+    #[test]
+    fn a_compaction_is_nobodys_message(
+        said in proptest::collection::vec((any::<bool>(), any::<bool>(), "[a-z]{1,12}"), 1..12),
+    ) {
+        let line = |(n, (summary, parts, text)): (usize, &(bool, bool, String))| {
+            let text = format!("{text}{n}");
+            let content = if *parts { json!([{"type": "text", "text": text}]) } else { json!(text) };
+            let mut line = json!({"type": "user", "message": {"role": "user", "content": content}});
+            if *summary {
+                line["isCompactSummary"] = json!(true);
+            }
+            (*summary, text, line)
+        };
+        let lines: Vec<_> = said.iter().enumerate().map(line).collect();
+        for (summary, text, line) in &lines {
+            let want = if *summary {
+                ChatItem::Compacted { summary: text.clone(), truncated: false }
+            } else {
+                ChatItem::User { text: text.clone(), truncated: false, from: None }
+            };
+            let items: Vec<_> = items_from_line(ChatAgent::Claude, line, 1, 0).into_iter().map(|e| e.item).collect();
+            prop_assert_eq!(items, vec![want]);
+            prop_assert_eq!(crate::claude::user_prompt(line), (!summary).then(|| text.clone()));
+        }
+        let fx = Fixture::new();
+        let all: Vec<_> = lines.iter().map(|l| l.2.clone()).collect();
+        let path = fx.write_jsonl("s.jsonl", &all);
+        let last = crate::claude::last_line_at_from(&mut File::open(path).unwrap(), 1 << 20);
+        let want = lines.iter().rev().find(|l| !l.0).map(|l| l.1.clone());
+        prop_assert_eq!(last.map(|l| l.0.text), want);
     }
 }

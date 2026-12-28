@@ -51,11 +51,45 @@ struct ByeRequest {
     frame: Option<String>,
 }
 
+/// What went over the connection lately, in both directions, reckoned as if the line carried
+/// only [`Traffic::SLOW`] a second. While more than [`Traffic::MUCH`] of it is left, an answer
+/// can wait behind it for longer than anyone wants to wait: silence is no sign of a dead line.
+struct Traffic {
+    left: usize,
+    at: Instant,
+}
+
+impl Traffic {
+    /// Bytes a second.
+    const SLOW: usize = 32 * 1024;
+    const MUCH: usize = 64 * 1024;
+
+    fn new(at: Instant) -> Traffic {
+        Traffic { left: 0, at }
+    }
+
+    fn add(&mut self, bytes: usize, now: Instant) {
+        self.left = self.left(now).saturating_add(bytes);
+        self.at = now;
+    }
+
+    fn left(&self, now: Instant) -> usize {
+        let gone = now.saturating_duration_since(self.at).as_millis() as usize;
+        self.left
+            .saturating_sub(gone.saturating_mul(Self::SLOW) / 1000)
+    }
+
+    fn busy(&self, now: Instant) -> bool {
+        self.left(now) > Self::MUCH
+    }
+}
+
 /// The sending half, shared by the client and its handler.
 #[derive(Clone)]
 pub(crate) struct Outbox {
     tx: Sender<Out>,
     queued: Arc<AtomicUsize>,
+    traffic: Arc<Mutex<Traffic>>,
     cap: usize,
     waker: Arc<UdpSocket>,
     closed: Arc<Mutex<Option<CloseReason>>>,
@@ -88,6 +122,7 @@ impl Outbox {
                 .closed_error()
                 .unwrap_or(RingError::Closed(CloseReason::Local)));
         }
+        self.moved(n);
         self.wake();
         Ok(())
     }
@@ -132,6 +167,18 @@ impl Outbox {
         self.wake();
     }
 
+    /// Counted when it is queued: what waits here is as much in the way as what is on the line.
+    fn moved(&self, bytes: usize) {
+        let mut t = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
+        t.add(bytes, Instant::now());
+    }
+
+    /// Whether an answer may be late only because of what else is on the line ([`Traffic`]).
+    pub(crate) fn is_busy(&self) -> bool {
+        let t = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
+        t.busy(Instant::now())
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.closed_error().is_some()
     }
@@ -159,6 +206,7 @@ pub(crate) fn spawn(
     let outbox = Outbox {
         tx,
         queued: Arc::new(AtomicUsize::new(0)),
+        traffic: Arc::new(Mutex::new(Traffic::new(Instant::now()))),
         cap: cfg.queue_bytes,
         waker: Arc::new(wake_tx),
         closed: Arc::new(Mutex::new(None)),
@@ -252,6 +300,7 @@ impl Io {
                 match self.ws.read() {
                     Ok(Message::Text(t)) => {
                         last_rx = Instant::now();
+                        self.outbox.moved(t.len());
                         self.handler.text(t.as_str());
                     }
                     Ok(Message::Close(frame)) => {
@@ -464,3 +513,7 @@ mod poll {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "io_properties.rs"]
+mod properties;

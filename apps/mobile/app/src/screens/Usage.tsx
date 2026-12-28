@@ -1,8 +1,7 @@
 // Usage: the agent-subscription limits each computer last saw, one section
 // per computer, one card per agent. Read when the screen opens, on pull to refresh, and every
 // 30 s while it is shown and the app is in the foreground.
-import { useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { strings } from '../strings';
 import { useAppearance } from '../theme/AppearanceProvider';
 import type { Palette } from '../theme/palette';
@@ -10,6 +9,7 @@ import { ThemedButton, ThemedText as Text } from '../ui/ThemedControls';
 import { hostUsageView, type BarView, type CardView, type HostUsageView } from '../ui/usage';
 import { USAGE_POLL_MS, useAppActive, useFocused, useUsage } from '../ui/useUsage';
 import { useBottomInset } from '../ui/useBottomInset';
+import { usePull } from '../ui/usePull';
 
 export default function Usage({ now = Date.now }: { now?: () => number }) {
   const { palette } = useAppearance();
@@ -22,15 +22,7 @@ export default function Usage({ now = Date.now }: { now?: () => number }) {
     pollMs: USAGE_POLL_MS,
     maxAgeMs: 0,
   });
-  const [pulling, setPulling] = useState(false);
-  const pull = async () => {
-    setPulling(true);
-    try {
-      await refresh();
-    } finally {
-      setPulling(false);
-    }
-  };
+  const { pulling, pull, refreshControl } = usePull(refresh);
   const t = now();
   const views = snapshot.hosts.map((h) => hostUsageView(h, snapshot.link, readings.get(h.member.signKey), t));
   return (
@@ -38,15 +30,7 @@ export default function Usage({ now = Date.now }: { now?: () => number }) {
       testID="usage-screen"
       style={{ backgroundColor: palette.bg }}
       contentContainerStyle={[styles.root, bottom]}
-      refreshControl={
-        <RefreshControl
-          refreshing={pulling}
-          onRefresh={() => void pull()}
-          tintColor={palette.accentText}
-          colors={[palette.accent]}
-          progressBackgroundColor={palette.surface}
-        />
-      }
+      refreshControl={refreshControl}
     >
       <Text style={styles.hint}>{strings.usage.intro}</Text>
       {views.length === 0 ? <Text testID="usage-no-hosts">{strings.usage.noHosts}</Text> : null}

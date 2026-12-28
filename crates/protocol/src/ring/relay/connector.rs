@@ -677,6 +677,16 @@ impl Inner {
     }
 }
 
+/// What [`Connector::check`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Answers,
+    /// No answer yet, behind much else on the line.
+    Busy,
+    /// There was no connection, or it was dead. The next one is dialed.
+    Gone,
+}
+
 impl Connector {
     /// Starts connecting at once, on a thread of its own.
     pub fn start(
@@ -1059,6 +1069,38 @@ impl Connector {
         let mut st = lock(&self.inner.st);
         st.kick = true;
         self.inner.cv.notify_all();
+    }
+
+    /// Whether the Relay answers now. A connection that gives no answer within `within` is ended
+    /// and dialed again at once, long before `dead_after` would notice; without a connection
+    /// this is [`Connector::kick`]. A full line is not judged. Blocks for up to `within`.
+    pub fn check(&self, within: Duration) -> Check {
+        let Some(c) = lock(&self.inner.st).client.clone() else {
+            self.kick();
+            return Check::Gone;
+        };
+        let busy = c.is_busy();
+        match c.probe_start().and_then(|t| t.wait(within)) {
+            Err(RingError::Closed(_)) => {}
+            Err(RingError::Backpressure) => return Check::Busy,
+            Err(RingError::Timeout) if busy || c.is_busy() => return Check::Busy,
+            Err(RingError::Timeout) => {}
+            // A refusal is an answer too.
+            _ => return Check::Answers,
+        }
+        let mut st = lock(&self.inner.st);
+        if st.client.as_ref().is_some_and(|now| Arc::ptr_eq(now, &c)) {
+            st.kick = true;
+        }
+        drop(st);
+        c.give_up();
+        Check::Gone
+    }
+
+    /// Whether so much is on the line now that an answer may only be late.
+    pub fn is_busy(&self) -> bool {
+        let c = lock(&self.inner.st).client.clone();
+        c.is_some_and(|c| c.is_busy())
     }
 
     /// Stops for good: says goodbye with `reason` if connected, after waiting for an attempt in flight to finish (bounded by the connect

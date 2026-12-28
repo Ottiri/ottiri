@@ -502,6 +502,14 @@ function Conversation({
             flip={(ids, open, below) => flip(item.key, ids, open, below)}
           />
         </View>
+      ) : item.kind === 'compacted' ? (
+        <View onLayout={(e) => measured(item.key, e.nativeEvent.layout.height)}>
+          <CompactedRow
+            row={item}
+            open={said(item.key) ?? false}
+            onFlip={(open) => flip(item.key, [item.key], open, true)}
+          />
+        </View>
       ) : (
         <Row row={item} agent={agent} />
       ),
@@ -558,7 +566,7 @@ function Conversation({
   );
 }
 
-const Row = memo(function Row({ row, agent }: { row: Exclude<ChatRow, { kind: 'steps' }>; agent: string }) {
+const Row = memo(function Row({ row, agent }: { row: Exclude<ChatRow, { kind: 'steps' | 'compacted' }>; agent: string }) {
   switch (row.kind) {
     case 'user':
       return <UserRow row={row} />;
@@ -575,6 +583,44 @@ function StoppedRow() {
     <Text testID="chat-stopped" style={{ alignSelf: 'center', paddingVertical: 6, color: palette.text2, fontSize: 13 }}>
       {strings.chat.stopped}
     </Text>
+  );
+}
+
+/** The agent made room; its summary opens on a tap. */
+function CompactedRow({ row, open, onFlip }: {
+  row: Extract<ChatRow, { kind: 'compacted' }>;
+  open: boolean;
+  onFlip: (open: boolean) => void;
+}) {
+  const { palette } = useAppearance();
+  const line = <Text style={{ color: palette.text2, fontSize: 13 }}>{strings.chat.compacted}</Text>;
+  if (row.summary === '') {
+    return (
+      <View testID={`chat-compacted-${row.key}`} style={{ alignSelf: 'center', paddingVertical: 6 }}>
+        {line}
+      </View>
+    );
+  }
+  return (
+    <View>
+      <Pressable
+        testID={`chat-compacted-${row.key}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={strings.chat.compacted}
+        onPress={() => onFlip(!open)}
+        style={{ alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12 }}
+      >
+        <Icon name={open ? 'chevron' : 'closed'} size={14} color={palette.text2} />
+        {line}
+      </Pressable>
+      {open ? (
+        <View testID={`chat-compacted-summary-${row.key}`}>
+          <Markdown text={row.summary} />
+          {row.truncated ? <Truncated id={row.key} /> : null}
+        </View>
+      ) : null}
+    </View>
   );
 }
 

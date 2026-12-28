@@ -1314,6 +1314,7 @@ export enum ChatItemView_Tags {
     Agent = "Agent",
     ToolCall = "ToolCall",
     CommandFailed = "CommandFailed",
+    Compacted = "Compacted",
     ToolResult = "ToolResult"
 }
 /**
@@ -1462,6 +1463,41 @@ inner: {command: string }): CommandFailed_ {
 
     }
 
+    type Compacted__interface = {
+        tag: ChatItemView_Tags.Compacted;
+        inner: 
+Readonly<{summary: string; truncated: boolean}>
+    };
+    /**
+     * The agent replaced what came before by a summary of its own. Nobody said this. `summary`
+     * is empty when the agent keeps it to itself.
+     */
+    class Compacted_ extends UniffiEnum implements Compacted__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "ChatItemView";
+        readonly tag = ChatItemView_Tags.Compacted;
+        readonly inner: 
+Readonly<{summary: string; truncated: boolean}>;
+        constructor(
+inner: {summary: string; truncated: boolean }) {
+            super("ChatItemView", "Compacted");
+
+            this.inner = Object.freeze(inner);
+        }
+        static new(
+inner: {summary: string; truncated: boolean }): Compacted_ {
+            return new Compacted_(inner);
+        }
+
+        static instanceOf(obj: any): obj is Compacted_ {
+            return obj.tag === ChatItemView_Tags.Compacted;
+        }
+
+    }
+
     type ToolResult__interface = {
         tag: ChatItemView_Tags.ToolResult;
         inner: 
@@ -1507,6 +1543,7 @@ inner: {call?: string; text: string; error: boolean; truncated: boolean; decline
   Agent: Agent_, 
   ToolCall: ToolCall_, 
   CommandFailed: CommandFailed_, 
+  Compacted: Compacted_, 
   ToolResult: ToolResult_
     });
 
@@ -1516,7 +1553,7 @@ inner: {call?: string; text: string; error: boolean; truncated: boolean; decline
  * Daemon (`truncated`); nothing is HTML. In memory only: never written to the phone's disk.
  */
 export type ChatItemView = InstanceType<
-    typeof ChatItemView['User' | 'Agent' | 'ToolCall' | 'CommandFailed' | 'ToolResult']
+    typeof ChatItemView['User' | 'Agent' | 'ToolCall' | 'CommandFailed' | 'Compacted' | 'ToolResult']
 >;
 
 // FfiConverter for enum ChatItemView
@@ -1529,7 +1566,8 @@ const FfiConverterTypeChatItemView = (() => {
                 case 2: return new ChatItemView.Agent({text: FfiConverterString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c) });
                 case 3: return new ChatItemView.ToolCall({call: FfiConverterOptionalString.readFromCursor(c), name: FfiConverterString.readFromCursor(c), summary: FfiConverterString.readFromCursor(c), input: FfiConverterOptionalString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), step: FfiConverterOptionalTypeStepView.readFromCursor(c) });
                 case 4: return new ChatItemView.CommandFailed({command: FfiConverterString.readFromCursor(c) });
-                case 5: return new ChatItemView.ToolResult({call: FfiConverterOptionalString.readFromCursor(c), text: FfiConverterString.readFromCursor(c), error: FfiConverterBool.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), declined: FfiConverterBool.readFromCursor(c) });
+                case 5: return new ChatItemView.Compacted({summary: FfiConverterString.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c) });
+                case 6: return new ChatItemView.ToolResult({call: FfiConverterOptionalString.readFromCursor(c), text: FfiConverterString.readFromCursor(c), error: FfiConverterBool.readFromCursor(c), truncated: FfiConverterBool.readFromCursor(c), declined: FfiConverterBool.readFromCursor(c) });
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
             }
         }
@@ -1568,8 +1606,15 @@ const FfiConverterTypeChatItemView = (() => {
                     FfiConverterString.writeIntoCursor(inner.command, c);
                     return;
                 }
-                case ChatItemView_Tags.ToolResult: {
+                case ChatItemView_Tags.Compacted: {
                     c.writeI32(5);
+                    const inner = value.inner;
+                    FfiConverterString.writeIntoCursor(inner.summary, c);
+                    FfiConverterBool.writeIntoCursor(inner.truncated, c);
+                    return;
+                }
+                case ChatItemView_Tags.ToolResult: {
+                    c.writeI32(6);
                     const inner = value.inner;
                     FfiConverterOptionalString.writeIntoCursor(inner.call, c);
                     FfiConverterString.writeIntoCursor(inner.text, c);
@@ -1616,6 +1661,13 @@ const FfiConverterTypeChatItemView = (() => {
                     const inner = value.inner;
                     let size = 4;
                     size += FfiConverterString.allocationSize(inner.command);
+                    return size;
+                }
+                case ChatItemView_Tags.Compacted: {
+                    const inner = value.inner;
+                    let size = 4;
+                    size += FfiConverterString.allocationSize(inner.summary);
+                    size += FfiConverterBool.allocationSize(inner.truncated);
                     return size;
                 }
                 case ChatItemView_Tags.ToolResult: {
@@ -10803,6 +10855,12 @@ export interface RingHandleLike {
  */
     readUsage(hostSignKey: string, read: UsageRead, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
 /**
+ * The person asks for the newest state: retries now what waits, and connects again what no
+ * longer answers. Resolves when that is over, after 10 s at the latest, and never fails:
+ * the snapshot says what came of it. Does nothing while disconnected.
+ */
+    refresh(asyncOpts_?: { signal: AbortSignal }): Promise<void>;
+/**
  * Reads the Ring's Roster chain from its Relay now and takes a newer one (the Push
  * Gateway answered `roster_stale`). Resolves with the head's version. `Connect` or
  * `Timeout` when the Relay cannot be reached, `Stale { reason: "not_a_member" }` when
@@ -12183,6 +12241,38 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * The person asks for the newest state: retries now what waits, and connects again what no
+ * longer answers. Resolves when that is over, after 10 s at the latest, and never fails:
+ * the snapshot says what came of it. Does nothing while disconnected.
+ */
+    async refresh(asyncOpts_?: { signal: AbortSignal }): Promise<void> {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_refresh(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
  * Reads the Ring's Roster chain from its Relay now and takes a newer one (the Push
  * Gateway answered `roster_stale`). Resolves with the head's version. `Connect` or
  * `Timeout` when the Relay cannot be reached, `Stale { reason: "not_a_member" }` when
@@ -13341,6 +13431,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_read_usage() !== 1154) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_read_usage");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_refresh() !== 12307) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_refresh");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_refresh_roster() !== 28686) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_refresh_roster");

@@ -96,6 +96,14 @@ struct Conn {
     line: Line,
 }
 
+/// Its two threads end now, not up to a second later: thousands of cases run in that second, and
+/// a Mac allows 4096 threads.
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.ch.fail_all();
+    }
+}
+
 /// The view as it should be.
 struct View {
     id: u64,

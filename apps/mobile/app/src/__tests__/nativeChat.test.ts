@@ -33,7 +33,7 @@ jest.mock('ottiri-ffi', () => {
     StepKind: { Read: 0, Search: 1, Run: 2, Edit: 3, Write: 4, Web: 5, WebSearch: 6, Agent: 7, Wait: 8, Plan: 9, Question: 10, Other: 11 },
     UpdateSide: { App: 0, Daemon: 1 },
     ChatEvent_Tags: tags(['Reset', 'Append', 'Older', 'OlderFailed', 'State']),
-    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed']),
+    ChatItemView_Tags: tags(['User', 'Agent', 'ToolCall', 'ToolResult', 'CommandFailed', 'Compacted']),
     ChatState_Tags: tags(['Connecting', 'Live', 'Unsupported', 'Unavailable', 'Gone']),
     DeviceStatus_Tags: tags(['Unpaired', 'Paired', 'KeysUnavailable']),
     HostSession_Tags: tags(['Offline', 'Opening', 'Ready', 'NeedsUpdate', 'Refused', 'Failed']),
@@ -203,6 +203,7 @@ it('brings what a step does, a no, and a failed command, and an older core says 
         entry('3', 'ToolResult', { ...result, declined: true }),
         entry('4', 'ToolResult', result),
         entry('5', 'CommandFailed', { command: 'npm test' }),
+        entry('6', 'Compacted', { summary: 'What was done', truncated: false }),
       ],
     },
   });
@@ -213,4 +214,5 @@ it('brings what a step does, a no, and a failed command, and an older core says 
   expect(items[2]).toMatchObject({ kind: 'tool-result', declined: true });
   expect(items[3]).not.toHaveProperty('declined');
   expect(items[4]).toEqual({ kind: 'command-failed', command: 'npm test' });
+  expect(items[5]).toEqual({ kind: 'compacted', summary: 'What was done', truncated: false });
 });

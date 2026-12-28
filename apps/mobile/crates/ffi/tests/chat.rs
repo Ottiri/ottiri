@@ -110,6 +110,7 @@ fn text(e: &ChatEntryView) -> String {
         ChatItemView::ToolCall { name, summary, .. } => format!("call:{name}:{summary}"),
         ChatItemView::ToolResult { text, error, .. } => format!("res:{text}:{error}"),
         ChatItemView::CommandFailed { command } => format!("failed:{command}"),
+        ChatItemView::Compacted { summary, .. } => format!("compacted:{summary}"),
     }
 }
 

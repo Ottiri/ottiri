@@ -28,7 +28,7 @@
 //! is opened again with the backoff, rather than left opening.
 
 use crate::caps::{HostFeatures, MOBILE_CAPABILITIES};
-use crate::channel::Channel;
+use crate::channel::{Channel, RequestError};
 use crate::chat::Target;
 use crate::ring::{lk, Core};
 use crate::types::*;
@@ -37,7 +37,7 @@ use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{decode_server, ClientMsg, DecodeError, Hello, ServerMsg};
 use ottiri_protocol::negotiate::{negotiate, Mismatch, Older};
 use ottiri_protocol::ring::relay::sessions::{SessionError, SessionStream, Sessions};
-use ottiri_protocol::ring::relay::MemberPresence;
+use ottiri_protocol::ring::relay::{Connector, MemberPresence};
 use ottiri_protocol::ring::{Role, SignKey};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -301,6 +301,8 @@ pub(crate) struct Worker {
     id: u64,
     stop: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<SessionStream>>>,
+    /// The next wait before another session is skipped ([`hurry`]).
+    hurry: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -384,6 +386,7 @@ pub(crate) fn reconcile(core: &Arc<Core>) {
                     id: core.next_worker_id(),
                     stop: Arc::new(AtomicBool::new(false)),
                     stream: Arc::new(Mutex::new(None)),
+                    hurry: Arc::new(AtomicBool::new(false)),
                 };
                 h.set_session(HostSession::Opening);
                 let ctx = Ctx {
@@ -393,6 +396,7 @@ pub(crate) fn reconcile(core: &Arc<Core>) {
                     id: w.id,
                     stop: w.stop.clone(),
                     slot: w.stream.clone(),
+                    hurry: w.hurry.clone(),
                     sessions: sessions.clone(),
                 };
                 let spawned = std::thread::Builder::new()
@@ -434,8 +438,61 @@ struct Ctx {
     id: u64,
     stop: Arc<AtomicBool>,
     slot: Arc<Mutex<Option<SessionStream>>>,
+    hurry: Arc<AtomicBool>,
     sessions: Sessions,
 }
+
+/// The person asks for the newest state. A Host whose session waits to be opened again is tried
+/// now. One that looks connected must answer within `within`, else its session is ended and
+/// opened again: the Relay can answer while the Host behind it does not. On a full `line` nobody
+/// is judged. Never blocks.
+pub(crate) fn hurry(core: &Core, line: &Arc<Connector>, within: Duration) {
+    // A second `hello` changes nothing, and every Daemon answers it.
+    let ask = mobile_hello(core.protocol(), &core.cfg.app_version);
+    let mut ready = vec![];
+    for h in core.st().hosts.values() {
+        let Some(w) = &h.worker else { continue };
+        match (h.channel(), lk(&w.stream).as_ref()) {
+            (Some(ch), Some(s)) => ready.push((ch, s.try_clone(), w.hurry.clone())),
+            _ => w.hurry.store(true, Ordering::Release),
+        }
+    }
+    // Not under the state's lock: what completes a request may take it.
+    for (ch, stream, hurry) in ready {
+        let (again, line) = (hurry.clone(), line.clone());
+        if line.is_busy() {
+            continue;
+        }
+        // Until it has answered it counts as hurried ([`settled`]).
+        hurry.store(true, Ordering::Release);
+        let sent = ch.request_then(&ask, within, move |r| match r {
+            // Its worker opens the next session at once.
+            Err(RequestError::Unanswered(_)) if !line.is_busy() => stream.abort(NO_ANSWER),
+            // It never left, or it is only late.
+            _ => again.store(false, Ordering::Release),
+        });
+        if sent.is_err() {
+            hurry.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Whether nothing that [`hurry`] started is still on its way: each Host that can be reached
+/// has listed its Terminals or failed.
+pub(crate) fn settled(core: &Core) -> bool {
+    core.st().hosts.values().all(|h| {
+        h.worker.as_ref().is_none_or(|w| {
+            let opens = match h.session {
+                HostSession::Ready => !h.listed,
+                HostSession::Opening => true,
+                _ => false,
+            };
+            !opens && !w.hurry.load(Ordering::Acquire)
+        })
+    })
+}
+
+const NO_ANSWER: &str = "no answer";
 
 impl Ctx {
     fn stopped(&self) -> bool {
@@ -589,13 +646,14 @@ impl Ctx {
             }
             let wait = backoff.failed(unit);
             let until = Instant::now() + wait;
-            while Instant::now() < until {
+            while Instant::now() < until && !self.hurry.load(Ordering::Acquire) {
                 if self.stopped() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20).min(wait));
             }
             self.update(|h| h.set_session(HostSession::Opening));
+            self.hurry.store(false, Ordering::Release);
         }
     }
 
@@ -667,6 +725,7 @@ impl Ctx {
                             continue;
                         }
                         backoff.failures = 0;
+                        self.hurry.store(false, Ordering::Release);
                         self.update(|host| {
                             // Ready, but the Terminals are last known until this session
                             // lists them.

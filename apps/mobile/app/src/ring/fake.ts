@@ -122,6 +122,14 @@ export class FakeRingClient implements RingClient {
     return Promise.resolve(fakeSummary);
   }
 
+  /** What a refresh waits for; at once when absent. */
+  onRefresh: (() => Promise<void>) | null = null;
+
+  async refresh() {
+    this.calls.push('refresh');
+    await this.onRefresh?.();
+  }
+
   cancelPairing() {
     this.calls.push('cancelPairing');
     this.pendingPair?.reject(new RingError({ kind: 'pairing', code: 'cancelled' }));

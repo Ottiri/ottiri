@@ -13,6 +13,7 @@ import { toneColors } from './hostStatus';
 import { StatusMark } from './StatusMark';
 import { minimumTarget, ThemedText as Text, ThemedTextInput as TextInput, useTextSizeKey } from './ThemedControls';
 import { projectRoute } from './routes';
+import { usePull } from './usePull';
 
 type Projects = { kind: 'loading' | 'failed'; epoch: number } | {
   kind: 'ready'; list: ProjectChoice[]; epoch: number; stale: boolean; refreshing: boolean; refreshFailed: boolean;
@@ -78,6 +79,8 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
   const allowedHosts = useRef(new Set<string>());
   const starring = useRef(new Map<string, { hostKey: string }>());
   const active = useRef(false);
+  /** Who waits until every list that is on its way has come. */
+  const idle = useRef<(() => void)[]>([]);
   const sections = useMemo(() => projectSections(snapshot, favs), [snapshot, favs]);
 
   useLayoutEffect(() => {
@@ -98,6 +101,10 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
     };
   }, [client]);
 
+  const settle = useCallback(() => {
+    if (loads.current.size === 0) idle.current.splice(0).forEach(done => done());
+  }, []);
+
   const pumpProjects = useCallback(function pumpProjects() {
     if (!active.current || isLocked()) return;
     for (const [key, epoch] of queued.current) {
@@ -110,6 +117,7 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
         loads.current.delete(key);
         setProjects(current => new Map(current).set(key, result(current.get(key))));
         pumpProjects();
+        settle();
       };
       client.listProjects(key, abort.signal).then(
         list => finish(() => ({ kind: 'ready', list, epoch, stale: false, refreshing: false, refreshFailed: false })),
@@ -118,7 +126,7 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
           : { kind: 'failed', epoch }),
       );
     }
-  }, [client, isLocked]);
+  }, [client, isLocked, settle]);
 
   const queueProjectLoad = useCallback((key: string, epoch: number) => {
     if (!active.current || isLocked() || loads.current.has(key) || queued.current.has(key)) return;
@@ -175,7 +183,17 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
       if (previous.get(key) !== epoch) queueProjectLoad(key, epoch);
     }
     pumpProjects();
-  }, [sections.hosts, queueProjectLoad, pumpProjects]);
+    // A computer that left takes its load with it.
+    settle();
+  }, [sections.hosts, queueProjectLoad, pumpProjects, settle]);
+
+  const { refreshControl } = usePull(() => {
+    for (const [key, epoch] of available.current) queueProjectLoad(key, epoch);
+    pumpProjects();
+    const all = new Promise<void>(done => idle.current.push(done));
+    settle();
+    return all;
+  });
 
   const star = (hostKey: string, path: string, name: string, on: boolean) => {
     const key = favouriteKey(hostKey, path);
@@ -262,7 +280,7 @@ function ProjectBrowser({ browseLimits, setBrowseLimits, collapsed, toggleHost }
   const incompleteSearch = searching && hosts.some(h => !h.canLoad || h.failed || (h.lastKnown && !h.loading));
 
   return (
-    <ScrollView key={textSize} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView key={textSize} testID="projects-scroll" refreshControl={refreshControl} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.searchRow}>
         <TextInput
           testID="projects-search"

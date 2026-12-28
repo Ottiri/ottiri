@@ -291,7 +291,7 @@ impl Thread {
         let mut parts = Vec::new();
         for entry in &self.items {
             let step = match &entry.item {
-                ChatItem::User { .. } => {
+                ChatItem::User { .. } | ChatItem::Compacted { .. } => {
                     parts.push(Part::Said(entry));
                     continue;
                 }
@@ -399,7 +399,9 @@ impl Thread {
                     let read = || markdown::read(text, self.columns);
                     push_said(&mut rows, &entry.id, &self.blocks(&entry.id, read));
                     // The last text of a turn is what the person waited for.
-                    let look = match parts.get(at + 1) {
+                    // A compaction after it does not change that.
+                    let after = parts[at + 1..].iter().find(|part| !compaction(part));
+                    let look = match after {
                         None if now.over() => TalkLook::Latest,
                         Some(Part::Said(next)) if asked(next) => TalkLook::Answer,
                         _ => TalkLook::Plain,
@@ -409,6 +411,23 @@ impl Thread {
                         _ => format!("{agent} · Answer"),
                     };
                     (look, who, *truncated)
+                }
+                ChatItem::Compacted { summary, truncated } => {
+                    let open = self.open.contains(&entry.id);
+                    rows.push(TalkRow {
+                        kind: match summary.is_empty() {
+                            true => TalkKind::Note,
+                            false => TalkKind::Compacted,
+                        },
+                        open,
+                        ..remark(&entry.id, "Conversation compacted")
+                    });
+                    if open {
+                        let read = || markdown::read(summary, self.columns);
+                        let blocks = self.blocks(&entry.id, read);
+                        push(&mut rows, &entry.id, &entry.id, &blocks);
+                    }
+                    (TalkLook::Plain, String::new(), *truncated && open)
                 }
                 _ => continue,
             };
@@ -478,6 +497,10 @@ fn blame(parts: &mut [Part], command: &str) {
     if let Part::Done(steps) = &mut parts[part] {
         steps[at].failed = true;
     }
+}
+
+fn compaction(part: &Part) -> bool {
+    matches!(part, Part::Said(entry) if matches!(entry.item, ChatItem::Compacted { .. }))
 }
 
 /// Whether somebody said this to the agent.
@@ -1572,5 +1595,33 @@ mod tests {
         let last = json!([agent("4:60", "c")]);
         thread.apply(update(4, true, last)).unwrap();
         assert_eq!(ids(&thread), ["60"]);
+    }
+
+    #[test]
+    fn a_compaction_is_a_line_that_opens() {
+        let made = json!({"id": "3", "kind": "compacted", "summary": "It did **much**."});
+        let mut thread = thread(json!([user("1", "go"), agent("2", "fine"), made]));
+        let rows = thread.rows("Claude", &Now::default(), &[]);
+        let at = rows.iter().position(|row| row.kind == TalkKind::Compacted);
+        let at = at.unwrap();
+        assert!(rows[at].note == "Conversation compacted" && rows[at].who.is_empty());
+        assert!(!rows[at].open && rows[at + 1].kind == TalkKind::End);
+        // The answer before it is still the answer.
+        assert_eq!(rows[at - 1].look, TalkLook::Latest);
+        thread.flip("3", false);
+        let rows = thread.rows("Claude", &Now::default(), &[]);
+        assert!(rows[at].open && rows[at + 1].kind == TalkKind::Text);
+        thread.flip("3", true);
+        assert_eq!(thread.rows("Claude", &Now::default(), &[]).len(), at + 2);
+        // It is not what became of a message that was sent, and without a summary it only says so.
+        let mut talk = Talk::default();
+        let id = reply(&mut talk, &thread, "/compact");
+        talk.now(id, ReplyState::Sent);
+        let made = json!({"id": "4", "kind": "compacted", "summary": ""});
+        thread.apply(update(1, false, json!([made]))).unwrap();
+        talk.arrived(&thread, false);
+        assert_eq!(talk.replies.len(), 1);
+        let rows = thread.rows("Claude", &Now::default(), &[]);
+        assert_eq!(rows[at + 1].kind, TalkKind::Note);
     }
 }

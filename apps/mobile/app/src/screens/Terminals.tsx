@@ -17,6 +17,7 @@ import { TopBar } from '../ui/TopBar';
 import { useKeyboardOverlap } from '../ui/useKeyboardOverlap';
 import { useNow } from '../ui/useNow';
 import { useOpenSession } from '../ui/useOpenSession';
+import { usePull } from '../ui/usePull';
 
 /** The Terminals: every computer with what runs on it, and how this phone reaches it. */
 export default function Terminals() {
@@ -26,6 +27,7 @@ export default function Terminals() {
   const { viewport, measureViewport, overlap } = useKeyboardOverlap();
   const textSize = useTextSizeKey();
   const now = useNow();
+  const { refreshControl } = usePull();
   const { snapshot } = useRing();
   const { project, query } = useOverview();
   const { open } = useOpenSession();
@@ -42,7 +44,7 @@ export default function Terminals() {
     <View style={styles.screen}>
       <TopBar />
       <View ref={viewport} onLayout={measureViewport} collapsable={false} style={styles.viewport}>
-        <ScrollView key={textSize} testID="terminals" style={overlap > 0 ? { marginBottom: overlap } : undefined} keyboardShouldPersistTaps="handled">
+        <ScrollView key={textSize} testID="terminals" refreshControl={refreshControl} style={overlap > 0 ? { marginBottom: overlap } : undefined} keyboardShouldPersistTaps="handled">
           <OverviewNotices />
           <View style={styles.title}>
             <Text accessibilityRole="header" style={styles.titleText}>{o.terminals}</Text>

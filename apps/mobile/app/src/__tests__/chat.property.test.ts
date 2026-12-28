@@ -302,3 +302,26 @@ describe('a reply that cannot go', () => {
     );
   });
 });
+
+describe('a compaction', () => {
+  // Bug: the summary an agent writes when it compacts showed as a long message of the person, and
+  // could settle a reply that was still on its way.
+  it('is a line of its own that changes nothing about what was said around it', () => {
+    const said = fc.array(fc.tuple(fc.constantFrom('user', 'agent', 'compacted'), fc.constantFrom('one', 'two')), { maxLength: 12 });
+    fc.assert(
+      fc.property(said, fc.constantFrom('one', 'two'), (list, text) => {
+        const entries = list.map(([kind, t], n): ChatEntry =>
+          kind === 'user' ? user(t, `${n}`)
+            : kind === 'agent' ? agent(t, `${n}`)
+              : { id: `${n}`, item: { kind: 'compacted', summary: t, truncated: false } },
+        );
+        const without = entries.filter((e) => e.item.kind !== 'compacted');
+        const rows = chatRows(entries, quiet);
+        expect(rows.filter((r) => r.kind === 'compacted')).toHaveLength(entries.length - without.length);
+        expect(rows.filter((r) => r.kind !== 'compacted')).toEqual(chatRows(without, quiet));
+        const sent: PendingReply[] = [{ key: 'k', text, state: 'sent', attempt: 1 }];
+        expect(pendingReset(sent, entries)).toEqual(pendingReset(sent, without));
+      }),
+    );
+  });
+});

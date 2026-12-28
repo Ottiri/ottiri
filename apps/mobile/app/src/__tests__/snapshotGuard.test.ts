@@ -79,3 +79,13 @@ describe('snapshot guard (structural check)', () => {
     );
   });
 });
+
+it('the cover is dark in every appearance, complete at once and without a file or an animation', () => {
+  const src = code(read(MODULE, 'ios', 'SnapshotGuardAppDelegateSubscriber.swift'));
+  expect(src).not.toMatch(/\.white\b|systemBackground/);
+  expect(src).toMatch(/red: 0x10 \/ 255, green: 0x17 \/ 255, blue: 0x18 \/ 255, alpha: 1/);
+  expect(src).not.toMatch(/UIImage|animate|DispatchQueue|asyncAfter/);
+  const card = code(read(KOTLIN, 'SnapshotGuard.kt'));
+  expect(card).toMatch(/setBackgroundColor\(GROUND\)/);
+  expect(card).toMatch(/GROUND = 0xFF101718\.toInt\(\)/);
+});

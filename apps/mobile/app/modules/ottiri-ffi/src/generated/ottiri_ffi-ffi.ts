@@ -139,6 +139,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_push_state(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_put_entitlement(uniffiSelf: bigint, token: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_read_usage(uniffiSelf: bigint, hostSignKey: Uint8Array, read: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_refresh(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_refresh_roster(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_relaunch_terminal(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, skipPermissions: number, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_remove_machine(uniffiSelf: bigint, enrollmentId: Uint8Array): bigint;
@@ -214,6 +215,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_push_state(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_put_entitlement(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_read_usage(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_refresh(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_refresh_roster(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_relaunch_terminal(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_remove_machine(): number;

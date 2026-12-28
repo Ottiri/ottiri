@@ -30,6 +30,7 @@ import {
 } from '../../ui/pastSessions';
 import { chatRoute, newChatRoute } from '../../ui/routes';
 import { useBottomInset } from '../../ui/useBottomInset';
+import { usePull } from '../../ui/usePull';
 
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? (v[0] ?? '') : (v ?? ''));
 
@@ -76,6 +77,7 @@ function PastSessions({ hostKey, path, name }: { hostKey: string; path: string; 
 
   const [state, dispatch] = useReducer(pastReducer, initialPast);
   const fence = useRef(new LoadFence());
+  const pullToken = useRef<ReturnType<LoadFence['begin']> | null>(null);
   const [reload, setReload] = useState(0);
   const [favs, setFavs] = useState<Favourite[]>([]);
   const fav = isFavourite(favs, hostKey, path);
@@ -148,7 +150,8 @@ function PastSessions({ hostKey, path, name }: { hostKey: string; path: string; 
   }, [canLoad, active, client, hostKey, path, reload, epoch]);
 
   const loadMore = useCallback(() => {
-    if (!canLoad || isLocked() || !alive.current || (state.kind !== 'ready' && state.kind !== 'more-failed') || !state.next) {
+    // A pull reads the first page now: the next one belongs to that.
+    if (pullToken.current !== null || !canLoad || isLocked() || !alive.current || (state.kind !== 'ready' && state.kind !== 'more-failed') || !state.next) {
       return;
     }
     const before = state.next;
@@ -174,6 +177,38 @@ function PastSessions({ hostKey, path, name }: { hostKey: string; path: string; 
         }
       });
   }, [canLoad, isLocked, state, client, hostKey, path]);
+
+  // The rows stay until the new first page is there.
+  const { refreshControl } = usePull(async () => {
+    if (!canLoad || !alive.current) {
+      return;
+    }
+    if (!('rows' in state)) {
+      setReload((n) => n + 1);
+      return;
+    }
+    const token = fence.current.begin(hostKey);
+    pullToken.current = token;
+    // A page that was on its way is not wanted any more.
+    dispatch({ type: 'more-failed' });
+    try {
+      const page = await client.listPastSessions(hostKey, path);
+      if (fence.current.accepts(token, hostKey)) {
+        dispatch({ type: 'loaded', page });
+        setUnknownProject(false);
+      }
+    } catch (e) {
+      const f = failureOf(e);
+      if (fence.current.accepts(token, hostKey) && f.kind === 'daemon' && f.forbidden) {
+        dispatch({ type: 'end' });
+        setUnknownProject(true);
+      }
+    } finally {
+      if (pullToken.current === token) {
+        pullToken.current = null;
+      }
+    }
+  });
 
   const onEnd = () => {
     if (autoLoadMore(state)) {
@@ -365,6 +400,7 @@ function PastSessions({ hostKey, path, name }: { hostKey: string; path: string; 
       />
       <FlatList
         testID="past-list"
+        refreshControl={refreshControl}
         contentContainerStyle={[styles.root, bottom]}
         data={rows}
         keyExtractor={sessionKey}

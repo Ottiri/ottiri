@@ -24,6 +24,7 @@
     "expo-device": "57.0.2",
     "expo-file-system": "57.0.7",
     "expo-font": "57.0.4",
+    "expo-haptics": "57.0.3",
     "expo-image-manipulator": "57.0.21",
     "expo-image-picker": "57.0.20",
     "expo-linking": "57.0.11",
@@ -33,6 +34,7 @@
     "expo-status-bar": "57.0.1",
     "expo-symbols": "57.0.3",
     "expo-system-ui": "57.0.4",
+    "ottiri-ffi": "file:./modules/ottiri-ffi",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.3",
@@ -40,8 +42,7 @@
     "react-native-screens": "4.26.2",
     "react-native-svg": "15.15.4",
     "react-native-webview": "13.16.1",
-    "uniffi-bindgen-react-native": "0.31.0-6",
-    "ottiri-ffi": "file:./modules/ottiri-ffi"
+    "uniffi-bindgen-react-native": "0.31.0-6"
   },
   "devDependencies": {
     "@react-native/jest-preset": "0.86.3",

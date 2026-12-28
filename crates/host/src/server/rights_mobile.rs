@@ -253,6 +253,7 @@ impl Shown {
                     }
                 }
                 ChatItem::CommandFailed { command } => self.text(command),
+                ChatItem::Compacted { summary, .. } => self.text(summary),
             }
         }
     }

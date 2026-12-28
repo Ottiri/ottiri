@@ -1061,6 +1061,9 @@ pub enum ChatItemView {
     },
     /// A command of the newest call before this that holds `command` did not succeed.
     CommandFailed { command: String },
+    /// The agent replaced what came before by a summary of its own. Nobody said this. `summary`
+    /// is empty when the agent keeps it to itself.
+    Compacted { summary: String, truncated: bool },
     /// A tool's output; `error` when the tool failed, `declined` when the person said no to it
     /// or stopped it.
     ToolResult {
@@ -1155,6 +1158,9 @@ impl From<&msg::ChatItem> for ChatItemView {
                 step: step.map(Into::into),
             },
             msg::ChatItem::CommandFailed { command } => ChatItemView::CommandFailed { command },
+            msg::ChatItem::Compacted { summary, truncated } => {
+                ChatItemView::Compacted { summary, truncated }
+            }
             msg::ChatItem::ToolResult {
                 call,
                 text,

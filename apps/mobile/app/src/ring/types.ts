@@ -663,7 +663,9 @@ export type ChatItem =
   /** `declined`: the person said no, or stopped it. */
   | { kind: 'tool-result'; call?: string; text: string; error: boolean; truncated: boolean; declined?: boolean }
   /** A command of a call before it failed, whatever the call's result says. */
-  | { kind: 'command-failed'; command: string };
+  | { kind: 'command-failed'; command: string }
+  /** The agent replaced what came before by its own summary (blank: it keeps that to itself). Nobody said this. */
+  | { kind: 'compacted'; summary: string; truncated: boolean };
 
 export type StepKind =
   | 'read' | 'search' | 'run' | 'edit' | 'write' | 'web' | 'web-search' | 'agent' | 'wait' | 'plan' | 'question' | 'other';
@@ -916,6 +918,11 @@ export interface RingClient {
   pair(offer: string, deviceName: string): Promise<RingSummary>;
   cancelPairing(): void;
   connect(): Promise<void>;
+  /**
+   * The person asks for the newest state: retries what waits and connects again what no longer
+   * answers. Over after 10 s at the latest; what came of it is in the snapshot.
+   */
+  refresh(): Promise<void>;
   disconnect(): Promise<void>;
   forget(): Promise<void>;
   /**

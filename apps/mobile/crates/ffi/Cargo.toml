@@ -63,17 +63,20 @@ core-foundation = "=0.10.1"
 # tree through ottiri-protocol (snow), and uses `getrandom` above.
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc", "getrandom"] }
 
+# The unit tests also run on the iPhone simulator (scripts/ci-local.sh --ios).
+[dev-dependencies]
+# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
+tempfile = "=3.27.0"
+
 # The real Desktop, helper and Daemon sides from the same checkout, for integration tests and
 # the emulator harness (examples/dev_desktop.rs). Hosts only: the iOS
 # job runs the vault's unit tests on the simulator without them.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dev-dependencies]
-# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
-proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
 ottiri-protocol = { path = "../../../../crates/protocol", default-features = false, features = ["test-relay"] }
 ottiri-hostlink = { path = "../../../../crates/hostlink" }
 ottiri-host = { path = "../../../../crates/host" }
 ottiri-profile = { path = "../../../desktop/profile" }
-tempfile = "=3.27.0"
 uuid = { version = "=1.27.0", features = ["v4"] }
 # This crate's own tests and the harness build it with its test seams (`test-support`).
 ottiri-ffi = { path = ".", features = ["test-support"] }

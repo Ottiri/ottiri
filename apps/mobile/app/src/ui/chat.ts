@@ -327,6 +327,8 @@ export type ChatRow =
   | { kind: 'agent'; key: string; text: string; truncated: boolean; answer?: 'latest' | 'earlier' }
   /** The person ended the agent's turn. */
   | { kind: 'stopped'; key: string }
+  /** The agent made room. `summary` (may be blank): what it kept. */
+  | { kind: 'compacted'; key: string; summary: string; truncated: boolean }
   /** What was done between two texts. `key`: the first step's. */
   | { kind: 'steps'; key: string; steps: Step[] };
 
@@ -390,6 +392,9 @@ export function chatRows(entries: ChatEntry[], now: AgentNow, hasOlder = false):
       case 'command-failed':
         blame(rows, i.command);
         break;
+      case 'compacted':
+        rows.push({ kind: 'compacted', key: e.id, summary: i.summary, truncated: i.truncated });
+        break;
     }
   }
   const last = rows.at(-1);
@@ -398,8 +403,9 @@ export function chatRows(entries: ChatEntry[], now: AgentNow, hasOlder = false):
   }
   for (let k = 0; k < rows.length; k++) {
     const r = rows[k];
-    const next = rows[k + 1];
     if (r.kind === 'agent') {
+      // A compaction after it does not change whose turn ended.
+      const next = rows.slice(k + 1).find((x) => x.kind !== 'compacted');
       if (next?.kind === 'user') {
         r.answer = 'earlier';
       } else if (!next && !now.works && !now.asks) {

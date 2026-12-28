@@ -178,3 +178,9 @@ test('a link in a message opens it, with or without marks around it', () => {
   screen.getAllByRole('link').forEach((link) => fireEvent.press(link));
   expect(opened).toEqual([A, A, A, A, A, A]);
 });
+
+it('the list of Artifacts refreshes when it is pulled down', async () => {
+  const fake = start(artifactsRoute('key-h', 't1'));
+  await act(async () => { screen.getByTestId('artifacts').props.refreshControl.props.onRefresh(); });
+  expect(fake.calls).toContain('refresh');
+});

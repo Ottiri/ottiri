@@ -13,6 +13,7 @@ import { artifactRoute } from '../ui/routes';
 import { reason } from '../ui/terminalActionRules';
 import { minimumTarget, ThemedButton, ThemedText as Text } from '../ui/ThemedControls';
 import { useNow } from '../ui/useNow';
+import { usePull } from '../ui/usePull';
 
 const a = strings.artifacts;
 
@@ -23,6 +24,7 @@ export function ArtifactsScreen({ hostKey, id }: { hostKey: string; id: string }
   const { isLocked } = useAppLock();
   const router = useRouter();
   const now = useNow();
+  const { refreshControl } = usePull();
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const host = snapshot.hosts.find((h) => h.member.signKey === hostKey);
@@ -40,7 +42,7 @@ export function ArtifactsScreen({ hostKey, id }: { hostKey: string; id: string }
     }
   };
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView testID="artifacts" style={styles.screen} contentContainerStyle={styles.content} refreshControl={refreshControl}>
       <Stack.Screen options={{ title: a.title }} />
       {error ? <Text testID="artifacts-error" accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       {list.map((one) => (
