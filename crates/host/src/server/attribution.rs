@@ -627,30 +627,6 @@ mod tests {
         );
     }
 
-    /// The first matching entry after the boundary is bound, whichever read comes
-    /// first: a read that shows only a later identical message (a last line) binds nothing to
-    /// it; the same text before the Enter is never a candidate.
-    #[test]
-    fn the_first_match_after_the_boundary_is_bound_whatever_is_read_first() {
-        let a = Attribution::load(None);
-        let t = Uuid::new_v4();
-        let s = Session::new();
-        let text = "From Ottiri Terminal \"t1\" (claude, h, 01010101):\nrun the tests";
-        s.user(text); // a person, before the Enter
-        s.typed(&a, t, text, sender(1));
-        s.user(&text.replace('\n', "\r\n")); // the message, as the agent stored it
-        s.user(text); // a person again, afterwards
-                      // The newest entry alone is read first (a last line).
-        let all = s.read(0);
-        let newest = vec![all.last().unwrap().clone()];
-        assert_eq!(froms(&a, t, &s, newest), vec![None]);
-        // An older page, another generation: only the real one.
-        assert_eq!(
-            froms(&a, t, &s, s.read(7)),
-            vec![None, Some(sender(1)), None]
-        );
-    }
-
     /// A message typed while Claude Code works is recorded only as a `queued_command`
     /// attachment: in the older shape with `origin.kind` `human`, in 2.1.345's with
     /// `humanTurn` and no `origin`. Each binds its sender like a `user` line; a queued
@@ -682,49 +658,6 @@ mod tests {
         assert_eq!(
             froms(&a, t, &s, s.read(0)),
             vec![Some(sender(1)), Some(sender(2))]
-        );
-    }
-
-    #[test]
-    fn replaced_text_or_a_replaced_file_loses_the_attribution() {
-        let a = Attribution::load(None);
-        let t = Uuid::new_v4();
-        let s = Session::new();
-        s.typed(&a, t, "same", sender(1));
-        s.user("same");
-        assert_eq!(froms(&a, t, &s, s.read(0)), vec![Some(sender(1))]);
-        // Rewritten in place, another text of the same length at the same place.
-        let body = std::fs::read_to_string(&s.sf.path)
-            .unwrap()
-            .replace("same", "SAME");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&s.sf.path)
-            .unwrap()
-            .write_all(body.as_bytes())
-            .unwrap();
-        assert_eq!(froms(&a, t, &s, s.read(0)), vec![None]);
-        // A new file at the path with the original bytes: another identity.
-        let back = body.replace("SAME", "same");
-        let tmp = s.sf.path.with_extension("tmp");
-        std::fs::write(&tmp, back).unwrap();
-        std::fs::rename(&tmp, &s.sf.path).unwrap();
-        assert_eq!(froms(&a, t, &s, s.read(0)), vec![None]);
-    }
-
-    #[test]
-    fn two_identical_messages_bind_two_entries_in_order() {
-        let a = Attribution::load(None);
-        let t = Uuid::new_v4();
-        let s = Session::new();
-        s.typed(&a, t, "same", sender(1));
-        s.typed(&a, t, "same", sender(2));
-        for _ in 0..3 {
-            s.user("same");
-        }
-        assert_eq!(
-            froms(&a, t, &s, s.read(0)),
-            vec![Some(sender(1)), Some(sender(2)), None]
         );
     }
 
@@ -791,3 +724,7 @@ mod tests {
         assert_eq!(Attribution::load(Some(path)).count(t), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "attribution_properties.rs"]
+mod properties;

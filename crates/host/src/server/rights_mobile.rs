@@ -509,3 +509,7 @@ mod tests {
         assert_eq!(shown.request(&q), q);
     }
 }
+
+#[cfg(test)]
+#[path = "rights_mobile_properties.rs"]
+mod properties;

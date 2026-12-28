@@ -216,17 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn bound_evicts_oldest_write_first_by_bytes() {
-        // Each entry: "claude"(6) + sid(1) + "/w"(2) + 10 = 19 bytes.
-        let p = "--abcdefgh";
-        let mut s = SessionSettings::new(100, 40);
-        for sid in ["a", "b", "c"] {
-            s.remember(&spec("claude", sid, false, &[p]));
-        }
-        assert_eq!(sids(&s), ["b", "c"]);
-    }
-
-    #[test]
     fn pi_entries_scoped_by_project() {
         let mut s = SessionSettings::new(10, 1 << 20);
         let mut a = spec("pi", "x", false, &["--thinking high"]);
@@ -285,3 +274,7 @@ mod tests {
         assert_eq!(sids(&bounded), ["b", "c"]);
     }
 }
+
+#[cfg(test)]
+#[path = "session_settings_properties.rs"]
+mod properties;

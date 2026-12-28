@@ -134,6 +134,10 @@ impl ReplayBuffer {
 }
 
 #[cfg(test)]
+#[path = "replay_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

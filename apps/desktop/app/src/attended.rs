@@ -76,6 +76,10 @@ impl Attended {
 }
 
 #[cfg(test)]
+#[path = "attended_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

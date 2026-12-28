@@ -744,12 +744,13 @@ fn claude_text(r: &[Row], top: usize) -> (Vec<(usize, String)>, bool) {
         .find(|&i| r[i].border && r[i].indent == 0 && !dashed(&r[i]));
     let mut text: Vec<(usize, String)> = Vec::new();
     let mut blanks = 0;
-    let mut cut = false;
+    // Up to the top of the screen without its start: it may begin above.
+    let mut cut = frame.is_none();
     for i in (frame.map_or(0, |f| f + 1)..top).rev() {
         let row = &r[i];
         blanks = if row.blank { blanks + 1 } else { 0 };
         if frame.is_none() && (blanks >= 2 || top - i > TEXT_ROWS_MAX) {
-            cut = r[..i].iter().any(|row| !row.blank);
+            cut = r[..=i].iter().any(|row| !row.blank);
             break;
         }
         let line = clean(&row.text.replace(is_box, " "));
@@ -1097,16 +1098,15 @@ fn menu_region_clear(agent: HookAgent, r: &[&str], top: usize, footer: bool) -> 
     if end > width || end + 2 < width || lead == 0 {
         return false;
     }
+    // A menu or picker drawn above a long row would be hidden by it: the row above must be one
+    // it was recorded under, blank or Claude Code's spinner row ([`is_claude_spinner_row`];
+    // 2.1.341).
+    let alone =
+        footer && top >= 2 && (r[top - 2].trim().is_empty() || is_claude_spinner_row(r[top - 2]));
     match claude_box_row(text) {
-        Some(BoxRow::Short) => lead * 2 >= width,
-        // A menu or picker drawn above a long row would be hidden by it: the row above
-        // must be one it was recorded under, blank or Claude Code's spinner row
-        // ([`is_claude_spinner_row`]; 2.1.341).
-        Some(BoxRow::Footed) => {
-            footer
-                && top >= 2
-                && (r[top - 2].trim().is_empty() || is_claude_spinner_row(r[top - 2]))
-        }
+        // On a phone's narrow screen a short hint is a long row too.
+        Some(BoxRow::Short) => lead * 2 >= width || alone,
+        Some(BoxRow::Footed) => alone,
         None => false,
     }
 }
@@ -1114,7 +1114,7 @@ fn menu_region_clear(agent: HookAgent, r: &[&str], top: usize, footer: bool) -> 
 /// What the row right above Claude Code's input box holds ([`claude_box_row`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BoxRow {
-    /// One short hint ([`is_claude_box_hint`]): clear when in the right half.
+    /// One short hint ([`is_claude_box_hint`]): clear when in the right half, or as `Footed`.
     Short,
     /// A long hint or notice, or several items: clear only with Claude Code's own footer.
     Footed,
@@ -1572,6 +1572,9 @@ fn is_claude_footer_cut(row: &str, end: usize, cols: usize) -> bool {
     {
         return head_ok(head);
     }
+    if claude_footer_count_cut(&last) {
+        return head_ok(head);
+    }
     let starts = |list: &[&str]| {
         list.iter()
             .filter(|w| w.starts_with(&last) && **w != last)
@@ -1652,6 +1655,21 @@ fn claude_footer_count(seg: &str) -> bool {
             && n.bytes().all(|b| b.is_ascii_digit())
             && ["shell", "shells", "monitor", "monitors"].contains(&noun)
     })
+}
+
+/// A [`claude_footer_count`] that the edge cut anywhere after its first number
+/// (`2 shells, 1 mon…`).
+fn claude_footer_count_cut(seg: &str) -> bool {
+    let (whole, last) = match seg.rsplit_once(',') {
+        Some((whole, last)) => (Some(whole), last.trim_start()),
+        None => (None, seg),
+    };
+    let (n, noun) = last.split_once(' ').unwrap_or((last, ""));
+    let number = n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit());
+    whole.is_none_or(claude_footer_count)
+        && number
+        && (!n.is_empty() || whole.is_some())
+        && ["shells", "monitors"].iter().any(|w| w.starts_with(noun))
 }
 
 /// Claude Code's footer parts that are whole strings (`is_claude_footer_segment`).
@@ -1864,7 +1882,9 @@ fn codex_title_wraps(r: &[&str], at: usize, g: Grid) -> bool {
     };
     let word = row.trim().split(' ').next().unwrap_or("");
     let above = g.ends.get(at).copied().unwrap_or(usize::MAX);
+    let warning = at + 2 == r.len() && codex_warning_cut_at(row, g.ends.get(at + 1), g.cols);
     !word.is_empty()
+        && !warning
         && !is_composer_footer(HookAgent::Codex, row)
         && above.saturating_add(1 + word.chars().count()) > g.cols
 }
@@ -2761,6 +2781,10 @@ pub fn screen_tail(rows: &[String]) -> String {
 }
 
 #[cfg(test)]
+#[path = "prompt_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3055,7 +3079,11 @@ $ ";
             question.starts_with("Do you want to proceed? x"),
             "the question is kept"
         );
-        assert!(f.text.starts_with("line "), "the first lines are kept");
+        // No frame on the screen: the dialog may begin above it.
+        assert!(
+            f.text.starts_with("…\nline "),
+            "the first lines are kept, and the start is marked"
+        );
         for o in &f.options {
             assert!(o.label.chars().count() <= PROMPT_OPTION_MAX_CHARS);
             assert!(o.label.ends_with('…'));

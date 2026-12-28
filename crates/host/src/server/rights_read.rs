@@ -294,3 +294,7 @@ mod tests {
         assert_eq!(decode(b"secret", "garbage"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "rights_read_properties.rs"]
+mod properties;

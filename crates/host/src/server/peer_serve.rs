@@ -744,19 +744,8 @@ mod tests {
         assert_eq!(e.code, ErrorCode::TooLarge);
         assert!(e.wire().len() < 200);
     }
-
-    /// Once the Daemon begins to exit, every Peer gate is cut and a
-    /// session that arrives afterwards is born cut (never admitted).
-    #[test]
-    fn exit_cuts_every_gate_and_admits_no_new_one() {
-        let b = Budget::default();
-        let early = Arc::new(PeerGate::default());
-        b.lock().gates.insert(1, early.clone());
-        assert!(early.enter().is_some());
-        b.stop();
-        assert!(early.is_cut());
-        assert!(early.enter().is_none());
-        // A session that arrives afterwards: its gate is cut before anything reads it.
-        assert!(b.gate_inner(2, None).is_cut());
-    }
 }
+
+#[cfg(test)]
+#[path = "peer_serve_properties.rs"]
+mod properties;

@@ -527,13 +527,17 @@ pub(super) fn dispatch_pending(
 }
 
 #[cfg(test)]
+#[path = "administration_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn test_monotonic_deadline() -> u64 {
         600_000_000_000
     }
 
-    fn test_offer(expires_at: u64) -> crate::ring::adoption::JoinOfferInput {
+    pub(super) fn test_offer(expires_at: u64) -> crate::ring::adoption::JoinOfferInput {
         crate::ring::adoption::JoinOfferInput {
             operation: ottiri_protocol::ring::b64::encode(&[1; 32]),
             code: ottiri_protocol::ring::device_code::DeviceCode::from_bytes([2; 12]),
@@ -843,39 +847,6 @@ mod tests {
                 began + Duration::from_secs(601)
             )
             .is_ok());
-    }
-    #[test]
-    fn cancel_before_start_and_disconnect_cannot_rearm_origin() {
-        let mut state = Administration::default();
-        let client = Uuid::new_v4();
-        let operation = Uuid::new_v4();
-        assert_eq!(
-            state
-                .test_request(client, AdministrationRequest::Cancel { operation })
-                .unwrap(),
-            AdministrationStatus::Cancelled
-        );
-        assert_eq!(
-            state
-                .test_request(
-                    client,
-                    AdministrationRequest::Start {
-                        operation,
-                        expires_at: now() + 30,
-                        offer: test_offer(now() + 30),
-                        monotonic_expires_at_ns: test_monotonic_deadline(),
-                    }
-                )
-                .unwrap(),
-            AdministrationStatus::Cancelled
-        );
-        state.disconnect(client);
-        assert_eq!(
-            state
-                .test_request(client, AdministrationRequest::Status { operation })
-                .unwrap(),
-            AdministrationStatus::Unknown
-        );
     }
     #[test]
     fn invalidation_fences_delayed_start_and_deadlines_cannot_be_renewed() {

@@ -59,6 +59,11 @@ fn host_key(d: &Daemon, name: &str) -> Result<Option<SignKey>, AgentError> {
     if let Some(k) = &own {
         all.push((k.clone(), local, true));
     }
+    one_host(&all, name)
+}
+
+/// [`host_key`] among `all`: (key, name, is this Host).
+fn one_host(all: &[(String, String, bool)], name: &str) -> Result<Option<SignKey>, AgentError> {
     let matches = |key: &str, n: &str| {
         key == name || (name.len() >= HOST_PREFIX_MIN && key.starts_with(name)) || n == name
     };
@@ -407,3 +412,7 @@ pub(crate) fn ring_projects(
     }
     ProjectList { projects, hosts }
 }
+
+#[cfg(test)]
+#[path = "peer_forward_properties.rs"]
+mod properties;

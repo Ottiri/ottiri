@@ -704,7 +704,8 @@ impl<P: HostPort> CrossHost<P> {
                 Err(e) if uncertain(&e) => lost = Some(e),
                 // Not sent this time; an earlier attempt may have landed.
                 Err(e) if e.code == "offline" && lost.is_some() => {}
-                Err(e) if e.code == "conflict" && lost.is_some() => break,
+                // Refused this time, which says nothing about an earlier attempt: look.
+                Err(_) if lost.is_some() => break,
                 Err(e) => return Err(e),
             }
         }

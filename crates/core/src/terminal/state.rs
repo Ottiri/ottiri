@@ -275,6 +275,10 @@ impl Prepared {
 }
 
 #[cfg(test)]
+#[path = "state_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::Fixture;

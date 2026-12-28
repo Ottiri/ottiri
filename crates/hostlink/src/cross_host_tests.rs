@@ -2103,3 +2103,6 @@ fn the_daemons_read_maps_slots_and_refuses_an_unbound_host() {
     let read: ottiri_protocol::peer::RightsRead = serde_json::from_value(unbound).unwrap();
     assert_eq!(RightsRead::from_daemon(read).unwrap_err().code, "busy");
 }
+
+#[path = "cross_host_properties.rs"]
+mod properties;

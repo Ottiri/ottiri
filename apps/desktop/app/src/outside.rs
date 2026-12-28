@@ -332,6 +332,10 @@ fn png(image: &ImageData) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "outside_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -346,14 +350,6 @@ mod tests {
         ] {
             assert!(open_link(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_loop_opens_a_few_pages_only() {
-        let (mut limiter, start) = (Limiter::default(), Instant::now());
-        let admitted = (0..50).filter(|_| limiter.admit(start)).count();
-        assert_eq!(admitted, 5);
-        assert!(limiter.admit(start + Duration::from_secs(10)));
     }
 
     #[test]

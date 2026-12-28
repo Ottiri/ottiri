@@ -33,10 +33,6 @@ describe('hostNotice', () => {
   const needs = (update: 'app' | 'daemon', daemonVersion = '1.4.0') =>
     host('mac', online, { kind: 'needs-update', update, ours: range, theirs: range, daemonVersion });
 
-  it('is null while the session is Ready', () => {
-    expect(hostNotice(host('a', online, { kind: 'ready' }))).toBeNull();
-  });
-
   it('says which side to update, how, and the Host\'s ottiri version', () => {
     expect(hostNotice(needs('app'))).toEqual({
       title: strings.host.updateApp,

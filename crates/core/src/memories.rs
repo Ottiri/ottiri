@@ -1,3 +1,4 @@
+use crate::claude::encode_project_name;
 use crate::ctx::HostCtx;
 use crate::paths::find_git_root;
 use serde::Serialize;
@@ -19,20 +20,6 @@ pub struct ProjectMemories {
     items: Vec<Memory>,
 }
 
-// Encode a filesystem path the same way Claude Code does when naming project dirs:
-// replace any character that isn't alphanumeric / '_' / '-' with '-'.
-pub fn encode_path_for_claude(path: &str) -> String {
-    path.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 // Claude's auto-memory dir: ~/.claude/projects/<encoded-git-root>/memory/.
 // All worktrees/subdirs within the same repo share one memory folder; outside a repo the
 // project path itself is used. Each .md has YAML frontmatter (name/description/type);
@@ -49,7 +36,7 @@ pub fn get_project_memories(ctx: &HostCtx, project_path: String) -> ProjectMemor
     };
     let pp = std::path::Path::new(&project_path);
     let repo_root = find_git_root(pp).unwrap_or_else(|| pp.to_path_buf());
-    let encoded = encode_path_for_claude(&repo_root.to_string_lossy());
+    let encoded = encode_project_name(&repo_root.to_string_lossy());
     let dir = projects_root.join(&encoded).join("memory");
     let dir_str = dir.to_string_lossy().to_string();
     if !dir.exists() {
@@ -122,6 +109,10 @@ pub fn get_project_memories(ctx: &HostCtx, project_path: String) -> ProjectMemor
 }
 
 #[cfg(test)]
+#[path = "memories_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -137,7 +128,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let project = repo.join("pkg").join("app");
         std::fs::create_dir_all(&project).unwrap();
-        let encoded = encode_path_for_claude(&repo.to_string_lossy());
+        let encoded = encode_project_name(&repo.to_string_lossy());
         let mem = format!("home/.claude/projects/{encoded}/memory");
         fx.write(format!("{mem}/MEMORY.md"), "- index\n");
         fx.write(

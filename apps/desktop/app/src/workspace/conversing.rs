@@ -1088,27 +1088,12 @@ fn splice<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) -> 
 }
 
 #[cfg(test)]
+#[path = "conversing_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keys_that_are_text() {
-        for text in ["a", "ß", "@", "é", " ", "👍"] {
-            assert!(printable(text), "{text:?}");
-        }
-        // Return, Tab, Escape, AltGr and the arrow up.
-        for text in ["", "\n", "\t", "\u{1b}", "\u{12}", "\u{f700}"] {
-            assert!(!printable(text), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_paste_replaces_the_selection() {
-        assert_eq!(put("", (0, 0), "x"), ("x".into(), 1));
-        assert_eq!(put("séen", (3, 1), "x"), ("sxen".into(), 2));
-        // The draft changed meanwhile.
-        assert_eq!(put("é", (1, 1), "x").0, "éx");
-    }
 
     #[test]
     fn earlier_rows_come_before_the_others() {

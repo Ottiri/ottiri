@@ -67,6 +67,10 @@ pub fn prepare_shared_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "state_root_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

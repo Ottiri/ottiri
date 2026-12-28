@@ -1477,3 +1477,7 @@ mod tests {
         assert_eq!(a.clone().token(), a.token());
     }
 }
+
+#[cfg(test)]
+#[path = "channel_properties.rs"]
+mod properties;

@@ -868,9 +868,8 @@ pub(crate) fn needs_update(m: Mismatch, daemon_version: String) -> HostSession {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use ottiri_protocol::cap;
 
     fn member() -> MemberView {
         MemberView {
@@ -880,15 +879,6 @@ pub(crate) mod tests {
             presence: PresenceView::Unknown,
             is_me: false,
         }
-    }
-
-    /// A Ready Host with `terminals`; `listed`: this session listed them (other modules'
-    /// tests).
-    pub(crate) fn host_with(terminals: Vec<TerminalView>, listed: bool) -> Host {
-        let mut h = listed_host();
-        h.terminals = terminals;
-        h.listed = listed;
-        h
     }
 
     fn listed_host() -> Host {
@@ -924,59 +914,6 @@ pub(crate) mod tests {
         h
     }
 
-    /// Only what a rights change is confirmed against moves the rights revision; every list
-    /// moves the list revision.
-    #[test]
-    fn rights_revision_moves_with_rights_and_membership_only() {
-        let mut h = listed_host();
-        h.daemon = Some(DaemonInfo {
-            version: "1".into(),
-            protocol: 1,
-            capabilities: vec![cap::AGENT_CONTROL.into(), cap::TERM_RIGHTS_MOBILE.into()],
-        });
-        let base = h.terminals.clone();
-        let (lists, rights) = (h.lists, h.rights_revision());
-        let mut busy = base.clone();
-        busy[0].agent_status = Some(AgentState::Working);
-        busy[0].title = Some("new title".into());
-        h.install_list(busy, 6);
-        assert_eq!((h.lists, h.rights_revision()), (lists + 1, rights));
-        let mut with = h.terminals.clone();
-        with[0].rights = Some(RightsView {
-            links: vec![],
-            inbound: vec![],
-            control: true,
-            requests: vec![],
-            answered: vec![],
-        });
-        h.install_list(with.clone(), 7);
-        assert_eq!(h.rights_revision(), rights + 1);
-        h.install_list(with.clone(), 8);
-        assert_eq!(h.rights_revision(), rights + 1, "the same rights again");
-        let mut more = with.clone();
-        more.push(TerminalView {
-            id: "u".into(),
-            ..with[0].clone()
-        });
-        h.install_list(more.clone(), 9);
-        assert_eq!(h.rights_revision(), rights + 2, "a Terminal more");
-        more[1].exit_code = Some(0);
-        h.install_list(more, 10);
-        assert_eq!(h.rights_revision(), rights + 3, "a Terminal ended");
-    }
-
-    #[test]
-    fn current_terminals_only_from_the_current_session() {
-        let mut h = listed_host();
-        assert_eq!(h.current_terminals().map(<[_]>::len), Some(1));
-        // A new session that has not listed yet: the list is last known, not current.
-        h.listed = false;
-        assert_eq!(h.current_terminals(), None);
-        h.listed = true;
-        h.set_session(HostSession::Failed { reason: "x".into() });
-        assert_eq!(h.current_terminals(), None);
-    }
-
     #[test]
     fn an_ottiri_host_shows_its_build() {
         let ClientMsg::Hello(mut h) = mobile_hello(ottiri_protocol::PROTOCOL, "1.6.1") else {
@@ -1004,31 +941,6 @@ pub(crate) mod tests {
                 assert_eq!(h.capabilities, MOBILE_CAPABILITIES);
             }
             m => panic!("{m:?}"),
-        }
-    }
-
-    #[test]
-    fn rights_are_read_only_from_a_projecting_daemon() {
-        for (caps, shown) in [
-            (vec![cap::AGENT_CONTROL], false),
-            (vec![cap::AGENT_CONTROL, cap::TERM_RIGHTS_MOBILE], true),
-        ] {
-            let mut h = listed_host();
-            h.daemon = Some(DaemonInfo {
-                version: "1".into(),
-                protocol: 1,
-                capabilities: caps.iter().map(|c| c.to_string()).collect(),
-            });
-            let mut l = h.terminals.clone();
-            l[0].rights = Some(RightsView {
-                links: vec![],
-                inbound: vec![],
-                control: true,
-                requests: vec![],
-                answered: vec![],
-            });
-            h.install_list(l, 6);
-            assert_eq!(h.terminals[0].rights.is_some(), shown, "{caps:?}");
         }
     }
 
@@ -1116,16 +1028,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refused_clears_terminals() {
-        let mut h = listed_host();
-        h.refused("no".into());
-        let v = h.view(member());
-        assert!(v.terminals.is_empty());
-        assert!(!v.stale);
-        assert_eq!(v.synced_at_ms, None);
-    }
-
-    #[test]
     fn a_failed_or_stopped_session_keeps_terminals_as_stale() {
         let mut h = listed_host();
         assert!(!h.view(member()).stale);
@@ -1174,3 +1076,7 @@ pub(crate) mod tests {
         assert!(!HelloWatch::decide(&d, HELLO_GOT));
     }
 }
+
+#[cfg(test)]
+#[path = "hosts_properties.rs"]
+mod properties;

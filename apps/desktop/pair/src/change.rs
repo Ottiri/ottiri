@@ -674,6 +674,10 @@ pub fn reopen(root: &Path, user: bool, window: &Path) -> anyhow::Error {
 }
 
 #[cfg(test)]
+#[path = "change_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

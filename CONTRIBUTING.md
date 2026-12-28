@@ -17,6 +17,17 @@ A change to `crates/protocol` affects all four. The test vectors in `crates/prot
 
 Tests must never reach a hosted service. Use the variables in [Local servers only](apps/desktop/README.md#local-servers-only), and give each test its own `HOME`.
 
+### Properties
+
+A fixed bug leaves a property test behind: not the one input that failed, but the rule that it broke, on generated input. Rust uses `proptest`, TypeScript uses `fast-check`.
+
+- The properties of `foo.rs` are in `foo_properties.rs` beside it, included as `mod properties`. `cargo test properties::` runs all of a crate. In TypeScript they are in `foo.property.test.ts`.
+- A comment starts with `Bug:` and says what went wrong and for whom.
+- Put the bug back for a moment and see the property fail. A property that stays green proves nothing.
+- Generate what the bug needs. Input that hardly ever reaches the faulty branch proves nothing either.
+- No network, no sleeping and no real agent. One property takes less than two seconds in a debug build.
+- When a property fails, keep the seed that `proptest` writes to `proptest-regressions/`.
+
 ## Security-sensitive parts
 
 Take extra care in `crates/protocol/src/ring` and the rights checks in `crates/host/src/server`. Say in the pull request what an attacker could try and which test covers it.

@@ -593,9 +593,8 @@ impl Hosts {
 
     pub fn snapshot(&self) -> Vec<HostSnapshot> {
         let mut hosts = self.manager.snapshot();
-        // A Host lists its sessions by ID. A person looks for them where they were.
         for list in hosts.iter_mut().filter_map(|host| host.terminals.as_mut()) {
-            list.sort_by_key(|info| (info.created_at_ms, info.terminal));
+            in_order(list);
         }
         hosts
     }
@@ -1146,6 +1145,11 @@ impl Remote {
     }
 }
 
+/// A Host lists its sessions by ID. A person looks for them where they were.
+fn in_order(list: &mut [TerminalInfo]) {
+    list.sort_by_key(|info| (info.created_at_ms, info.terminal));
+}
+
 fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         if text.is_empty() {
@@ -1212,6 +1216,10 @@ impl Drop for Remote {
         let _ = self.attached.term_detach(self.id);
     }
 }
+
+#[cfg(test)]
+#[path = "hosts_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod tests {

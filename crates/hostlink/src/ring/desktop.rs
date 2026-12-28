@@ -4208,6 +4208,10 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
+#[path = "desktop_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod membership_tests {
     //! Whole-unit removal, its authority, and how the view groups units.
     use super::*;
@@ -4222,12 +4226,12 @@ mod membership_tests {
         fn changed(&self, _: &RingView) {}
     }
 
-    struct Fixture {
-        ring: Arc<DesktopRing>,
-        keys: Arc<DeviceKeys>,
+    pub(super) struct Fixture {
+        pub(super) ring: Arc<DesktopRing>,
+        pub(super) keys: Arc<DeviceKeys>,
         me: SignKey,
-        my_daemon: Arc<DeviceKeys>,
-        desk2: Arc<DeviceKeys>,
+        pub(super) my_daemon: Arc<DeviceKeys>,
+        pub(super) desk2: Arc<DeviceKeys>,
         daemon2: Arc<DeviceKeys>,
         phone: Arc<DeviceKeys>,
     }
@@ -4242,7 +4246,7 @@ mod membership_tests {
         fixture_with(t, None, Duration::from_millis(10))
     }
 
-    fn fixture_with(
+    pub(super) fn fixture_with(
         t: &tempfile::TempDir,
         hook: Option<AdoptionTestHook>,
         backoff: Duration,

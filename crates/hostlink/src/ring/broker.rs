@@ -3520,6 +3520,10 @@ mod native_transport {
 pub(crate) use native_transport::Server;
 
 #[cfg(test)]
+#[path = "broker_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::test_host;
@@ -4133,47 +4137,6 @@ mod recovery_identity_tests {
 }
 
 #[cfg(test)]
-mod kick_admission_tests {
-    use super::*;
-    use crate::manager::tests::{test_config, NullObserver};
-    #[test]
-    fn verified_offline_proxy_enqueues_kick_instead_of_refusing_it_for_no_link() {
-        let manager = Arc::new(Manager::new(test_config(Arc::new(NullObserver))));
-        let client = BrokerClient::new("profile".into(), &manager);
-        let key = ottiri_protocol::ring::DeviceKeys::generate()
-            .unwrap()
-            .sign_key();
-        let host = super::super::hosts::relay_host_id(&key);
-        {
-            let mut st = client.state.lock().unwrap();
-            st.epoch = Some(Uuid::new_v4());
-            st.hosts = vec![AvailableHost {
-                id: host.clone(),
-                aliases: vec![host.clone()],
-                name: "offline".into(),
-                color: None,
-                daemon_key: Some(key),
-                routes: vec![super::super::hosts::RouteKind::Relay],
-                active_route: super::super::hosts::RouteKind::Relay,
-                reachability: super::super::hosts::Reachability::Unknown,
-            }];
-            st.snapshots = vec![HostSnapshot {
-                status: crate::HostStatus::initial(&host, "test", 1),
-                terminals: None,
-            }];
-        }
-        *client.out.lock().unwrap() = Some(Outbox::new(Arc::new(Assembly::default())));
-        client.proxy(&host).unwrap().kick();
-        assert_eq!(
-            client.state.lock().unwrap().pending.len(),
-            1,
-            "authorized Kick never reached the owner channel while offline"
-        );
-        client.stop();
-    }
-}
-
-#[cfg(test)]
 mod slot_configuration_tests {
     use super::*;
     use crate::manager::tests::{test_config, NullObserver};
@@ -4615,7 +4578,7 @@ mod rights_tests {
         writing2.join().unwrap().unwrap();
     }
 
-    fn client_with_host(features: Vec<String>) -> (Arc<BrokerClient>, String) {
+    pub(super) fn client_with_host(features: Vec<String>) -> (Arc<BrokerClient>, String) {
         let manager = Arc::new(Manager::new(test_config(Arc::new(NullObserver))));
         // The client keeps only a weak reference; keep the Manager alive for the test.
         let client = BrokerClient::new("profile".into(), &manager);
@@ -4677,31 +4640,7 @@ mod rights_tests {
         client.stop();
     }
 
-    /// An older owner could not decode an answer: it never gets one.
-    #[test]
-    fn an_answer_needs_an_owner_that_takes_it() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ask = |features| {
-            let (client, host) = client_with_host(features);
-            let tx = tx.clone();
-            client.proxy(&host).unwrap().term_answer(
-                Uuid::new_v4(),
-                7,
-                1,
-                Box::new(move |r| tx.send(r).unwrap()),
-            );
-            client
-        };
-        let old = ask(vec![FEATURE_REPLY.into()]);
-        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
-        assert!(old.state.lock().unwrap().pending.is_empty());
-        old.stop();
-        let new = ask(vec![FEATURE_ANSWER.into()]);
-        assert_eq!(new.state.lock().unwrap().pending.len(), 1);
-        new.stop();
-    }
-
-    /// The same for a Stop.
+    /// An older owner could not decode a Stop: it never gets one.
     #[test]
     fn a_stop_needs_an_owner_that_takes_it() {
         let (tx, rx) = std::sync::mpsc::channel();

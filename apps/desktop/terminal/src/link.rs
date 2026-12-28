@@ -400,6 +400,10 @@ pub(crate) fn file(
 }
 
 #[cfg(test)]
+#[path = "link_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vt::Grid;
@@ -486,15 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_of_a_path_reads_back() {
-        for path in ["/a b/ü%20.png", "src/main.rs", "~/x", "a:1/b.c"] {
-            assert_eq!(
-                from_url(&to_url(path)).as_deref(),
-                Some(path),
-                "{}",
-                to_url(path)
-            );
-        }
+    fn other_addresses_name_no_path() {
         assert_eq!(from_url("https://e.x/a"), None);
         assert_eq!(from_url("file://host"), None);
         assert_eq!(from_url("file:///a%0ab"), None);

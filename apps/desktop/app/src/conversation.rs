@@ -969,6 +969,10 @@ pub fn completions<'a>(list: &'a [msg::AgentCommand], typed: &str) -> Vec<&'a ms
 }
 
 #[cfg(test)]
+#[path = "conversation_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

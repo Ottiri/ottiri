@@ -1138,3 +1138,7 @@ fn warn_restored_duplicates(reg: &Registry) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "registry_properties.rs"]
+mod properties;

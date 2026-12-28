@@ -58,6 +58,10 @@ pub fn validate_daemon_store(directory: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "daemon_store_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -71,18 +75,6 @@ mod tests {
             .create(&dir)
             .unwrap();
         dir
-    }
-
-    #[test]
-    fn a_readable_shared_root_and_a_missing_store_are_accepted() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap();
-        validate_daemon_store(&home.join(crate::STATE_FOLDER).join("daemon/ring")).unwrap();
-        let dir = store(&home);
-        for path in [home.clone(), home.join(crate::STATE_FOLDER)] {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        validate_daemon_store(&dir).unwrap();
     }
 
     #[test]

@@ -380,6 +380,10 @@ impl Talks {
 }
 
 #[cfg(test)]
+#[path = "talks_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::conversation::Thread;

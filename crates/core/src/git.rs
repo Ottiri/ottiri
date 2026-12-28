@@ -253,6 +253,8 @@ fn checked(out: std::process::Output) -> Result<(), String> {
 pub fn git_diff(cwd: String, path: String, mode: String) -> Result<String, String> {
     let root = git_root(&cwd);
     let mut cmd = git_path_cmd(&root);
+    // Without this a diff writes the index, whatever `GIT_OPTIONAL_LOCKS` says.
+    cmd.arg("-c").arg("diff.autoRefreshIndex=false");
     cmd.arg("diff").arg("--no-ext-diff").arg("--no-color");
     if mode == "untracked" {
         cmd.arg("--no-index").arg("--").arg("/dev/null").arg(&path);
@@ -448,6 +450,10 @@ pub fn git_checkout(cwd: String, branch: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "git_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod tests {

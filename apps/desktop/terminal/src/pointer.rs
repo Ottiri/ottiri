@@ -214,6 +214,10 @@ pub(crate) fn artifact(lines: &[Vec<Run>], cols: usize, (col, row): (u16, u16)) 
 }
 
 #[cfg(test)]
+#[path = "pointer_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vt::Grid;

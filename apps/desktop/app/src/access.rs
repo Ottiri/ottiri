@@ -1043,6 +1043,10 @@ pub fn failure(change: &Change, error: &RightsError) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "access_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ottiri_hostlink::{HostStatus, StatusKind};
@@ -1074,7 +1078,7 @@ mod tests {
             active_route: ottiri_hostlink::ring::hosts::RouteKind::Relay,
             reachability: ottiri_hostlink::ring::hosts::Reachability::Online,
         };
-        vec![row(HERE, "This computer"), row(THERE, "Tower")]
+        vec![row(HERE, "This computer"), row(THERE, "Tulip")]
     }
 
     fn host(host: &str, sessions: &[(u128, Value)]) -> HostSnapshot {

@@ -5,7 +5,6 @@ import {
   applyFailure,
   applyList,
   chipLabel,
-  confirmationStands,
   displayList,
   followSpec,
   heldByAgent,
@@ -277,26 +276,5 @@ describe('chipLabel', () => {
     expect(chipLabel('Claude Code', ['--model opus', '--effort high'])).toBe(
       'Startup parameters for Claude Code:\n--model opus\n--effort high',
     );
-  });
-});
-
-describe('confirmationStands', () => {
-  it('iOS: a background during the prompt voids it', () => {
-    expect(confirmationStands('ios', ['inactive', 'active'], [], 'active')).toBe(true);
-    expect(confirmationStands('ios', ['inactive', 'background', 'active'], [], 'active')).toBe(false);
-  });
-
-  it('Android: a system dialog (no background) stands; any background voids it', () => {
-    // The biometric prompt and Android 11+'s credential fallback: dialogs over the app.
-    expect(confirmationStands('android', ['inactive', 'active'], [], 'active')).toBe(true);
-    expect(confirmationStands('android', [], [], 'active')).toBe(true);
-    // Home during the fallback and back (or an older credential activity): void.
-    expect(confirmationStands('android', ['background', 'active'], [], 'active')).toBe(false);
-    expect(confirmationStands('android', ['background'], [], 'active')).toBe(false);
-  });
-
-  it('anywhere: away after the prompt, or not active now', () => {
-    expect(confirmationStands('android', [], ['background', 'active'], 'active')).toBe(false);
-    expect(confirmationStands('ios', [], [], 'background')).toBe(false);
   });
 });

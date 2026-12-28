@@ -163,13 +163,6 @@ pub(crate) mod fixture {
         )
     }
 
-    pub fn xmp() -> Vec<u8> {
-        seg(
-            0xE1,
-            b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>secret</x:xmpmeta>",
-        )
-    }
-
     /// The tables and frame of a tiny baseline image.
     pub fn tables() -> Vec<u8> {
         let mut v = seg(0xDB, &[0u8; 65]);
@@ -190,57 +183,6 @@ pub(crate) mod fixture {
 mod tests {
     use super::fixture::*;
     use super::*;
-
-    fn has(hay: &[u8], needle: &[u8]) -> bool {
-        hay.windows(needle.len()).any(|w| w == needle)
-    }
-
-    /// Everything a camera puts in, before and between the scans of a progressive JPEG, and
-    /// after EOI: none of it survives; APP0, the tables and the scans are byte-identical.
-    #[test]
-    fn strips_exif_gps_xmp_and_comments() {
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jfif());
-        j.extend(exif_gps());
-        j.extend(xmp());
-        j.extend(seg(0xED, b"Photoshop 3.0\08BIM iptc-secret"));
-        j.extend(seg(0xE2, b"ICC_PROFILE\0icc"));
-        j.extend(seg(0xFE, b"comment-secret"));
-        j.extend(tables());
-        j.extend(scan(0xA1));
-        // Between scans: metadata again, and a marker preceded by fill bytes.
-        j.extend(seg(0xE1, b"Exif\0\0inter-scan-secret"));
-        j.extend(seg(0xFE, b"inter-scan-comment"));
-        j.extend(seg(0xC4, &[1u8; 20]));
-        j.extend([0xFF, 0xFF]);
-        j.extend(scan(0xB2));
-        j.extend([0xFF, 0xD9]);
-        j.extend(b"trailing-secret payload \xFF\xE1 after EOI");
-
-        let out = clean_jpeg(&j).unwrap();
-        for secret in [
-            &b"Exif\0\0"[..],
-            b"GPS",
-            b"xmpmeta",
-            b"iptc-secret",
-            b"ICC_PROFILE",
-            b"comment-secret",
-            b"inter-scan",
-            b"trailing-secret",
-        ] {
-            assert!(!has(&out, secret), "{}", String::from_utf8_lossy(secret));
-        }
-        let mut want = vec![0xFF, 0xD8];
-        want.extend(jfif());
-        want.extend(tables());
-        want.extend(scan(0xA1));
-        want.extend(seg(0xC4, &[1u8; 20]));
-        want.extend(scan(0xB2));
-        want.extend([0xFF, 0xD9]);
-        assert_eq!(out, want);
-        // Clean already: unchanged.
-        assert_eq!(clean_jpeg(&want).unwrap(), want);
-    }
 
     #[test]
     fn refuses_non_jpeg_and_truncated() {
@@ -284,36 +226,6 @@ mod tests {
             clean_jpeg(&no_scan),
             Err(PhotoError::Invalid("no image data"))
         );
-    }
-
-    /// Fill bytes before a restart marker inside a scan are legal (`FF FF D0`): the scan goes
-    /// on after the restart, and every scan byte is kept, the fill included.
-    #[test]
-    fn fill_before_restart_markers_stays_in_the_scan() {
-        let mut data = vec![0xA1, 0x12, 0xFF, 0xFF, 0xD0, 0x56, 0x34];
-        data.extend([0xFF, 0xFF, 0xFF, 0xD1, 0x78, 0xFF, 0x00, 0x9A]);
-        data.extend([0xFF, 0xFF, 0xD7, 0xBC]);
-        let mut scan_hdr = seg(0xDA, b"\x01\x01\0\0\x3f\0");
-        scan_hdr.extend(&data);
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jfif());
-        j.extend(exif_gps());
-        j.extend(tables());
-        j.extend(&scan_hdr);
-        // Fill before the next marker (a comment between scans), then a second scan.
-        j.extend([0xFF, 0xFF]);
-        j.extend(seg(0xFE, b"inter-scan-comment"));
-        j.extend(scan(0xB2));
-        j.extend([0xFF, 0xFF, 0xD9]);
-        let out = clean_jpeg(&j).unwrap();
-        let mut want = vec![0xFF, 0xD8];
-        want.extend(jfif());
-        want.extend(tables());
-        want.extend(&scan_hdr);
-        want.extend(scan(0xB2));
-        want.extend([0xFF, 0xD9]);
-        assert_eq!(out, want);
-        assert!(!has(&out, b"Exif\0\0") && !has(&out, b"inter-scan"));
     }
 
     #[test]
@@ -363,3 +275,7 @@ mod tests {
         assert_eq!(prepare(&wrapped).unwrap(), b64(&clean));
     }
 }
+
+#[cfg(test)]
+#[path = "photo_properties.rs"]
+mod properties;

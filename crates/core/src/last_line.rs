@@ -125,8 +125,11 @@ fn title_from(ctx: &HostCtx, agent: ChatAgent, sid: &str, f: &mut File) -> Optio
                     }
                     continue;
                 }
-                if let Some(m) = codex::message(&json).filter(|m| m.from == Speaker::User) {
-                    first = Some(m.text.trim().replace('\n', " ").chars().take(120).collect());
+                // A picture alone gives no title; the words may come with a later prompt.
+                first = codex::message(&json)
+                    .filter(|m| m.from == Speaker::User && !m.text.trim().is_empty())
+                    .map(|m| m.text.trim().replace('\n', " ").chars().take(120).collect());
+                if first.is_some() {
                     break;
                 }
             }
@@ -301,6 +304,10 @@ pub(crate) fn newest_in_tail_at(
         ))
     })
 }
+
+#[cfg(test)]
+#[path = "last_line_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod tests {

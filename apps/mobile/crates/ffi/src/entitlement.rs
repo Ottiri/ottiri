@@ -112,6 +112,16 @@ pub(crate) fn consider(
                     && better_entitlement(&new.claims, &r.claims)))
     });
     if newer {
+        // The one that goes may be the only pass that still runs (a Push pass that outlives the
+        // Hosted one): it stays as the install candidate.
+        let usable = |t: Option<&str>| check_opt(t, ring, keys).filter(|c| c.usable(now));
+        if let Some(old) = usable(cache.refresh.as_deref()) {
+            if usable(cache.install.as_deref())
+                .is_none_or(|i| better_entitlement(&old.claims, &i.claims))
+            {
+                cache.install = Some(old.token);
+            }
+        }
         cache.refresh = Some(new.token.clone());
         changed = true;
     }
@@ -396,25 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn a_usable_refresh_token_is_published_when_the_install_one_expired() {
-        let (gw, r) = (Gw::new(), ring());
-        let keys = gw.keys();
-        let hosted = gw.tok(&r, ProtoTier::Hosted, NOW, NOW + 100);
-        // Issued while Hosted was still valid: only the refresh proof.
-        let push = gw.tok(&r, ProtoTier::Push, NOW + 10, NOW + 10_000);
-        let mut c = EntitlementCache::default();
-        consider(&mut c, &hosted, &r, &keys, NOW);
-        consider(&mut c, &push, &r, &keys, NOW + 10);
-        assert_eq!(c.install.as_deref(), Some(hosted.as_str()));
-        // Hosted expired: Push goes to an empty slot, and is what the app is shown.
-        assert_eq!(
-            to_publish(None, &c, &r, &keys, NOW + 200),
-            Some(push.clone())
-        );
-        assert_eq!(best(None, &c, &r, &keys, NOW + 200).unwrap().token, push);
-    }
-
-    #[test]
     fn own_entitlement_counts_only_for_its_ring_and_identity() {
         let r = ring();
         let other = RingId::parse("0therRingAbCdEfGhIjKlMnOpQrStUvWxYz0123456").unwrap();
@@ -500,3 +491,7 @@ mod tests {
         assert_eq!(next_utc_midnight(86_400), 172_800);
     }
 }
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "entitlement_properties.rs"]
+mod properties;

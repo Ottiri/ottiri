@@ -416,6 +416,10 @@ impl Drop for Grid {
 }
 
 #[cfg(test)]
+#[path = "vt_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

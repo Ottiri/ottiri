@@ -97,3 +97,7 @@ mod tests {
         assert_eq!(redact_urls("plain text: a@b ?q"), "plain text: a@b ?q");
     }
 }
+
+#[cfg(test)]
+#[path = "log_file_properties.rs"]
+mod properties;

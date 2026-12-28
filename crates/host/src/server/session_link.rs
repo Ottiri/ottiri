@@ -571,20 +571,8 @@ mod tests {
         assert!(admit_now(&report("late", 1)).is_err());
         assert!(t.take_refused().is_none());
     }
-
-    /// A frozen registry keeps reports closed; thawing it (a failed owner update) takes the
-    /// refused one.
-    #[test]
-    fn a_thawed_registry_takes_the_refused_report() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = super::super::role::tests::daemon(dir.path());
-        let t = pi_terminal(&d);
-        d.reg.lock().unwrap().frozen = true;
-        assert!(admit(&d.reg.lock().unwrap(), &t, t.run, &report("s", 1)).is_err());
-        let mut reg = d.reg.lock().unwrap();
-        reg.frozen = false;
-        readmit(&d, &reg);
-        drop(reg);
-        assert_eq!(t.pending_link().map(|p| p.sid), Some("s".into()));
-    }
 }
+
+#[cfg(test)]
+#[path = "session_link_properties.rs"]
+mod properties;

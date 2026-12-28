@@ -21,3 +21,7 @@ getrandom = { version = "=0.2.17", optional = true }
 [[example]]
 name = "sign"
 required-features = ["test-sign"]
+
+[dev-dependencies]
+# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }

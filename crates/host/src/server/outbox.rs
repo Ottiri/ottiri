@@ -778,6 +778,10 @@ pub(crate) fn writer_loop(
 }
 
 #[cfg(test)]
+#[path = "outbox_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};

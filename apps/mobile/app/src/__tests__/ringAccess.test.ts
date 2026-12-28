@@ -60,10 +60,6 @@ describe("the Ring's access in the Settings", () => {
     expect(access({ relayHosted: true })).toMatchObject({ ok: true, status: t.unknown });
   });
 
-  it('the Relay limits the Ring in spite of a pass: that is what is said', () => {
-    expect(access({ ...limited, relayHosted: true, entitlement: ent(), ownEntitlement: own() })).toMatchObject({ ok: false, status: t.none });
-  });
-
   it('what a check came to', () => {
     const say = (n: Notice) => access({ ...limited, relayHosted: true }, n).notice;
     expect(say({ kind: 'network' })).toBe(t.notice.network);
@@ -106,10 +102,6 @@ describe('the Hosted hold', () => {
   /** A Hosted Relay, connected, with this phone's best token `e`. */
   const on = (e: Partial<Entitlement> | null, over: Partial<Snapshot> = {}) =>
     snap([], { relayHosted: true, ...(e ? { entitlement: ent({ expiresAt: EXP, hostedUntil: EXP, ...e }) } : {}), ...over });
-
-  it('a limited link holds', () => {
-    expect(hostedHold(snap([], { link: { kind: 'connected', limited: true }, relayHosted: true }), NOW)).toBe(true);
-  });
 
   it("an unexpired Hosted token covers the Ring, this phone's or another device's", () => {
     expect(hostedHold(on({ purchaseRef: 'grant:phone:me-key' }, { ownEntitlement: own() }), NOW)).toBe(false);

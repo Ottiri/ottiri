@@ -597,6 +597,10 @@ pub fn has(spec: &LaunchSpec) -> bool {
 }
 
 #[cfg(test)]
+#[path = "startup_params_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

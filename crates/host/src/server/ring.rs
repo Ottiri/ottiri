@@ -2499,3 +2499,7 @@ mod tests {
         assert!(!n.is_empty() && n.len() <= 64);
     }
 }
+
+#[cfg(test)]
+#[path = "ring_properties.rs"]
+mod properties;

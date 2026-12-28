@@ -280,3 +280,7 @@ fn fallback_titled(t: &Terminal, spec: &LaunchSpec) -> bool {
     meta.get("title").and_then(|v| v.as_str())
         == Some(ottiri_core::last_line::fallback_title(sid).as_str())
 }
+
+#[cfg(test)]
+#[path = "last_line_properties.rs"]
+mod properties;

@@ -581,7 +581,7 @@ fn read_codex_session(path: &std::path::Path) -> Option<SessionInfo> {
                         message_count += 1;
                         if first_user_message.is_empty() {
                             first_user_message =
-                                m.text.trim().replace('\n', " ").chars().take(120).collect();
+                                crate::text_projection::clip(m.text.trim(), 120).replace('\n', " ");
                         }
                     }
                 }
@@ -1019,6 +1019,10 @@ pub fn list_codex_projects(ctx: &HostCtx) -> Vec<CodexProjectInfo> {
     projects.sort_by(|a, b| b.last_active.cmp(&a.last_active));
     projects
 }
+
+#[cfg(test)]
+#[path = "codex_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod tests {

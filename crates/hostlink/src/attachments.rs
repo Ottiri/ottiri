@@ -400,6 +400,10 @@ impl TermSink for Hub {
 }
 
 #[cfg(test)]
+#[path = "attachments_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;

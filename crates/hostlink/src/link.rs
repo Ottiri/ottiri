@@ -1034,6 +1034,10 @@ pub(crate) mod testpeer {
 }
 
 #[cfg(test)]
+#[path = "link_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::testpeer::*;
     use super::*;
@@ -1287,70 +1291,6 @@ mod tests {
         assert_eq!(next["t"], "ring.identity", "{next}");
         assert_ne!(next["id"].as_u64(), Some(id + 1), "B went out: {next}");
         assert!(a.load(Ordering::SeqCst));
-        assert!(!b.load(Ordering::SeqCst));
-    }
-
-    /// A request taken back before the writer reached it is never
-    /// written; one the writer started is reported as started.
-    #[test]
-    fn a_withdrawn_request_is_never_written() {
-        struct Held {
-            w: Box<dyn Write + Send>,
-            hold: Arc<AtomicBool>,
-            held: Arc<AtomicBool>,
-        }
-        impl Write for Held {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                while self.hold.load(Ordering::SeqCst) {
-                    self.held.store(true, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                self.w.write(b)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.w.flush()
-            }
-        }
-        let (io, mut peer) = pair();
-        let hold = Arc::new(AtomicBool::new(false));
-        let held = Arc::new(AtomicBool::new(false));
-        let io = LinkIo {
-            read: io.read,
-            write: Box::new(Held {
-                w: io.write,
-                hold: hold.clone(),
-                held: held.clone(),
-            }),
-        };
-        peer.greet();
-        let link = up(io, &Rec::new());
-        // The greeting must be out, or it is what is held.
-        peer.expect("hello");
-        hold.store(true, Ordering::SeqCst);
-        let (wa, _ra) = slot();
-        let a = Arc::new(AtomicBool::new(false));
-        let ia = link
-            .request_marked(ClientMsg::PushUnregister, T5, wa, Some(a.clone()))
-            .unwrap();
-        let deadline = Instant::now() + T5;
-        while !held.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "nothing is written");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let (wb, _rb) = slot();
-        let b = Arc::new(AtomicBool::new(false));
-        let ib = link
-            .request_marked(ClientMsg::RingIdentity, T5, wb, Some(b.clone()))
-            .unwrap();
-        assert_eq!(link.withdraw(ia), Withdrawn::Started);
-        assert_eq!(link.withdraw(ib), Withdrawn::Unsent);
-        assert_eq!(link.withdraw(ib), Withdrawn::Gone);
-        hold.store(false, Ordering::SeqCst);
-        assert_eq!(peer.expect("push.unregister")["id"].as_u64(), Some(ia));
-        let (wc, _rc) = slot();
-        link.request(ClientMsg::RingIdentity, T5, wc).unwrap();
-        let next = peer.read_json();
-        assert_ne!(next["id"].as_u64(), Some(ib), "B went out: {next}");
         assert!(!b.load(Ordering::SeqCst));
     }
 

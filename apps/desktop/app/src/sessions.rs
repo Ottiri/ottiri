@@ -272,6 +272,10 @@ pub fn ago(then: u64, now: u64) -> String {
 }
 
 #[cfg(test)]
+#[path = "sessions_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -377,6 +381,5 @@ mod tests {
         let list = json!([{"id": 3}, {"id": "a", "agent": "pi", "extra": 1}]);
         assert_eq!(read::<Past>(list).len(), 1);
         assert!(read::<Past>(json!(null)).is_empty());
-        assert_eq!(encoded("/home/a.b"), "-home-a-b");
     }
 }

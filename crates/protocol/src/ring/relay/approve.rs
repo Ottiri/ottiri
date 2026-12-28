@@ -210,9 +210,14 @@ pub fn resume_approval(connector: &Connector, op: &ApprovalOp) -> Resume<Approve
         version: op.predecessor_version,
         hash: op.predecessor_hash.clone(),
     };
-    let Ok(chain) = connector.read_accepted_chain(&pin) else {
-        return Resume::Retry;
-    };
+    match connector.read_accepted_chain(&pin) {
+        Ok(chain) => approval_in(chain, op, now()),
+        Err(_) => Resume::Retry,
+    }
+}
+
+/// What the Relay's `chain` says at `now` about a stored `op`.
+fn approval_in(chain: RosterChain, op: &ApprovalOp, now: u64) -> Resume<ApprovedDevice> {
     let enrolled = chain
         .versions()
         .iter()
@@ -220,7 +225,7 @@ pub fn resume_approval(connector: &Connector, op: &ApprovalOp) -> Resume<Approve
     if enrolled {
         return Resume::Done(approved(op, chain));
     }
-    if now() < op.expires_at {
+    if now < op.expires_at {
         return Resume::Retry;
     }
     let standalone_removed = op.replaced.as_ref().is_some_and(|r| {
@@ -597,50 +602,5 @@ pub fn check_join(
 }
 
 #[cfg(test)]
-mod refusal_tests {
-    use super::*;
-    use crate::ring::relay::wire::ErrorCode;
-
-    /// The joining machine's clock ran 29 s behind, its code had
-    /// 20 s left there, so the stamp was 9 s past here and at the Relay. The Relay refused
-    /// the proposal and both sides showed an unknown failure. The approver now says the
-    /// code expired; a refusal of a live code and a transport failure stay what they are.
-    #[test]
-    fn a_relay_refusal_of_a_code_past_its_expiry_here_is_expired() {
-        let refused = || RingError::Relay {
-            code: ErrorCode::RosterInvalid,
-            detail: Some("bounds".into()),
-        };
-        assert_eq!(
-            proposal_refusal(refused(), 1_000, 1_009),
-            PairError::Expired
-        );
-        assert_eq!(
-            proposal_refusal(refused(), 1_000, 1_000),
-            PairError::Expired
-        );
-        assert!(matches!(
-            proposal_refusal(refused(), 1_000, 999),
-            PairError::Relay(_)
-        ));
-        assert!(matches!(
-            proposal_refusal(RingError::Timeout, 1_000, 1_009),
-            PairError::Relay(_)
-        ));
-        // Other refusals stay what they are, even past the expiry here.
-        for (code, detail) in [
-            (ErrorCode::RosterInvalid, Some("authority")),
-            (ErrorCode::RosterInvalid, None),
-            (ErrorCode::Quota, Some("bounds")),
-        ] {
-            let e = RingError::Relay {
-                code,
-                detail: detail.map(Into::into),
-            };
-            assert!(
-                matches!(proposal_refusal(e, 1_000, 1_009), PairError::Relay(_)),
-                "{detail:?}"
-            );
-        }
-    }
-}
+#[path = "approve_properties.rs"]
+mod properties;

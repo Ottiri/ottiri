@@ -389,3 +389,7 @@ impl RemovalFence {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "maintenance_properties.rs"]
+mod properties;

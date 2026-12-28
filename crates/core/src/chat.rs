@@ -1218,6 +1218,10 @@ pub(crate) fn read_forward_with(
 }
 
 #[cfg(test)]
+#[path = "chat_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::Fixture;
@@ -2657,27 +2661,6 @@ mod tests {
     }
 
     #[test]
-    fn rewinds_to_the_same_message_twice_show_the_newest_branch() {
-        let mut lines = rewound();
-        lines.push(interrupted("i2", "a2"));
-        lines.push(node(user("D"), "p3", Some("t0")));
-        lines.push(node(agent("d"), "a3", Some("p3")));
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &lines);
-        assert_eq!(all_pages(&mut f, 50, true, BOUNDS), ["A", "a", "D", "d"]);
-    }
-
-    #[test]
-    fn a_rewind_to_the_first_prompt_hides_everything_before_it() {
-        let mut lines = rewound();
-        lines.push(node(user("Z"), "z0", None));
-        lines.push(node(agent("z"), "z1", Some("z0")));
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &lines);
-        assert_eq!(all_pages(&mut f, 50, true, BOUNDS), ["Z", "z"]);
-    }
-
-    #[test]
     fn parallel_tool_calls_sharing_a_parent_are_not_a_rewind() {
         // Claude writes each tool_use of one message as its own line; a result can share its
         // parent with the next call.
@@ -2732,37 +2715,6 @@ mod tests {
         // Without the state the next page would show the abandoned branch.
         let shown = all_pages(&mut f, 2, false, BOUNDS);
         assert!(shown.contains(&"B".to_string()), "{shown:?}");
-    }
-
-    #[test]
-    fn a_skip_longer_than_the_scan_budget_goes_on_in_the_next_page() {
-        let mut lines = vec![
-            node(user("A"), "s0", None),
-            node(agent("a"), "a0", Some("s0")),
-            node(user("B"), "p1", Some("a0")),
-        ];
-        let mut parent = "p1".to_string();
-        for i in 0..200 {
-            let id = format!("x{i}");
-            lines.push(node(
-                agent(&format!("abandoned {i} {}", "y".repeat(100))),
-                &id,
-                Some(&parent),
-            ));
-            parent = id;
-        }
-        lines.push(node(user("C"), "p2", Some("a0")));
-        let tiny = Bounds {
-            chunk: 1024,
-            max_line: 4096,
-            page_scan: 8192,
-            forward_scan: 8192,
-            bytes: BOUNDS.bytes,
-        };
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &lines);
-        assert!(len(&f) > 4 * tiny.page_scan);
-        assert_eq!(all_pages(&mut f, 50, true, tiny), ["A", "a", "C"]);
     }
 
     #[test]

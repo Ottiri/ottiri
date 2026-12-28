@@ -188,3 +188,7 @@ mod tests {
         assert!(drops.held.lock().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "drops_properties.rs"]
+mod properties;

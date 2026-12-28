@@ -11,21 +11,6 @@ function h(over: Partial<Host> = {}, custom?: string): Host {
 }
 
 describe('Rename is offered', () => {
-  it('when the computer offers it and the Terminal is on a current list', () => {
-    const x = h();
-    expect(renameOffered(x, x.terminals[0])).toBe(true);
-  });
-
-  it('not by an older computer (capability absent or features unknown)', () => {
-    const old = h({ features: featuresWithout('rename') });
-    expect(renameOffered(old, old.terminals[0])).toBe(false);
-    const { rename: _drop, ...noField } = featuresWithout();
-    const older = h({ features: noField });
-    expect(renameOffered(older, older.terminals[0])).toBe(false);
-    const unknown = h({ features: undefined });
-    expect(renameOffered(unknown, unknown.terminals[0])).toBe(false);
-  });
-
   it('not while disconnected, stale or for a Terminal the list does not have', () => {
     const off = h({ session: { kind: 'offline' } });
     expect(renameOffered(off, off.terminals[0])).toBe(false);

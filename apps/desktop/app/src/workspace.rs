@@ -2810,6 +2810,10 @@ fn focused(window: &slint::Window) -> bool {
 }
 
 #[cfg(test)]
+#[path = "workspace_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2822,32 +2826,6 @@ mod tests {
         assert_eq!(step(&order, Some(&key(9)), 1), Some(key(1)));
         assert_eq!(step(&[], Some(&key(1)), 1), None);
         assert_eq!(step(&[], None, 1), None);
-    }
-
-    #[test]
-    fn a_model_is_updated_in_place() {
-        let rows = VecModel::from(vec![1, 2, 3]);
-        for next in [vec![1, 9], vec![], vec![4, 5, 6, 7]] {
-            sync(&rows, next.clone());
-            assert_eq!(rows.iter().collect::<Vec<_>>(), next);
-        }
-    }
-
-    #[test]
-    fn a_session_without_a_prompt_is_a_new_chat() {
-        let mut info: TerminalInfo = serde_json::from_value(serde_json::json!({
-            "terminal": Uuid::from_u128(1), "cols": 80, "rows": 24, "createdAtMs": 1,
-            "spec": {"agent": "claude", "sessionId": "6f04fd70-0000", "cwd": "/home/me/river"},
-            "meta": {"title": "Session 6f04fd70"},
-        }))
-        .unwrap();
-        let key = session_key("local", &info).unwrap();
-        let mut known = HashMap::from([(key.clone(), "Session 6f04fd70".to_owned())]);
-        assert_eq!(title("local", &info, &known), "New chat");
-        info.meta.insert("title".into(), "Fix the ferry".into());
-        assert_eq!(title("local", &info, &known), "Fix the ferry");
-        known.insert(key, "Ferry timetable".into());
-        assert_eq!(title("local", &info, &known), "Ferry timetable");
     }
 
     #[test]

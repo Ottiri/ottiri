@@ -985,21 +985,6 @@ mod left_tests {
         }
     }
 
-    /// The left-in-input notice ends when its Terminal starts working (not while it keeps
-    /// working), when it leaves the list or ends; a list of another session says nothing.
-    #[test]
-    fn left_in_input_ends_on_a_start_of_work_or_the_end() {
-        let mut l = left(false);
-        assert!(!l.ends_on_list(None));
-        assert!(!l.ends_on_list(Some(Some(false))));
-        assert!(l.ends_on_list(Some(Some(true))), "started working");
-        let mut l = left(true);
-        assert!(!l.ends_on_list(Some(Some(true))), "still the same work");
-        assert!(!l.ends_on_list(Some(Some(false))));
-        assert!(l.ends_on_list(Some(Some(true))), "a new start");
-        assert!(left(false).ends_on_list(Some(None)), "gone or ended");
-    }
-
     /// It ends with a message attributed to the same sender; not with another sender's, a
     /// person's or an unattributed one.
     #[test]
@@ -1019,3 +1004,7 @@ mod left_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "chat_properties.rs"]
+mod properties;

@@ -167,7 +167,14 @@ export class GatewayController {
     this.random = deps.random ?? Math.random;
     this.active = deps.active ?? (() => true);
     this.registrar = deps.gateway
-      ? new Registrar({ gateway: deps.gateway, ring: deps.ring, platform: deps.platform, now: this.now })
+      ? new Registrar({
+          gateway: deps.gateway,
+          ring: deps.ring,
+          platform: deps.platform,
+          now: this.now,
+          held: () => this.now() < this.gatewayHoldUntil,
+          refused: (e) => this.holdFor(e),
+        })
       : null;
   }
 
@@ -188,6 +195,13 @@ export class GatewayController {
     }
     this.state = { ...this.state, ...patch };
     this.listeners.forEach((cb) => cb(this.state));
+  }
+
+  /** What an earlier check could not find is there now: its notice goes. */
+  private accessFound() {
+    if (this.state.notice) {
+      this.set({ notice: undefined });
+    }
   }
 
   dispose() {
@@ -426,10 +440,15 @@ export class GatewayController {
         // A fresh pass: no renewal for a while.
         this.lastAttempt = this.now();
       }
+      this.accessFound();
+      return r;
+    }
+    if (r.kind === 'held') {
+      // Nothing was sent: due again as soon as the gateway's wait is over.
+      this.ownAfter = this.gatewayHoldUntil;
       return r;
     }
     if (r.kind === 'refused') {
-      this.holdFor(r.error);
       const code = r.error.code;
       this.noteFailure(r.error);
       if (code === 'subscription_inactive') {
@@ -506,8 +525,10 @@ export class GatewayController {
     try {
       const r = await registrar.register({ ringId, proof: { type: 'hosted', token: e.token } });
       this.lastDropped ||= r.kind === 'dropped';
+      if (r.kind === 'held') {
+        return 'skipped';
+      }
       if (r.kind === 'refused') {
-        this.holdFor(r.error);
         this.noteFailure(r.error);
       }
       // A membership refusal is shown and spaced as for this phone's own proof: no retry
@@ -523,6 +544,9 @@ export class GatewayController {
         this.passBlocked = null;
       }
       const renewed = r.kind === 'ok' ? r.response.hosted : null;
+      if (renewed) {
+        this.accessFound();
+      }
       if (renewed && renewed.expiresAt > e.expiresAt) {
         this.resetBackoff();
       } else if (r.kind !== 'dropped') {
@@ -581,6 +605,7 @@ export class GatewayController {
       case 'dropped':
         return { kind: 'dropped' };
       case 'unsigned':
+      case 'held':
         return { kind: 'error' };
       case 'refused':
         if (DEFINITIVE.includes(result.error.code)) {

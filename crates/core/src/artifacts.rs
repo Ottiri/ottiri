@@ -477,6 +477,10 @@ pub fn collect(path: &Path) -> Result<(Bundle, Vec<String>), String> {
 }
 
 #[cfg(test)]
+#[path = "artifacts_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

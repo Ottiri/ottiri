@@ -245,3 +245,7 @@ mod tests {
         assert!(has_new(&o, &pairs(&[("codex", "--model opus")])));
     }
 }
+
+#[cfg(test)]
+#[path = "offered_properties.rs"]
+mod properties;

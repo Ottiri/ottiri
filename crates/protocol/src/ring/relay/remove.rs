@@ -176,16 +176,21 @@ pub fn publish_removal(
             .is_some_and(|unit| unit.members.contains(&signer.sign_key()))
     });
     match publish_retrying(connector, signer, op, deadline, on_replacement) {
-        Err(e) if own && !matches!(e, RemoveError::Journal(_)) => {
-            // Never sent, and nothing says that this device was removed.
-            let offline = e == RemoveError::Offline
-                && !matches!(connector.state(), LinkState::Stopped { error: Some(_) });
-            match offline {
-                true => Err(e),
-                false => connector.own_removal().ok_or(e),
-            }
+        Err(e) if own && may_have_happened(&e, &connector.state()) => {
+            connector.own_removal().ok_or(e)
         }
         r => r,
+    }
+}
+
+/// Whether this device's own removal may be done although it ended with `e`, on a connection
+/// that is now `state`. Not when it was never sent and nothing says that this device was
+/// removed.
+fn may_have_happened(e: &RemoveError, state: &LinkState) -> bool {
+    match e {
+        RemoveError::Journal(_) => false,
+        RemoveError::Offline => matches!(state, LinkState::Stopped { error: Some(_) }),
+        _ => true,
     }
 }
 
@@ -272,36 +277,38 @@ pub fn resume_removal(connector: &Connector, op: &RemovalOp) -> Resume<RosterCha
     let Ok(accepted) = connector.read_accepted_chain(&pin) else {
         return Resume::Retry;
     };
-    let retired = |c: &RosterChain| {
-        c.head()
-            .roster()
-            .membership
-            .retired
-            .contains(&op.enrollment_id)
-    };
-    if accepted.get(candidate.version()) == Some(&candidate) || retired(&accepted) {
-        return Resume::Done(accepted);
-    }
-    if accepted.head().version() != pin.version {
-        return Resume::NotDone {
-            standalone_removed: false,
-        };
+    if let Some(known) = removal_in(accepted, op, &candidate, pin.version) {
+        return known;
     }
     match publish_once(connector, op, Instant::now() + RESEND_WAIT) {
         Ok(chain) => Resume::Done(chain),
         Err(RemoveError::Conflict | RemoveError::Refused(_)) => {
             match connector.read_accepted_chain(&pin) {
-                Ok(c) if c.get(candidate.version()) == Some(&candidate) || retired(&c) => {
-                    Resume::Done(c)
-                }
-                Ok(_) => Resume::NotDone {
+                Ok(c) => removal_in(c, op, &candidate, pin.version).unwrap_or(Resume::NotDone {
                     standalone_removed: false,
-                },
+                }),
                 Err(_) => Resume::Retry,
             }
         }
         Err(_) => Resume::Retry,
     }
+}
+
+/// What the Relay's `chain` says about the removal `op`, which was signed as `candidate` on
+/// version `before`. `None`: it can still land.
+fn removal_in(
+    chain: RosterChain,
+    op: &RemovalOp,
+    candidate: &SignedRoster,
+    before: u64,
+) -> Option<Resume<RosterChain>> {
+    let retired = &chain.head().roster().membership.retired;
+    if chain.get(candidate.version()) == Some(candidate) || retired.contains(&op.enrollment_id) {
+        return Some(Resume::Done(chain));
+    }
+    (chain.head().version() != before).then_some(Resume::NotDone {
+        standalone_removed: false,
+    })
 }
 
 /// How long [`resume_removal`] waits for the Relay to take the re-sent candidate.
@@ -340,3 +347,7 @@ fn now() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+#[path = "remove_properties.rs"]
+mod properties;

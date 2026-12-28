@@ -1,6 +1,6 @@
 // Agent access, the pure part (src/ui/access.ts): availability, marks, the picker's
-// candidates, requests, what each change needs and says, and when a list shows it.
-import type { Host, RightsChange, Rights, Terminal } from '../ring/types';
+// candidates, requests, and what each change says.
+import type { Host, Rights, Terminal } from '../ring/types';
 import { strings } from '../strings';
 import {
   BIOMETRIC_TITLE_MAX,
@@ -8,11 +8,9 @@ import {
   accessMarkLabels,
   accessMarks,
   changeError,
-  changeShown,
   describeChange,
   fitTitle,
   grantOf,
-  isEnabling,
   linkCandidates,
   nameOfRef,
   requestView,
@@ -141,32 +139,7 @@ describe('requests', () => {
   });
 });
 
-describe('what a change needs', () => {
-  const enabling: RightsChange[] = [
-    { op: 'control', on: true },
-    { op: 'link-add', target: 'B', answerPrompts: false },
-    { op: 'link-set-answer', target: 'B', answerPrompts: true },
-    { op: 'grant', request: 'q', target: 'B', answerPrompts: false },
-    { op: 'grant', request: 'q', answerPrompts: false },
-  ];
-  const taking: RightsChange[] = [
-    { op: 'control', on: false },
-    { op: 'link-set-answer', target: 'B', answerPrompts: false },
-    { op: 'link-remove', target: 'B' },
-    { op: 'decline', request: 'q' },
-  ];
-
-  it('enabling changes need a confirmation; taking access away does not', () => {
-    for (const ch of enabling) {
-      expect(isEnabling(ch)).toBe(true);
-      expect(describeChange(ch, { holder: 'Holder', target: 'Bee' })).not.toBeNull();
-    }
-    for (const ch of taking) {
-      expect(isEnabling(ch)).toBe(false);
-      expect(describeChange(ch, { holder: 'Holder', target: 'Bee' })).toBeNull();
-    }
-  });
-
+describe('what a change says', () => {
   it('each names its exact change in the sheet and the biometric title', () => {
     // The Control sheet names the holder; the Answer-prompts sheet names holder and target.
     expect(describeChange({ op: 'control', on: true }, { holder: 'Holder' })).toEqual({
@@ -208,23 +181,6 @@ describe('what a change needs', () => {
     expect(t).toContain('Bee');
     expect(t).toContain('…');
     expect(fitTitle(a.biometric.control, 'Short')).toBe(a.biometric.control('Short'));
-  });
-});
-
-describe('when a list shows a change', () => {
-  const h = local();
-  it('each op by its own state', () => {
-    const r = rights({ control: true, links: [link('B', true)], requests: [{ id: 'q', right: { kind: 'control' }, atMs: 1 }] });
-    expect(changeShown({ op: 'link-add', target: 'B', answerPrompts: false }, r, h)).toBe(true);
-    expect(changeShown({ op: 'link-add', target: 'C', answerPrompts: false }, r, h)).toBe(false);
-    expect(changeShown({ op: 'link-set-answer', target: 'B', answerPrompts: true }, r, h)).toBe(true);
-    expect(changeShown({ op: 'link-set-answer', target: 'B', answerPrompts: false }, r, h)).toBe(false);
-    expect(changeShown({ op: 'link-remove', target: 'B' }, r, h)).toBe(false);
-    expect(changeShown({ op: 'link-remove', target: 'C' }, r, h)).toBe(true);
-    expect(changeShown({ op: 'control', on: true }, r, h)).toBe(true);
-    expect(changeShown({ op: 'control', on: false }, undefined, h)).toBe(true);
-    expect(changeShown({ op: 'grant', request: 'q', answerPrompts: false }, r, h)).toBe(false);
-    expect(changeShown({ op: 'decline', request: 'gone' }, r, h)).toBe(true);
   });
 });
 

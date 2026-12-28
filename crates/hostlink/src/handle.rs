@@ -2577,6 +2577,10 @@ const RING_PENDING_MAX: usize = 8;
 const RING_NONCES_MAX: usize = 16;
 
 #[cfg(test)]
+#[path = "handle_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::sync::OnceLock;
@@ -2650,11 +2654,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn shared() -> Arc<Shared> {
+    pub(super) fn shared() -> Arc<Shared> {
         shared_with(|_| {})
     }
 
-    fn shared_with(tweak: impl FnOnce(&mut ManagerConfig)) -> Arc<Shared> {
+    pub(crate) fn shared_with(tweak: impl FnOnce(&mut ManagerConfig)) -> Arc<Shared> {
         let mut mc = test_config(Arc::new(NullObserver));
         tweak(&mut mc);
         let mc = Arc::new(mc);
@@ -2738,7 +2742,7 @@ pub(crate) mod tests {
         (peer, link, gen, left)
     }
 
-    fn handle(sh: &Arc<Shared>) -> HostHandle {
+    pub(super) fn handle(sh: &Arc<Shared>) -> HostHandle {
         HostHandle {
             sh: sh.clone(),
             identity_access: None,
@@ -4604,19 +4608,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn relaunch_refused_without_capability() {
-        let sh = shared();
-        let t = Uuid::new_v4();
-        let (mut peer, _link, _) = connect(&sh, vec![info(t)]);
-        let h = handle(&sh);
-        let (w, rx) = res_slot();
-        h.term_relaunch(t, Some(true), None, w);
-        let e = rx.recv_timeout(T5).unwrap().unwrap_err();
-        assert_eq!(e.code, HostErrorCode::Invalid);
-        assert_nothing_sent(&h, &mut peer, t);
-    }
-
-    #[test]
     fn ring_identity_sent_with_capability() {
         let sh = shared();
         let mut peer = connect_capable(&sh, vec![], &["term", "ring"]);
@@ -4646,40 +4637,6 @@ pub(crate) mod tests {
         assert_eq!(
             rx.recv_timeout(T5).unwrap().unwrap_err().code,
             HostErrorCode::Offline
-        );
-        assert_nothing_sent(&h, &mut peer, t);
-    }
-
-    #[test]
-    fn ring_identity_refused_without_capability() {
-        let sh = shared();
-        let t = Uuid::new_v4();
-        let (mut peer, _link, _) = connect(&sh, vec![]);
-        let h = handle(&sh);
-        let gen = h.status().link_generation;
-        let (w, rx) = res_slot();
-        h.ring_identity(gen, w);
-        assert_eq!(
-            rx.recv_timeout(T5).unwrap().unwrap_err().code,
-            HostErrorCode::Invalid
-        );
-        assert_nothing_sent(&h, &mut peer, t);
-    }
-
-    /// The capability belongs to the link it came with: after a reconnect to a Daemon
-    /// without it, the request is refused even though the previous Daemon had it.
-    #[test]
-    fn relaunch_refused_after_reconnect_to_incapable_daemon() {
-        let sh = shared();
-        let t = Uuid::new_v4();
-        let _old = connect_capable(&sh, vec![info(t)], &["term.relaunch"]);
-        let (mut peer, _link, _) = connect(&sh, vec![info(t)]);
-        let h = handle(&sh);
-        let (w, rx) = res_slot();
-        h.term_relaunch(t, Some(false), None, w);
-        assert_eq!(
-            rx.recv_timeout(T5).unwrap().unwrap_err().code,
-            HostErrorCode::Invalid
         );
         assert_nothing_sent(&h, &mut peer, t);
     }

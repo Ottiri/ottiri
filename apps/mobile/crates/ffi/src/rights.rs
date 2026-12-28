@@ -870,3 +870,7 @@ mod tests {
         assert!(rights_of(json!("x")).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "rights_properties.rs"]
+mod properties;

@@ -176,3 +176,7 @@ fn removed_between(old: &SignedRoster, new: &SignedRoster) -> Vec<SignKey> {
         .map(|m| m.sign_key)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "chain_properties.rs"]
+mod properties;

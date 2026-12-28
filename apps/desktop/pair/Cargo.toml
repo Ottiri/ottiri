@@ -21,4 +21,6 @@ ottiri-protocol = { path = "../../../crates/protocol", features = ["ring"], defa
 ottiri-release = { path = "../../../crates/release" }
 
 [dev-dependencies]
+# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
 ottiri-release = { path = "../../../crates/release", features = ["test-sign"] }

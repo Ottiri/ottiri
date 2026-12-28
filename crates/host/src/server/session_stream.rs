@@ -1058,3 +1058,7 @@ mod tests {
         assert_eq!(big.get(BACKS_MAX as u64 + 10), Back::Free);
     }
 }
+
+#[cfg(test)]
+#[path = "session_stream_properties.rs"]
+mod properties;

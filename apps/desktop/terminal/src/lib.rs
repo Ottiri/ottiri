@@ -1028,6 +1028,10 @@ pub fn run(
 }
 
 #[cfg(test)]
+#[path = "lib_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
@@ -1205,15 +1209,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapped_line_is_copied_as_one() {
-        let (mut session, _) = showing("curl https://example.com/abc\r\nnext");
-        assert_eq!(
-            session.selection(20, 0, 44),
-            "curl https://example.com/abc\nnext"
-        );
-    }
-
-    #[test]
     fn the_wheel_moves_a_full_screen_program_without_the_mouse() {
         let (mut session, recording) = showing("\x1b[?1049h");
         let plain = (false, false, false);
@@ -1263,16 +1258,6 @@ mod tests {
         key.modifiers.shift = false;
         session.key(&key);
         assert_eq!(sent(&recording), "\x1b[13;2u\r");
-    }
-
-    #[test]
-    fn a_file_is_pasted_where_the_program_knows_pasting() {
-        let (mut session, recording) = showing("");
-        session.give_file("/tmp/a.png");
-        assert_eq!(sent(&recording), "/tmp/a.png ");
-        session.apply_event(Event::Output("\x1b[?2004h".into()));
-        session.give_file("/tmp/a b.png");
-        assert_eq!(sent(&recording), "\x1b[200~\"/tmp/a b.png\"\x1b[201~ ");
     }
 
     #[test]
@@ -1364,25 +1349,6 @@ mod tests {
         recording.lock().unwrap().events = vec![Event::Size(80, 24)];
         assert!(session.drain());
         assert!(session.lines().iter().all(Vec::is_empty));
-    }
-
-    #[test]
-    fn reset_replaces_the_screen_instead_of_appending_the_replay() {
-        let recording = Arc::new(Mutex::new(Recording {
-            events: vec![
-                Event::Size(80, 24),
-                Event::Output(b"\x1b[?2004hbefore".to_vec()),
-                Event::Reset,
-                Event::Size(80, 24),
-                Event::Output(b"after".to_vec()),
-            ],
-            ..Recording::default()
-        }));
-        let mut session = Session::new(Box::new(Fake(recording)));
-        session.drain();
-        assert_eq!(session.lines()[0][0].text, "after");
-        assert!(!session.grid.mode(2004));
-        assert_eq!(session.closed(), None);
     }
 
     #[test]

@@ -1468,3 +1468,7 @@ mod tests {
         inbound_add(&mut r, &at(3), false, Grantor::Desktop, None, &w(77, 2)).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "peer_rights_properties.rs"]
+mod properties;

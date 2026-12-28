@@ -510,6 +510,10 @@ fn resolve_on_path_env(bin: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
+#[path = "launch_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -534,20 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn inherited_hook_variables_are_dropped_and_a_plans_own_are_kept() {
-        let mut cmd = CommandBuilder::new("sh");
-        cmd.env(TERMINAL_ID_ENV, "outer.1");
-        cmd.env(EVENT_SOCKET_ENV, "/outer.sock");
-        for k in APPIMAGE_ENV {
-            cmd.env(k, "/home/u/ottiri.AppImage");
-        }
-        clear_inherited_hooks(&mut cmd);
-        assert_eq!(cmd.get_env(TERMINAL_ID_ENV), None);
-        assert_eq!(cmd.get_env(EVENT_SOCKET_ENV), None);
-        for k in APPIMAGE_ENV {
-            assert_eq!(cmd.get_env(k), None, "{k}");
-        }
-
+    fn a_plans_own_hook_variables_are_kept() {
         let plan = |env| CommandPlan {
             program: "sh".into(),
             args: vec![],

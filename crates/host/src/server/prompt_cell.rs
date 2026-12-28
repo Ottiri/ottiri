@@ -899,3 +899,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_cell_properties.rs"]
+mod properties;

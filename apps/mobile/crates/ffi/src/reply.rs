@@ -597,3 +597,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "reply_properties.rs"]
+mod properties;

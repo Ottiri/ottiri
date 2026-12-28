@@ -238,6 +238,10 @@ impl TerminalState {
 }
 
 #[cfg(test)]
+#[path = "terminal_state_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

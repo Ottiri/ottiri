@@ -327,3 +327,7 @@ mod tests {
         check_endpoint(Path::new("/tmp/x.sock")).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "paths_properties.rs"]
+mod properties;

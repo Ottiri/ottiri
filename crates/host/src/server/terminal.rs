@@ -3030,6 +3030,21 @@ impl Terminal {
         *self.status.lock().unwrap() = StatusCell::new(tracker, 0);
     }
 
+    /// Let this Terminal count as running (tests only: without a process it has ended).
+    #[cfg(test)]
+    pub(crate) fn revive_for_test(&self) {
+        self.life.lock().unwrap().exited = None;
+    }
+
+    /// Name a process that led this Terminal's session, or one still leading it (tests only,
+    /// before the Terminal is shared).
+    #[cfg(test)]
+    pub(crate) fn set_pid_for_test(self: &mut Arc<Self>, pid: u32, ended: bool) {
+        let t = Arc::get_mut(self).expect("not shared yet");
+        t.pid = Some(pid);
+        t.life.get_mut().unwrap().exited = ended.then_some(0);
+    }
+
     /// The Agent Status of this run.
     pub fn agent_status(&self) -> Option<AgentStatus> {
         self.status.lock().unwrap().tracker.status()
@@ -4291,6 +4306,10 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
     };
     Arc::new(t)
 }
+
+#[cfg(test)]
+#[path = "terminal_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod status_tests {

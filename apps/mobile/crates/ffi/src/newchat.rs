@@ -352,3 +352,7 @@ mod tests {
         assert_eq!(v["meta"]["title"], json!("T"));
     }
 }
+
+#[cfg(test)]
+#[path = "newchat_properties.rs"]
+mod properties;

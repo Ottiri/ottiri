@@ -1925,6 +1925,10 @@ pub(crate) fn hold(r: Reservation) -> Box<dyn Send> {
 }
 
 #[cfg(test)]
+#[path = "replies_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
@@ -2607,22 +2611,6 @@ mod tests {
         );
         *f.refuse.lock().unwrap() = None;
         until("typing", || f.started() == 1);
-    }
-
-    #[test]
-    fn pasted_never_requeued() {
-        let (r, f) = queue(bounds(), look(Readiness::Now));
-        admit(&r, id(1), "a").unwrap();
-        admit(&r, id(2), "b").unwrap();
-        until("typing", || f.started() == 1);
-        f.finish(0, SubmitOutcome::Unconfirmed);
-        until("final", || r.known(T, id(2)).is_some_and(|s| s.is_final()));
-        assert_eq!(r.known(T, id(1)), Some(ReplyState::Unconfirmed));
-        assert_eq!(r.known(T, id(2)), Some(returned(ReturnReason::NotReady)));
-        consumed(&f);
-        r.kick(T);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(f.started(), 1, "nothing is typed again");
     }
 
     #[test]

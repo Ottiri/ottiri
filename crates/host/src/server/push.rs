@@ -1500,6 +1500,10 @@ impl Inner {
 }
 
 #[cfg(test)]
+#[path = "push_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::server::role::tests::daemon;
@@ -1550,20 +1554,6 @@ mod tests {
         assert_eq!(d.take(t0 + W, 3), vec![(1, 2)]);
         assert!(!d.done(1));
         assert!(d.done(3));
-    }
-
-    #[test]
-    fn debounce_window_resets_after_quiet() {
-        let t0 = Instant::now();
-        let mut d = Debounce::new(W);
-        assert!(d.offer(t0, (1, 1), same, 1).is_some());
-        d.sent(t0);
-        d.done(1);
-        // A full quiet window later: leading again.
-        assert_eq!(d.offer(t0 + W, (1, 2), same, 2), Some((1, 2)));
-        d.sent(t0 + W);
-        d.done(2);
-        assert_eq!(d.offer(t0 + W + W / 10, (1, 3), same, 3), None);
     }
 
     #[test]

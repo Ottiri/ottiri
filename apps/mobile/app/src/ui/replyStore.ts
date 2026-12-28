@@ -398,13 +398,22 @@ export function editReply(hostKey: string, terminalId: string, key: string, clie
     }
     const pending = s.pending.filter((x) => x.key !== key);
     const photo = s.photo ?? (p.state === 'not-sent' ? p.photo : undefined);
+    // Joined to a reply that came back: its text is in the box too, so its row goes as well.
+    const joined = s.pending.some((x) => x.key === s.draftOf && x.state === 'not-sent') ? s.draftOf : undefined;
     // A notice about this reply goes with it.
     const notice = s.notice?.key === key ? null : s.notice;
     if (s.draftOf === key || s.draft === p.text) {
       return { ...s, pending, photo, notice, draftOf: undefined };
     }
     const draft = s.draft === '' ? p.text : p.text === '' ? s.draft : `${s.draft}\n${p.text}`;
-    return { ...s, pending, photo, draft, notice, draftOf: undefined };
+    return {
+      ...s,
+      pending: pending.filter((x) => x.key !== joined),
+      photo,
+      draft,
+      notice: joined !== undefined && notice?.key === joined ? null : notice,
+      draftOf: undefined,
+    };
   });
 }
 

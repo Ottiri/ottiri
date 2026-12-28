@@ -983,3 +983,7 @@ mod tests {
         assert_eq!(block_on(w.admitted(ReplyState::Queued)), Err(ended()));
     }
 }
+
+#[cfg(test)]
+#[path = "reply_book_properties.rs"]
+mod properties;

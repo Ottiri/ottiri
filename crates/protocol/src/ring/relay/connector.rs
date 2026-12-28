@@ -135,7 +135,13 @@ pub(super) struct Inner {
     /// Test hook: runs on the worker right before a quota report's fence.
     #[cfg(test)]
     before_quota: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Test only: stands in for a connection to a Relay, and gets what is sent.
+    #[cfg(test)]
+    wire: Option<Wire>,
 }
+
+#[cfg(test)]
+pub(super) type Wire = Box<dyn Fn(&SignKey, &[u8]) -> Result<(), RingError> + Send + Sync>;
 
 /// Keeps a device connected to its Ring's Relay; see the module docs.
 pub struct Connector {
@@ -618,13 +624,8 @@ impl Inner {
                                 _ => continue 'attempt,
                             }
                         }
-                        // A close for quota is a failure however long the connection was up:
-                        // a busy Ring must not redial through its quota closes at once.
-                        let retry_in = if quota {
-                            backoff.failed(self.backoff_unit)
-                        } else {
-                            backoff.ended(up_at.elapsed(), self.stable_after, self.backoff_unit)
-                        };
+                        let up_for = up_at.elapsed();
+                        let retry_in = self.retry_after(&mut backoff, &why, up_for);
                         if !retry_in.is_zero() && self.backoff_wait(retry_in, why.to_string()) {
                             break 'attempt;
                         }
@@ -634,6 +635,17 @@ impl Inner {
             }
         }
         self.set_link(LinkState::Stopped { error: None });
+    }
+
+    /// The wait before the next dial, after a connection that was up for `up_for` ended with
+    /// `why`. A close for quota is a failure however long it was up: a busy Ring must not
+    /// redial through its quota closes at once.
+    fn retry_after(&self, backoff: &mut Backoff, why: &CloseReason, up_for: Duration) -> Duration {
+        if quota_close(why) {
+            backoff.failed(self.backoff_unit)
+        } else {
+            backoff.ended(up_for, self.stable_after, self.backoff_unit)
+        }
     }
 
     /// Brings the Relay `c` is connected to up to the trusted chain. `false`: the chain is
@@ -695,6 +707,23 @@ impl Connector {
             stable_after: cfg.stable_after,
             #[cfg(test)]
             before_quota: Mutex::new(None),
+            #[cfg(test)]
+            wire: None,
+        }
+    }
+
+    /// Test only: a Connector that never dials, on `wire` as if it were connected.
+    #[cfg(test)]
+    pub(super) fn wired(
+        cfg: ConnectorConfig,
+        events: Arc<dyn ConnectorEvents>,
+        wire: Option<Wire>,
+    ) -> Connector {
+        let mut inner = Connector::inner(cfg, events);
+        inner.wire = wire;
+        Connector {
+            inner: Arc::new(inner),
+            thread: Mutex::new(None),
         }
     }
 
@@ -859,6 +888,10 @@ impl Connector {
     /// full, `Err(Closed)` when not connected. Delivery failures come back as
     /// [`ConnectorEvents::error`].
     pub fn send(&self, to: &SignKey, payload: &[u8]) -> Result<(), RingError> {
+        #[cfg(test)]
+        if let Some(wire) = &self.inner.wire {
+            return wire(to, payload);
+        }
         let c = lock(&self.inner.st).client.clone();
         match c {
             Some(c) if !c.is_closed() => c.send(to, payload),
@@ -962,6 +995,10 @@ impl Connector {
     /// Whether the current connection is up and this Ring's envelopes are routed (not a
     /// limited session).
     pub fn routing(&self) -> bool {
+        #[cfg(test)]
+        if self.inner.wire.is_some() {
+            return true;
+        }
         let c = lock(&self.inner.st).client.clone();
         c.is_some_and(|c| !c.is_closed() && !c.limited())
     }
@@ -1235,51 +1272,6 @@ mod tests {
         assert_eq!(c.state(), LinkState::Stopped { error: None });
         let errors = rec.0.lock().unwrap().clone();
         assert!(errors.is_empty(), "{errors:?}");
-    }
-
-    #[derive(Default)]
-    struct Quotas(Mutex<Vec<String>>);
-
-    impl ConnectorEvents for Quotas {
-        fn quota(&self, relay: &str, _to: Option<SignKey>) {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(relay.to_string());
-        }
-        fn accepted(&self) {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push("accepted".into());
-        }
-    }
-
-    /// A quota refusal of a current attempt whose Relay the trusted head no longer names (it
-    /// arrived after a Relay change, before the worker abandoned the attempt) is not
-    /// reported; one about the head's Relay is, with that Relay.
-    #[test]
-    fn a_quota_refusal_from_a_relay_the_head_no_longer_names_is_dropped() {
-        let ring = TestRing::new("ws://127.0.0.1:1");
-        let rec = Arc::new(Quotas::default());
-        let cc = ConnectorConfig::new(RingClientConfig::new(
-            ring.chain.clone(),
-            ring.desktop.clone(),
-        ));
-        let inner = Arc::new(Connector::inner(cc, rec.clone()));
-        let attempt = |dialed: &str| Attempt {
-            inner: Arc::downgrade(&inner),
-            gen: lock(&inner.st).gen,
-            dialed: dialed.to_string(),
-        };
-        let old = attempt("ws://127.0.0.1:2");
-        old.error(ErrorCode::Quota, None, None);
-        old.accepted();
-        inner.report_quota(old.gen, &old.dialed);
-        assert!(rec.0.lock().unwrap().is_empty());
-        let ours = attempt("ws://127.0.0.1:1");
-        ours.error(ErrorCode::Quota, None, None);
-        assert_eq!(*rec.0.lock().unwrap(), vec!["ws://127.0.0.1:1".to_string()]);
     }
 }
 
@@ -1589,3 +1581,7 @@ impl PublishFailure {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "connector_properties.rs"]
+mod properties;

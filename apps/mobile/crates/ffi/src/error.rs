@@ -325,3 +325,7 @@ mod tests {
         assert!(e.is_indeterminate());
     }
 }
+
+#[cfg(test)]
+#[path = "error_properties.rs"]
+mod properties;

@@ -1051,6 +1051,10 @@ impl Ring {
 }
 
 #[cfg(test)]
+#[path = "ring_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

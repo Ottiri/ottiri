@@ -122,19 +122,6 @@ describe('the reply store', () => {
     expect(getReplies('h', 't')).toMatchObject({ draft: 'maybe', pending: [] });
   });
 
-  it('a late outcome after Forget brings nothing back', async () => {
-    const { fake, target } = setup();
-    fake.sendReplyResult = 'hold';
-    setDraft('h', 't', 'secret');
-    sendDraft(target);
-    setDraft('h', 't', 'next draft');
-    clearReplies();
-    expect(getReplies('h', 't')).toMatchObject({ draft: '', pending: [] });
-    fake.releaseReply({ failure: { kind: 'host-offline' } });
-    await settle();
-    expect(getReplies('h', 't')).toMatchObject({ draft: '', pending: [], notice: null });
-  });
-
   it('the conversation\'s user messages take the replies; a repeated append counts once', async () => {
     const { fake, target } = setup();
     fake.sendReplyResult = 'hold';
@@ -338,18 +325,5 @@ describe('the reply store', () => {
     fake.sendReplyResult = 'queue';
     fake.progress('queued', first);
     expect(states()).toEqual([`${key}:sending`]);
-  });
-
-  it('clearReplies drops later progress', async () => {
-    const { fake, target } = setup();
-    fake.sendReplyResult = 'hold';
-    setDraft('h', 't', 'secret');
-    sendDraft(target);
-    clearReplies();
-    fake.progress('queued');
-    expect(getReplies('h', 't').pending).toEqual([]);
-    fake.releaseReply();
-    await settle();
-    expect(getReplies('h', 't').pending).toEqual([]);
   });
 });

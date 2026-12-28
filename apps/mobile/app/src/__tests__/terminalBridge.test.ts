@@ -103,22 +103,6 @@ describe('chunk', () => {
     expect(chunk('')).toEqual([]);
   });
 
-  test('pieces are at most max, multiples of 4, and decode on their own', () => {
-    const bytes = Buffer.alloc(1000);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 37) % 256;
-    const b64 = bytes.toString('base64');
-    for (const max of [4, 5, 7, 8, 100, 1336, 1337, 2000]) {
-      const pieces = chunk(b64, max);
-      expect(pieces.join('')).toBe(b64);
-      for (const p of pieces) {
-        expect(p.length).toBeLessThanOrEqual(max);
-        expect(p.length % 4).toBe(0);
-        expect(Buffer.from(p, 'base64').toString('base64')).toBe(p);
-      }
-      expect(Buffer.concat(pieces.map((p) => Buffer.from(p, 'base64')))).toEqual(bytes);
-    }
-  });
-
   test('the default is 256 KiB', () => {
     expect(CHUNK).toBe(256 * 1024);
     const b64 = 'A'.repeat(CHUNK * 2 + 8);

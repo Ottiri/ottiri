@@ -300,13 +300,6 @@ describe('Settings summary', () => {
     expect(usageSummary([on(r)], NOW)).toBe('Codex weekly 60% used');
   });
 
-  it('leaves out computers that are not connected, old readings and failed refreshes', () => {
-    const r = reading();
-    expect(usageSummary([on(fresh(r), false)], NOW)).toBe(u.settingsNone);
-    expect(usageSummary([on({ ...r, readAtMs: NOW - 2 * HOUR })], NOW)).toBe(u.settingsNone);
-    expect(usageSummary([on({ ...fresh(r), refreshFailed: true })], NOW)).toBe(u.settingsNone);
-  });
-
   it('no data, reset windows or failures: a plain description', () => {
     expect(usageSummary([], NOW)).toBe(u.settingsNone);
     const reset = fresh(reading({

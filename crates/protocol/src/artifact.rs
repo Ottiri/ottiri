@@ -275,21 +275,9 @@ mod tests {
     }
 
     #[test]
-    fn a_link_names_an_artifact_also_in_its_old_and_misspelt_forms() {
+    fn a_link_is_written_one_way_and_a_lookalike_is_none() {
         let id = Uuid::new_v4();
         assert_eq!(link(id), format!("https://ottiri.com/artifact/{id}"));
-        for text in [
-            link(id),
-            format!("{}/", link(id)),
-            format!("ottiri://artifact/{id}"),
-            format!("https://ottiri.artifact/{id}"),
-            format!("https://ottiri://artifact/{id}"),
-        ] {
-            assert_eq!(parse_link(&text), Some(id), "{text}");
-            let line = format!("Here: ({text}), ok");
-            let (at, found) = links_in(&line).remove(0);
-            assert_eq!((&line[at], found), (text.trim_end_matches('/'), id));
-        }
         for text in [
             format!("{} ", link(id)),
             format!("{}?x", link(id)),
@@ -340,3 +328,7 @@ mod tests {
         assert!(read("{}".into()).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "artifact_properties.rs"]
+mod properties;

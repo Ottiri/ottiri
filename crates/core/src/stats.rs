@@ -240,6 +240,10 @@ pub fn get_claude_cost_summary(ctx: &HostCtx) -> ClaudeCostSummary {
 }
 
 #[cfg(test)]
+#[path = "stats_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

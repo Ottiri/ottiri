@@ -380,6 +380,10 @@ impl Sup {
 }
 
 #[cfg(test)]
+#[path = "supervisor_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
 
     use super::*;

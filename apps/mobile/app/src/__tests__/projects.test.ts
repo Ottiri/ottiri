@@ -47,9 +47,9 @@ describe('Projects sections', () => {
   it('matches search terms across Project name, path and Host without changing identity', () => {
     const path = String.raw`D:\Work\Studio\api`;
     const project = { name: 'Checkout service', path };
-    expect(projectMatcher('   Tower STUDIO/api checkout  ')(project, 'Tower 1')).toBe(true);
-    expect(projectMatcher(' tower 2 ')(project, 'Tower 1')).toBe(false);
-    expect(projectMatcher('  ')(project, 'Tower 1')).toBe(true);
+    expect(projectMatcher('   Tulip STUDIO/api checkout  ')(project, 'Tulip 1')).toBe(true);
+    expect(projectMatcher(' tulip 2 ')(project, 'Tulip 1')).toBe(false);
+    expect(projectMatcher('  ')(project, 'Tulip 1')).toBe(true);
     expect(project.path).toBe(path);
   });
 

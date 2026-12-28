@@ -32,17 +32,6 @@ describe('App lock: what locks', () => {
     expect(p.paired).toBe(true);
   });
 
-  it('back just before the timeout stays unlocked; at the timeout it locks', () => {
-    const left = background(unlocked(), at(1000), undefined);
-    expect(active(left, at(1000 + AFTER - 1), false).phase).toBe('unlocked');
-    expect(active(left, at(1000 + AFTER), false).phase).toBe('locked');
-  });
-
-  it('with a timeout of 0 any background locks', () => {
-    const left = background(unlocked(0), at(1000), undefined);
-    expect(active(left, at(1000), false).phase).toBe('locked');
-  });
-
   it('inactive followed by active never locks (inactive is not a leave)', () => {
     // The provider calls nothing for `inactive`: only `active` arrives, with no leave.
     expect(active(unlocked(0), at(10_000_000), false).phase).toBe('unlocked');
@@ -52,12 +41,6 @@ describe('App lock: what locks', () => {
     const left = background(unlocked(), at(5000), undefined);
     expect(active(left, at(4000), false).phase).toBe('locked');
     expect(elapsed(at(5000), at(4000))).toBe(Infinity);
-  });
-
-  it('the monotonic clock counts too (the larger of the two)', () => {
-    const left = background(unlocked(), at(1000, 50), undefined);
-    // The wall clock says 1 s; the monotonic clock says the full timeout.
-    expect(active(left, at(2000, 50 + AFTER), false).phase).toBe('locked');
   });
 
   it('a new timeout applies to the current time away too', () => {
@@ -136,12 +119,6 @@ describe('App lock and the skip-permissions confirmation', () => {
     expect(s.phase).toBe('unlocked');
     expect(s.leftAt).toBeUndefined();
   });
-
-  it('the lock never prompts while a confirmation is in flight', () => {
-    const s = start({ paired: true, afterMs: AFTER });
-    expect(shouldAutoPrompt(s, true, true)).toBe(false);
-    expect(shouldAutoPrompt(s, true, false)).toBe(true);
-  });
 });
 
 describe('App lock: unlocking', () => {
@@ -154,12 +131,6 @@ describe('App lock: unlocking', () => {
     }
   });
 
-  it('confirmed unlocks', () => {
-    const s = unlocked();
-    expect(s.phase).toBe('unlocked');
-    expect(s.noScreenLock).toBe(false);
-  });
-
   it('a verified absence of any credential unlocks with the notice; a later confirmation clears it', () => {
     let s = unlockResult(unlockStart(start({ paired: true, afterMs: 0 })), 'no-credential');
     expect(s.phase).toBe('unlocked');
@@ -168,17 +139,6 @@ describe('App lock: unlocking', () => {
     expect(s.phase).toBe('locked');
     s = unlockResult(unlockStart(s), 'confirmed');
     expect(s.noScreenLock).toBe(false);
-  });
-
-  it('auto-prompts once per cycle, only while active and not held; after a cancel only Unlock prompts', () => {
-    let s = start({ paired: true, afterMs: AFTER });
-    expect(shouldAutoPrompt(s, false, false)).toBe(false);
-    expect(shouldAutoPrompt(s, true, false)).toBe(true);
-    s = unlockStart(s);
-    expect(shouldAutoPrompt(s, true, false)).toBe(false);
-    s = unlockResult(s, 'cancelled');
-    expect(shouldAutoPrompt(s, true, false)).toBe(false);
-    expect(unlockStart(s).phase).toBe('unlocking');
   });
 
   it('an answer after a reset changes nothing', () => {

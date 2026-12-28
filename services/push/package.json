@@ -27,6 +27,7 @@
     "@peculiar/x509": "2.1.0",
     "@types/node": "22.20.4",
     "deno": "2.9.6",
+    "fast-check": "4.3.0",
     "reflect-metadata": "0.2.2",
     "typescript": "5.9.3",
     "vitest": "4.1.11",

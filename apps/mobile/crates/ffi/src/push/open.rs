@@ -1463,3 +1463,7 @@ pub(crate) mod tests {
         let _ = PUSH_FILE;
     }
 }
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "open_properties.rs"]
+mod properties;

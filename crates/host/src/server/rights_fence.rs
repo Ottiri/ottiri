@@ -210,3 +210,7 @@ pub(crate) fn keys_gate(
         })
     })
 }
+
+#[cfg(test)]
+#[path = "rights_fence_properties.rs"]
+mod properties;

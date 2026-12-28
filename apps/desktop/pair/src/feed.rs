@@ -246,6 +246,10 @@ impl Feed {
 }
 
 #[cfg(test)]
+#[path = "feed_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ottiri_release::test_sign::keygen;

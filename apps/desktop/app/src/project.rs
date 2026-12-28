@@ -328,6 +328,10 @@ pub fn split(path: &str) -> (&str, &str) {
 }
 
 #[cfg(test)]
+#[path = "project_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

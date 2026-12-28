@@ -83,6 +83,10 @@ fn confined(base: &Path, path: &Path) -> bool {
 }
 
 pub fn parse_pi_sessions(ctx: &HostCtx) -> Vec<SessionInfo> {
+    if crate::text_projection::active() {
+        // A projected read (a Mobile's call) neither uses nor fills the cache.
+        return parse_pi_sessions_with(ctx, &Mutex::default(), &mut parse_session);
+    }
     parse_pi_sessions_with(ctx, summary_cache(), &mut parse_session)
 }
 
@@ -646,7 +650,7 @@ fn parse_session(path: &Path) -> Option<SessionInfo> {
             Some("user") => {
                 s.message_count += 1;
                 if s.title.is_empty() {
-                    s.title = text(&m["content"]).trim().chars().take(200).collect();
+                    s.title = crate::text_projection::clip(text(&m["content"]).trim(), 200);
                 }
             }
             Some("assistant") => {
@@ -825,6 +829,10 @@ fn add_resource(base: &Path, p: &Path, scope: &str, items: &mut Vec<AgentContext
         });
     }
 }
+
+#[cfg(test)]
+#[path = "pi_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 mod tests {

@@ -1331,3 +1331,7 @@ mod tests {
         assert_eq!(lives.queued_output(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "live_properties.rs"]
+mod properties;

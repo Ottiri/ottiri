@@ -61,6 +61,8 @@ libc = { version = "=0.2.185", optional = true }
 flate2 = "1"
 
 [dev-dependencies]
+# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
 # Builds the Ed25519 edge-case vectors (small-order R, non-canonical encodings).
 curve25519-dalek = { version = "=4.1.3", default-features = false }

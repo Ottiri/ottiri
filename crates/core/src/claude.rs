@@ -844,21 +844,12 @@ pub fn detect_session_branch(
 }
 
 #[cfg(test)]
+#[path = "claude_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn encode_project_name_replaces_every_non_alphanumeric() {
-        assert_eq!(
-            encode_project_name(r"C:\Users\alex\my-app"),
-            "C--Users-alex-my-app"
-        );
-        assert_eq!(
-            encode_project_name("/home/u/CalcApps.Framework"),
-            "-home-u-CalcApps-Framework"
-        );
-        assert_eq!(encode_project_name("SSY2_Lab"), "SSY2-Lab");
-    }
 
     use crate::testutil::Fixture;
     use serde_json::{json, Value};
@@ -907,42 +898,6 @@ mod tests {
         assert_eq!(parse(&fx, "s4-aaaaaaaa", &[prompt]).title, "first prompt");
         let bare = [json!({"type": "permission-mode", "cwd": CWD})];
         assert_eq!(parse(&fx, "abcdef123456", &bare).title, "Session abcdef12");
-    }
-
-    /// The start of a session after `/clear`, as Claude Code 2.1.358 writes it.
-    #[test]
-    fn a_session_after_clear_is_named_by_its_first_prompt() {
-        let fx = Fixture::new();
-        let mut caveat = user(
-            "<local-command-caveat>The command below was run directly in Claude Code, not \
-             sent to you as a request</local-command-caveat>",
-        );
-        caveat["isMeta"] = json!(true);
-        let command = |name: &str, args: &str| {
-            user(&format!(
-                "<command-name>/{name}</command-name>\n            <command-message>{name}\
-                 </command-message>\n            <command-args>{args}</command-args>"
-            ))
-        };
-        let clear = [
-            caveat,
-            command("clear", ""),
-            user("<local-command-stdout></local-command-stdout>"),
-        ];
-        let s = parse(&fx, "abcdef123456", &clear);
-        assert_eq!((s.title.as_str(), s.message_count), ("Session abcdef12", 0));
-        let mut lines = clear.to_vec();
-        lines.push(user("second words"));
-        let s = parse(&fx, "s2-aaaaaaaa", &lines);
-        assert_eq!((s.title.as_str(), s.message_count), ("second words", 1));
-        // Without the mark too, and any other command is what the user asked for.
-        lines[0]["isMeta"] = json!(false);
-        lines[3] = command("review", "PR 12");
-        assert_eq!(parse(&fx, "s3-aaaaaaaa", &lines).title, "/review PR 12");
-        let parts = json!({"type": "user", "message": {"role": "user", "content": [
-            {"type": "text", "text": "<system-reminder>x</system-reminder>"},
-            {"type": "text", "text": "look at this"}]}});
-        assert_eq!(parse(&fx, "s4-aaaaaaaa", &[parts]).title, "look at this");
     }
 
     #[test]

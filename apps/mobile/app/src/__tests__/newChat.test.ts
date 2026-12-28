@@ -3,7 +3,6 @@ import { strings } from '../strings';
 import {
   startHint,
   FIRST_MESSAGE_MAX_BYTES,
-  LoadFence,
   defaultAgent,
   defaultHost,
   filterProjects,
@@ -101,20 +100,6 @@ describe('new chat logic', () => {
     expect(filterProjects(list, 'AP').map((p) => p.name)).toEqual(['api']);
     expect(filterProjects(list, 'manuals').map((p) => p.name)).toEqual(['docs']);
     expect(filterProjects(list, 'zzz')).toEqual([]);
-  });
-
-  it('only the newest Project load of the current Host is applied', () => {
-    const f = new LoadFence();
-    const a = f.begin('A');
-    const b = f.begin('B');
-    expect(f.accepts(a, 'A')).toBe(false);
-    expect(f.accepts(b, 'B')).toBe(true);
-    expect(f.accepts(b, 'A')).toBe(false);
-    const b2 = f.begin('B');
-    expect(f.accepts(b, 'B')).toBe(false);
-    expect(f.accepts(b2, 'B')).toBe(true);
-    f.end();
-    expect(f.accepts(b2, 'B')).toBe(false);
   });
 });
 

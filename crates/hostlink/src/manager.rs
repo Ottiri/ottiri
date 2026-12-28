@@ -277,6 +277,16 @@ fn join_all(joins: Vec<JoinHandle<()>>, deadline: Instant) {
     }
 }
 
+/// The members that are online now and were not before (`was`, which becomes `online`).
+fn came_online(
+    was: &mut HashSet<ottiri_protocol::ring::SignKey>,
+    online: HashSet<ottiri_protocol::ring::SignKey>,
+) -> HashSet<ottiri_protocol::ring::SignKey> {
+    let came = online.difference(was).copied().collect();
+    *was = online;
+    came
+}
+
 /// A retained association is corroboration only for the exact saved target. Names and
 /// paths are never identity, and changing the command invalidates the association too.
 fn saved_alias_matches(
@@ -909,13 +919,12 @@ impl Manager {
         // transition counts: another Host's presence churn never bypasses its backoff.
         {
             let mut was_online = self.relay_online.lock().unwrap();
+            let came = came_online(&mut was_online, online);
             for (key, h) in &retained {
-                let status = h.status();
-                if online.contains(key) && !was_online.contains(key) && !status.usable() {
+                if came.contains(key) && !h.status().usable() {
                     h.kick();
                 }
             }
-            *was_online = online;
         }
         *relay = next;
         *self.aliases.lock().unwrap() = aliases;
@@ -980,6 +989,10 @@ impl Drop for Manager {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+#[path = "manager_properties.rs"]
+mod properties;
 
 #[cfg(test)]
 pub(crate) mod tests {

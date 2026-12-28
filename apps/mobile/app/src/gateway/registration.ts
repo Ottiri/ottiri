@@ -37,6 +37,8 @@ export type RegistrationResult =
   | { kind: 'dropped' }
   /** The gateway refused, could not be reached, or answered something unreadable. */
   | { kind: 'refused'; error: GatewayError }
+  /** The gateway asked to wait while this one was in the queue: nothing was sent. */
+  | { kind: 'held' }
   /** The core did not sign (the keys cannot be used, this phone is not a Mobile of its Roster). */
   | { kind: 'unsigned'; failure: RingFailure };
 
@@ -46,6 +48,10 @@ export interface RegistrarDeps {
   platform: 'ios' | 'android';
   /** Unix ms. */
   now: () => number;
+  /** Whether the gateway asked to wait: looked at when a registration's turn comes. */
+  held?: () => boolean;
+  /** Every refusal, also one for a Ring this phone left: its wait is the gateway's, not the Ring's. */
+  refused?: (error: GatewayError) => void;
 }
 
 /** Whether a core failure says "not this Ring any more" (the registration is void). */
@@ -69,6 +75,9 @@ export class Registrar {
   }
 
   private async run(req: RegistrationRequest): Promise<RegistrationResult> {
+    if (this.deps.held?.()) {
+      return { kind: 'held' };
+    }
     try {
       return await this.attempt(req, true);
     } catch (e) {
@@ -116,6 +125,7 @@ export class Registrar {
       });
     } catch (e) {
       const error = e instanceof GatewayError ? e : new GatewayError('internal', String(e));
+      this.deps.refused?.(error);
       if (!this.current(signed)) {
         return { kind: 'dropped' };
       }

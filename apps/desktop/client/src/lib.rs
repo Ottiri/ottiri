@@ -859,6 +859,10 @@ fn session_title(terminal: &ottiri_protocol::msg::TerminalInfo) -> String {
 }
 
 #[cfg(test)]
+#[path = "lib_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;

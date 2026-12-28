@@ -115,18 +115,18 @@ mod tests {
     #[test]
     fn every_word_must_fit_and_titles_count_most() {
         let entries = [
-            entry(Group::Past, "Repair the ferry", "Claude · Tower", 9),
-            entry(Group::Past, "Ferry timetable", "Codex · Tower", 1),
+            entry(Group::Past, "Repair the ferry", "Claude · Tulip", 9),
+            entry(Group::Past, "Ferry timetable", "Codex · Tulip", 1),
             entry(Group::Past, "Offerry", "Pi · laptop", 5),
-            entry(Group::Open, "Shell", "ferry · Tower", 1),
-            entry(Group::Project, "river", "Tower", 0),
+            entry(Group::Open, "Shell", "ferry · Tulip", 1),
+            entry(Group::Project, "river", "Tulip", 0),
         ];
         assert_eq!(
             titles(&entries, "FERRY"),
             ["Shell", "Ferry timetable", "Repair the ferry", "Offerry"]
         );
         assert_eq!(titles(&entries, "ferry codex"), ["Ferry timetable"]);
-        assert_eq!(titles(&entries, "home/me tower ferry").len(), 3);
+        assert_eq!(titles(&entries, "home/me tulip ferry").len(), 3);
         assert!(titles(&entries, "ferry windmill").is_empty());
         // Case can change how long a text is.
         assert!(titles(&[entry(Group::Past, "İİ ß", "", 0)], "ß").len() == 1);

@@ -34,22 +34,6 @@ it('one refresh per Host at a time; a fresh reading is kept', async () => {
   expect(f.calls).toHaveLength(6);
 });
 
-it('another Ring drops the readings and what is on its way', async () => {
-  const f = client();
-  const s = new UsageStore();
-  s.useRing('r1');
-  await s.refresh(f, 'h', 0);
-  expect(s.get('h')).toBeDefined();
-  f.holdUsage = true;
-  const p = s.refresh(f, 'h', 0);
-  await flush();
-  s.useRing('r2');
-  expect(s.get('h')).toBeUndefined();
-  f.releaseUsage();
-  await p;
-  expect(s.get('h')).toBeUndefined();
-});
-
 it('a Host that went away mid-read keeps its last good reading', async () => {
   const f = client();
   const s = new UsageStore();

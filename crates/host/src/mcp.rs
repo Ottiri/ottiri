@@ -1613,3 +1613,7 @@ tools were removed: those return when the person gives access."
         s.end();
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_properties.rs"]
+mod properties;

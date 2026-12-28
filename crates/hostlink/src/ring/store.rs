@@ -1481,7 +1481,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod adoption_profile_tests {
+#[path = "store_properties.rs"]
+mod properties;
+
+#[cfg(test)]
+pub(crate) mod adoption_profile_tests {
     use super::*;
 
     #[test]
@@ -1581,7 +1585,7 @@ mod adoption_profile_tests {
         (journal, daemon)
     }
 
-    fn genesis_journal(keys: &DeviceKeys) -> AdoptionJournal {
+    pub(crate) fn genesis_journal(keys: &DeviceKeys) -> AdoptionJournal {
         genesis_journal_with_daemon(keys).0
     }
 

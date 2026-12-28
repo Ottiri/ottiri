@@ -44,6 +44,8 @@ mod background;
 mod outbox;
 mod prompt_cell;
 mod prompts;
+#[cfg(test)]
+mod property_kit;
 mod push;
 mod registry;
 mod relaunch;

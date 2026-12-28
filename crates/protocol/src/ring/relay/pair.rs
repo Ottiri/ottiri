@@ -1366,3 +1366,7 @@ mod skew_tests {
         assert_eq!(offer_deadline_at(1_000_630, now, near, mono).unwrap(), near);
     }
 }
+
+#[cfg(test)]
+#[path = "pair_properties.rs"]
+mod properties;

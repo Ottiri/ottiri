@@ -100,7 +100,66 @@ GhosttyTerminal ottiri_vt_new(uint16_t cols, uint16_t rows, size_t history) {
     return t;
 }
 
-static bool project(GhosttyTerminal t, GhosttyWriter writer, bool final_screen) {
+// Whether screen row `y` is a line that wrapped (`flag`: GHOSTTY_ROW_DATA_WRAP), or the rest
+// of one (GHOSTTY_ROW_DATA_WRAP_CONTINUATION).
+static bool row_is(GhosttyTerminal t, uint32_t y, GhosttyRowData flag, GhosttyGridRef *ref) {
+    GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = 0, .y = y}};
+    GhosttyRow row;
+    bool yes = false;
+    *ref = (GhosttyGridRef){0};
+    return OK(ghostty_terminal_grid_ref(t, point, ref)) && OK(ghostty_grid_ref_row(ref, &row)) &&
+        OK(ghostty_row_get(row, flag, &yes)) && yes;
+}
+
+// The formatter leaves out the rest of a wrapped line when it was erased, and all rows below move
+// up. One blank there makes the copy wrap as the original did. `at`: where the rows begin in `out`.
+static bool keep_erased_rows(GhosttyTerminal t, Sink *out, size_t at) {
+    size_t rows = 0;
+    uint16_t cols = 0;
+    if (!OK(ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &rows)) ||
+        !OK(ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &cols))) return false;
+    for (size_t y = 0; y < rows; y++) {
+        GhosttyGridRef ref;
+        bool wraps = row_is(t, (uint32_t)y, GHOSTTY_ROW_DATA_WRAP, &ref);
+        bool erased = !wraps && y > 0 &&
+            row_is(t, (uint32_t)y, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &ref);
+        for (uint16_t x = 0; erased && x < cols; x++) {
+            GhosttyCell cell;
+            GhosttyCellContentTag content;
+            bool text = true, styled = true;
+            ref.x = x;
+            erased = OK(ghostty_grid_ref_cell(&ref, &cell)) &&
+                OK(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &content)) &&
+                OK(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &text)) &&
+                OK(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_STYLING, &styled)) &&
+                content == GHOSTTY_CELL_CONTENT_CODEPOINT && !text && !styled;
+        }
+        // The end of this line: its line break, or in the last one the first sequence that is no
+        // colour (`m`) or link (OSC).
+        size_t end = at;
+        for (; !wraps && end < out->len && out->data[end] != '\r'; end++) {
+            if (out->data[end] != 033 || end + 1 >= out->len || out->data[end + 1] != '[') continue;
+            size_t last = end + 2;
+            while (last < out->len && (out->data[last] < 0x40 || out->data[last] > 0x7e)) last++;
+            if (last >= out->len || out->data[last] != 'm') break;
+            end = last;
+        }
+        if (wraps) continue;
+        if (erased) {
+            if (out->len == out->cap) return false;
+            memmove(out->data + end + 1, out->data + end, out->len - end);
+            out->data[end++] = ' ';
+            out->len++;
+        }
+        at = end + 2;
+    }
+    return true;
+}
+
+// Append `t`'s screen to `out`. `under`: another screen comes over it.
+static bool project(GhosttyTerminal t, Sink *out, bool under) {
+    GhosttyWriter writer = {.write = append, .userdata = out};
+    size_t start = out->len;
     GhosttyFormatter f;
     if (!OK(ghostty_formatter_terminal_new(NULL, &f, t))) return false;
     GhosttyFormatterFormat format = GHOSTTY_FORMATTER_FORMAT_VT;
@@ -112,17 +171,28 @@ static bool project(GhosttyTerminal t, GhosttyWriter writer, bool final_screen) 
     bool unwrap = OK(ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &wrapping)) && wrapping.value;
     GhosttyFormatterExtras extras = GHOSTTY_FORMATTER_EXTRA_STYLE | GHOSTTY_FORMATTER_EXTRA_HYPERLINK |
         GHOSTTY_FORMATTER_EXTRA_MODES | GHOSTTY_FORMATTER_EXTRA_CURSOR |
-        GHOSTTY_FORMATTER_EXTRA_SCROLLING_REGION | GHOSTTY_FORMATTER_EXTRA_TABSTOPS;
+        GHOSTTY_FORMATTER_EXTRA_TABSTOPS;
     // Restore the live character mapping after painting, including at a pending wrap.
-    // The hidden primary's mapping must not reinterpret the alternate screen's paint.
-    if (final_screen) extras |= GHOSTTY_FORMATTER_EXTRA_CHARSETS;
+    // The hidden primary's mapping must not reinterpret the alternate screen's paint, and the
+    // scrolling region, which both screens share, must not scroll it.
+    if (!under) extras |= GHOSTTY_FORMATTER_EXTRA_CHARSETS | GHOSTTY_FORMATTER_EXTRA_SCROLLING_REGION;
     bool ok = OK(ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EMIT, &format)) &&
         OK(ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_TRIM, &trim)) &&
         OK(ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap)) &&
         OK(ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras)) &&
         OK(ghostty_formatter_format(f, writer));
     ghostty_formatter_free(f);
-    return ok;
+    if (!ok) return false;
+    // The rows begin at the first `home`, after the modes. A program that covers another screen
+    // does not start in the colour that one ended with.
+    static const uint8_t reset[] = "\033[0m";
+    size_t home = start, n = sizeof reset - 1;
+    while (home + 3 <= out->len && memcmp(out->data + home, "\033[H", 3) != 0) home++;
+    if (home + 3 > out->len || n > out->cap - out->len) return false;
+    memmove(out->data + home + n, out->data + home, out->len - home);
+    memcpy(out->data + home, reset, n);
+    out->len += n;
+    return !unwrap || keep_erased_rows(t, out, home + n + 3);
 }
 
 // The binary snapshot never leaves the Daemon. It lets us switch screens or
@@ -166,11 +236,11 @@ size_t ottiri_vt_snapshot(GhosttyTerminal t, uint8_t *buf, size_t cap,
         }
         size_t zero = 0;
         bool ok = (!visible_only || OK(ghostty_terminal_set(copy,
-            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &zero))) && project(copy, writer, !alt);
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &zero))) && project(copy, &out, alt);
         ghostty_terminal_free(copy);
         if (!ok) return 0;
     }
-    if ((alt || !visible_only) && !project(t, writer, true)) return 0;
+    if ((alt || !visible_only) && !project(t, &out, false)) return 0;
     if (!OK(ghostty_terminal_continuation_write(t, writer))) return 0;
     return out.len;
 }

@@ -1028,6 +1028,10 @@ fn error(path: &Path, action: &str, error: io::Error) -> ProfileError {
 }
 
 #[cfg(test)]
+#[path = "lib_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};

@@ -1307,6 +1307,10 @@ pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> 
 // ── The Desktop's event socket ────────────────────────────────────────────
 
 #[cfg(test)]
+#[path = "agent_status_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;

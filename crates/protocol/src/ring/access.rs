@@ -268,3 +268,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "access_properties.rs"]
+mod properties;

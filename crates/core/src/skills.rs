@@ -692,6 +692,10 @@ pub fn get_project_skills(ctx: &HostCtx, project_path: String) -> ProjectSkills 
 }
 
 #[cfg(test)]
+#[path = "skills_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

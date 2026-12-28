@@ -215,6 +215,10 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "main_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

@@ -710,3 +710,7 @@ mod tests {
         assert!(find("whoami").is_none() && find("ottiri_").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tools_properties.rs"]
+mod properties;

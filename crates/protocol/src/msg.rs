@@ -3896,3 +3896,7 @@ mod peer_tests {
         assert_eq!(crate::cap::AGENT_PEER, "agent.peer");
     }
 }
+
+#[cfg(test)]
+#[path = "msg_properties.rs"]
+mod properties;

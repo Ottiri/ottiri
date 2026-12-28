@@ -206,6 +206,10 @@ pub fn same(a: &Item, b: &Item) -> bool {
 }
 
 #[cfg(test)]
+#[path = "overview_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -227,7 +231,7 @@ mod tests {
             .map(|(info, online)| {
                 entry(
                     "h",
-                    "Tower",
+                    "Tulip",
                     info,
                     "T".into(),
                     (*online, true),
@@ -328,14 +332,6 @@ mod tests {
         // Another filter shows one of its own.
         assert_eq!(choose(&one, 3, Some(id(2)), true), Some(id(1)));
         assert_eq!(choose(&one, 2, Some(id(2)), true), None);
-    }
-
-    #[test]
-    fn a_prompt_with_missing_text_is_marked() {
-        for (text, missing) in [("a\nOK?", false), ("…\na\nOK?", true), ("a…\nOK?", true)] {
-            let asks = json!({"agentStatus": "needs-you", "permissionPrompt": {"id": 7, "text": text, "options": []}});
-            assert_eq!(entries(&[(info(1, asks), true)])[0].item.cut, missing);
-        }
     }
 
     #[test]

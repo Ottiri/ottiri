@@ -1317,3 +1317,7 @@ mod tests {
         assert_eq!(e.code, ErrorCode::CodeRefused);
     }
 }
+
+#[cfg(test)]
+#[path = "ring_admin_properties.rs"]
+mod properties;

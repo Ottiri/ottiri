@@ -469,53 +469,6 @@ mod tests {
         assert!(serde_json::from_value::<PeerWrite>(json!({"id": t(7)})).is_err());
     }
 
-    fn write(id: u128, expect: u64) -> PeerWrite {
-        PeerWrite { id: t(id), expect }
-    }
-
-    /// A slot's revision survives a removal, so a delayed retry of an old add
-    /// (or of an Answer prompts enable) is `conflict`, never a resurrection; a retry of the
-    /// write that made the slot what it is answers `unchanged`.
-    #[test]
-    fn revisions_survive_removal_and_refuse_delayed_writes() {
-        let mut slot = Revision::default();
-        // add (id 1, expect 0) → rev 1.
-        let add = write(1, 0);
-        let WriteCheck::Apply(r) = slot.check(&add) else {
-            panic!()
-        };
-        slot = r;
-        assert_eq!(slot.rev, 1);
-        // Its answer was lost: the retry changes nothing.
-        assert_eq!(slot.check(&add), WriteCheck::Unchanged);
-        // enable Answer prompts (id 2) → rev 2; disable (id 3) → rev 3.
-        let enable = write(2, 1);
-        let WriteCheck::Apply(r) = slot.check(&enable) else {
-            panic!()
-        };
-        slot = r;
-        let WriteCheck::Apply(r) = slot.check(&write(3, 2)) else {
-            panic!()
-        };
-        slot = r;
-        // A delayed retry of the enable cannot undo the newer disable.
-        assert_eq!(slot.check(&enable), WriteCheck::Conflict);
-        // remove (id 4) → rev 4, a tombstone.
-        let remove = write(4, 3);
-        let WriteCheck::Apply(r) = slot.check(&remove) else {
-            panic!()
-        };
-        slot = r;
-        assert_eq!(slot.check(&remove), WriteCheck::Unchanged);
-        // A delayed retry of the original add finds the tombstone, not an empty slot.
-        assert_eq!(slot.check(&add), WriteCheck::Conflict);
-        // A new add names the tombstone's revision.
-        assert!(matches!(
-            slot.check(&write(5, 4)),
-            WriteCheck::Apply(Revision { rev: 5, .. })
-        ));
-    }
-
     fn set(g: u64) -> ControlChange {
         ControlChange::Set {
             holder: remote(1),
@@ -708,3 +661,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<PeerLinkList>(v).unwrap(), l);
     }
 }
+
+#[cfg(test)]
+#[path = "peer_properties.rs"]
+mod properties;

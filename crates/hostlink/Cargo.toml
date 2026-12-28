@@ -19,5 +19,7 @@ zeroize = "=1.8.2"
 libc = { workspace = true }
 
 [dev-dependencies]
+# Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).
+proptest = { version = "=1.12.0", default-features = false, features = ["std", "bit-set"] }
 tempfile = "3"
 ottiri-protocol = { path = "../protocol", features = ["test-relay"] }

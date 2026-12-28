@@ -529,26 +529,5 @@ pub fn verify_genesis_proposal(n: &Roster) -> Result<(), RosterError> {
 }
 
 #[cfg(test)]
-mod skew_tests {
-    use super::*;
-
-    /// A consent expiry (the joining machine's clock) and the proposal's issue time
-    /// (the approver's clock) may be up to `MAX_CLOCK_SKEW_SECS` apart either way.
-    #[test]
-    fn consent_window_tolerates_bounded_clock_skew() {
-        let skew = crate::ring::MAX_CLOCK_SKEW_SECS;
-        let issued = 10_000;
-        // Same clock: the intent expires within 600 s of the proposal.
-        assert!(consent_window(issued, issued + 600));
-        assert!(consent_window(issued, issued + 1));
-        // Joiner 30 s ahead, approved at once: expiry 630 s after the proposal.
-        assert!(consent_window(issued, issued + 630));
-        // Approver ahead near the code's expiry: the expiry reads as passed.
-        assert!(consent_window(issued, issued - 30));
-        // The bound holds both ways.
-        assert!(consent_window(issued, issued + 600 + skew));
-        assert!(!consent_window(issued, issued + 600 + skew + 1));
-        assert!(consent_window(issued, issued - skew));
-        assert!(!consent_window(issued, issued - skew - 1));
-    }
-}
+#[path = "membership_properties.rs"]
+mod properties;

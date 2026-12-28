@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6c4ffc24dc8a0256955f11ff3726c9a5e91920e58faa0002501079488b652c7a # shrinks to cols = 42, note = "ctrl+g to edit in nano"
+cc 4742e88ad1bdc41bfbd915fee92161d4fb947509a51b8b2ed9f2ebdffc71b6fe # shrinks to body = ["/", "a", "a", "a", "a", "a", "/", "a"], height = 12
+cc 6047bb13e0064a04b77dfe20d3fb6d89f50a2a0ca1dc82088fe054f686b772cb # shrinks to f = Framed { from: codex-0.174.0-composer-idle-120x16, top: 11, head: 12, bottom: 13 }, title = "b", spare = 0

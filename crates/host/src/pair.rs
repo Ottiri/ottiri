@@ -1006,3 +1006,7 @@ mod tests {
         assert_eq!(minutes_left(now + 3_600), Some(10));
     }
 }
+
+#[cfg(test)]
+#[path = "pair_properties.rs"]
+mod properties;

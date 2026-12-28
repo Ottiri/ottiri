@@ -702,6 +702,10 @@ pub fn read(text: &str, columns: usize) -> Vec<Block> {
 }
 
 #[cfg(test)]
+#[path = "markdown_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

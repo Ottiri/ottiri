@@ -2369,3 +2369,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "agent_control_properties.rs"]
+mod properties;

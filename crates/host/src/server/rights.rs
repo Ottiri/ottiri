@@ -878,3 +878,7 @@ mod tests {
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "rights_properties.rs"]
+mod properties;

@@ -333,3 +333,7 @@ mod tests {
         let _ = std::fs::remove_file(&script);
     }
 }
+
+#[cfg(test)]
+#[path = "agent_properties.rs"]
+mod properties;

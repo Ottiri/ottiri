@@ -384,98 +384,6 @@ mod tests {
         c.spawn().unwrap()
     }
 
-    fn reaped(c: &mut Child, within: Duration) -> bool {
-        let deadline = Instant::now() + within;
-        while Instant::now() < deadline {
-            if c.try_wait().unwrap().is_some() {
-                return true;
-            }
-            std::thread::sleep(POLL);
-        }
-        false
-    }
-
-    fn leader_of(pid: i32, start_time: Option<u64>) -> Leader {
-        Leader {
-            pid: pid as u32,
-            start_time,
-            groups: vec![ProcIdentity { pid, start_time }],
-        }
-    }
-
-    #[test]
-    fn ends_a_confirmed_leftover() {
-        let mut c = session_leader("sleep", &["1000"]);
-        let pid = c.id() as i32;
-        let st = start_time(pid);
-        assert!(st.is_some());
-        assert_eq!(
-            end_leftovers(
-                &leader_of(pid, st),
-                &uuid::Uuid::nil(),
-                Duration::from_millis(200)
-            ),
-            Cleanup::Empty
-        );
-        assert!(reaped(&mut c, Duration::from_secs(3)));
-    }
-
-    /// A live process whose start time differs is a reused pid: never signalled, and our
-    /// session is gone.
-    #[test]
-    fn never_signals_an_unconfirmed_pid() {
-        let mut c = session_leader("sleep", &["1000"]);
-        let pid = c.id() as i32;
-        let wrong = start_time(pid).map(|t| t + 1).or(Some(1));
-        let r = end_leftovers(
-            &leader_of(pid, wrong),
-            &uuid::Uuid::nil(),
-            Duration::from_millis(100),
-        );
-        assert_eq!(r, Cleanup::Empty);
-
-        assert!(
-            c.try_wait().unwrap().is_none(),
-            "an unconfirmed process was signalled"
-        );
-        c.kill().unwrap();
-        c.wait().unwrap();
-    }
-
-    /// A session whose leader has exited cannot be confirmed: its surviving members are
-    /// left alone and the outcome is unresolved.
-    #[test]
-    fn leaderless_session_is_not_adopted() {
-        let dir = tempfile::tempdir().unwrap();
-        let pidfile = dir.path().join("kid");
-        let script = format!("sleep 1000 & echo $! > '{}'", pidfile.display());
-        let mut lead = session_leader("sh", &["-c", &script]);
-        let sid = lead.id() as i32;
-        let st = start_time(sid);
-        lead.wait().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let kid: i32 = loop {
-            if let Some(k) = std::fs::read_to_string(&pidfile)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-            {
-                break k;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(POLL);
-        };
-        assert!(in_session(kid, sid));
-        let r = end_leftovers(
-            &leader_of(sid, st),
-            &uuid::Uuid::nil(),
-            Duration::from_millis(100),
-        );
-        let survived = in_session(kid, sid);
-        unsafe { libc::kill(kid, libc::SIGKILL) };
-        assert_eq!(r, Cleanup::Unresolved);
-        assert!(survived, "a member of an unconfirmed session was signalled");
-    }
-
     /// A scanned pid that is no longer a member when it is signalled (it exited and the
     /// number now names another process) is never signalled, and keeps the outcome
     /// unresolved while the scan reports it.
@@ -513,3 +421,7 @@ mod tests {
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "orphans_properties.rs"]
+mod properties;

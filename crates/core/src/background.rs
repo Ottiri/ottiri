@@ -544,6 +544,10 @@ fn named(line: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "background_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

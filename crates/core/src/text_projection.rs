@@ -44,6 +44,10 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
+#[path = "text_projection_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

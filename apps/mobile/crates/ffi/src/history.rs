@@ -400,68 +400,7 @@ fn opened(answer: &serde_json::Value, requested: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hosts::tests::host_with;
     use ottiri_protocol::msg::PastSession;
-
-    fn term(id: &str, agent: Option<&str>, sid: Option<&str>, exit: Option<i32>) -> TerminalView {
-        TerminalView {
-            id: id.into(),
-            agent: agent.map(str::to_string),
-            cwd: "/p".into(),
-            title: None,
-            custom_title: None,
-            project_name: None,
-            agent_status: None,
-            status_at_ms: None,
-            background: None,
-            completion_attention: None,
-            last_line: None,
-            artifacts: Vec::new(),
-            unread: false,
-            exit_code: exit,
-            created_at_ms: 0,
-            skip_permissions: false,
-            has_session: sid.is_some(),
-            startup_parameters: vec![],
-            prompt: None,
-            input_held: false,
-            own_screen: false,
-            session_id: sid.map(str::to_string),
-            rights: None,
-        }
-    }
-
-    #[test]
-    fn already_open_match() {
-        let list = vec![
-            term("ended", Some("claude"), Some("s1"), Some(0)),
-            term("other-agent", Some("codex"), Some("s1"), None),
-            term("shell", None, Some("s1"), None),
-            term("live", Some("claude"), Some("s1"), None),
-        ];
-        assert_eq!(
-            open_match(&list, "claude", "s1").map(|t| t.id.as_str()),
-            Some("live")
-        );
-        assert_eq!(
-            open_match(&list, "codex", "s1").map(|t| t.id.as_str()),
-            Some("other-agent")
-        );
-        assert!(open_match(&list, "claude", "s2").is_none());
-        // Only an ended one: no match (a resume starts a new Terminal).
-        assert!(open_match(&list[..1], "claude", "s1").is_none());
-        // A list that is not the current session's is no answer at all.
-        let stale = host_with(list.clone(), false);
-        assert!(stale.current_terminals().is_none());
-        let current = host_with(list, true);
-        assert_eq!(
-            current
-                .current_terminals()
-                .and_then(|l| open_match(l, "claude", "s1"))
-                .map(|t| t.id.as_str()),
-            Some("live")
-        );
-    }
 
     #[test]
     fn the_answer_names_the_terminal_to_open() {
@@ -484,26 +423,6 @@ mod tests {
         // `existed` without a Terminal names nothing to open: the requested one, started.
         let odd = json!({"pid": 7, "existed": true});
         assert_eq!(opened(&odd, asked), (asked.to_string(), false));
-    }
-
-    #[test]
-    fn a_reservation_holds_until_listed_or_a_new_session() {
-        let p = PendingResume {
-            terminal: "new".into(),
-            epoch: 3,
-        };
-        let other = vec![term("old", Some("claude"), Some("s1"), None)];
-        // Not listed yet on that session: still the answer, however long it has been.
-        assert_eq!(reserved(Some(&p), 3, &other), Some(&p));
-        assert_eq!(reserved(Some(&p), 3, &[]), Some(&p));
-        // Listed (live or ended): the list is the answer now.
-        let listed = vec![term("new", Some("claude"), Some("s1"), None)];
-        assert_eq!(reserved(Some(&p), 3, &listed), None);
-        let ended = vec![term("new", Some("claude"), Some("s1"), Some(0))];
-        assert_eq!(reserved(Some(&p), 3, &ended), None);
-        // Another session with the Host: its list is the answer.
-        assert_eq!(reserved(Some(&p), 4, &other), None);
-        assert_eq!(reserved(None, 3, &other), None);
     }
 
     #[test]
@@ -588,3 +507,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "history_properties.rs"]
+mod properties;

@@ -183,27 +183,6 @@ describe('row labels', () => {
 describe('inboxEmpty', () => {
   const closed = { kind: 'closed' as const, reason: 'quit' };
   const offline = { kind: 'offline' as const };
-  it('decides from the connected Hosts and names the offline ones apart', () => {
-    // The audit case: one Host connected and current, two with Ottiri closed.
-    expect(inboxEmpty(snap([host('dev', online, ready), host('Alpha', closed, offline), host('Bravo', closed, offline)])))
-      .toEqual({ kind: 'no-agents', offline: ['Alpha', 'Bravo'], unusable: [] });
-    expect(inboxEmpty(snap([host('dev', online, ready)]))).toEqual({ kind: 'no-agents', offline: [], unusable: [] });
-  });
-  it('waits only for a Host that is online but not current yet', () => {
-    expect(inboxEmpty(snap([host('dev', online, { kind: 'opening' }), host('Alpha', closed, offline)])))
-      .toEqual({ kind: 'waiting-hosts', offline: ['Alpha'], unusable: [] });
-    expect(inboxEmpty(snap([host('dev', online, ready, [], { stale: true })])).kind).toBe('waiting-hosts');
-    expect(inboxEmpty(snap([host('dev', { kind: 'unknown' }, offline)])).kind).toBe('waiting-hosts');
-  });
-  it('a refused, failed or outdated Host never keeps it waiting', () => {
-    const range = { min: 1, max: 1 };
-    expect(inboxEmpty(snap([
-      host('dev', online, ready),
-      host('old', online, { kind: 'needs-update', update: 'daemon', ours: range, theirs: { min: 0, max: 0 }, daemonVersion: '0.9.0' }),
-      host('no', online, { kind: 'refused', reason: 'removed' }),
-      host('err', online, { kind: 'failed', reason: 'x' }),
-    ]))).toEqual({ kind: 'no-agents', offline: [], unusable: ['old', 'no', 'err'] });
-  });
   it('no Host connected: says so instead of "no agents"', () => {
     expect(inboxEmpty(snap([host('Alpha', closed, offline), host('Bravo', { kind: 'unreachable' }, offline)])))
       .toEqual({ kind: 'none-connected', offline: ['Alpha', 'Bravo'], unusable: [] });

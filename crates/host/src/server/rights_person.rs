@@ -101,3 +101,7 @@ pub(crate) fn origin(
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "rights_person_properties.rs"]
+mod properties;

@@ -1,10 +1,8 @@
 import { FakeRingClient, fakeSummary } from '../ring/fake';
-import { RingError, type PushEnrollment } from '../ring/types';
+import { RingError } from '../ring/types';
 import type { DeviceRegistration, PushDevice } from '../gateway/controller';
 import {
-  EXPIRES_WITHIN_S,
   REFRESH_AFTER_MS,
-  shouldRegister,
   syncPush,
   tokenDigest,
   type SyncDeps,
@@ -161,19 +159,6 @@ describe('syncPush', () => {
     const dropped = registrar(async () => ({ kind: 'dropped' }));
     expect(await syncPush(deps({ client: fake, register: dropped.register }))).toBeNull();
     expect(fake.calls.filter((c) => c.startsWith('setPushEnrollment'))).toEqual([]);
-  });
-
-  it('(g) registers again on a new token, after 24 h, when expiring; never otherwise', () => {
-    const digest = tokenDigest(androidToken);
-    const e: PushEnrollment = { registeredAtMs: NOW - 1000, expiresAtS: NOW / 1000 + 5 * 86400, tokenDigest: digest };
-    expect(shouldRegister(undefined, digest, NOW)).toBe(true);
-    expect(shouldRegister(e, digest, NOW)).toBe(false);
-    expect(shouldRegister(e, tokenDigest({ platform: 'android', token: 'other' }), NOW)).toBe(true);
-    expect(shouldRegister({ ...e, registeredAtMs: NOW - REFRESH_AFTER_MS }, digest, NOW)).toBe(true);
-    expect(shouldRegister({ ...e, registeredAtMs: NOW - REFRESH_AFTER_MS + 1 }, digest, NOW)).toBe(false);
-    expect(shouldRegister({ ...e, expiresAtS: NOW / 1000 + EXPIRES_WITHIN_S - 1 }, digest, NOW)).toBe(true);
-    expect(shouldRegister({ ...e, expiresAtS: NOW / 1000 + EXPIRES_WITHIN_S }, digest, NOW)).toBe(false);
-    // A registration that is good: no gateway call, active.
   });
 
   it('a good registration is not asked again, unless forced (a new token)', async () => {

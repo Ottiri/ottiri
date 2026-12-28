@@ -370,8 +370,10 @@ export function useLiveTerminal(
             break;
           }
           // A queued observer event cannot satisfy a recovery request, nor
-          // can a response to an earlier unlock or attachment.
-          if (m.request !== needsFit.current) break;
+          // can a response to an earlier unlock or attachment. Once its answer is here and waits
+          // for the connection, what the page says later is newer.
+          const answered = m.request === undefined && a.pendingFit !== null;
+          if (m.request !== needsFit.current && !answered) break;
           const measured = { cols: m.cols, rows: m.rows };
           setFit(measured);
           a.pendingFit = measured;

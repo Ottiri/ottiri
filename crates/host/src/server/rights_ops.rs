@@ -2840,34 +2840,8 @@ mod tests {
         ops.hit(Uuid::new_v4(), Kind::Open).unwrap();
         ops.hit(t, Kind::Send).unwrap();
     }
-
-    /// The tracking maps have hard caps, and a refunded send does not count.
-    #[test]
-    fn tracking_is_capped_and_refunds_count_nothing() {
-        let ops = AgentOps::default();
-        for _ in 0..LIMITS_TRACKED_MAX + 50 {
-            ops.hit(Uuid::new_v4(), Kind::Op).unwrap();
-        }
-        assert!(ops.limits.lock().unwrap().len() <= LIMITS_TRACKED_MAX);
-        for _ in 0..SENDS_KEPT_MAX + 50 {
-            ops.record_send(
-                Uuid::new_v4(),
-                SendRecord {
-                    target: Uuid::nil(),
-                    run: 1,
-                    typed: None,
-                    at: Instant::now(),
-                    mark: None,
-                    from: None,
-                },
-            );
-        }
-        assert!(ops.sends.lock().unwrap().len() <= SENDS_KEPT_MAX);
-        let t = Uuid::new_v4();
-        for _ in 0..SENDS_PER_MINUTE * 2 {
-            ops.hit(t, Kind::Send).unwrap();
-            ops.refund(t, Kind::Send);
-        }
-        ops.hit(t, Kind::Send).unwrap();
-    }
 }
+
+#[cfg(test)]
+#[path = "rights_ops_properties.rs"]
+mod properties;

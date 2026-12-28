@@ -1162,3 +1162,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "store_properties.rs"]
+mod properties;

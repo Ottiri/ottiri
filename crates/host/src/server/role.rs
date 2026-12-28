@@ -1556,3 +1556,7 @@ pub(crate) mod tests {
         assert_eq!(check_relaunch(Role::Desktop, &bad_sid), Ok(()));
     }
 }
+
+#[cfg(test)]
+#[path = "role_properties.rs"]
+mod properties;

@@ -267,45 +267,14 @@ impl crate::Observer for PublicObserver {
 }
 
 #[cfg(test)]
+#[path = "action_targets_properties.rs"]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ring::hosts::Reachability;
 
-    /// An agent's Ring operation reaches the Desktop's observer too.
-    #[test]
-    fn public_observer_forwards_ring_admin() {
-        use std::sync::Mutex;
-        #[derive(Default)]
-        struct Seen(Mutex<Vec<uuid::Uuid>>);
-        impl crate::Observer for Seen {
-            fn status(&self, _: &HostStatus) {}
-            fn terminals(&self, _: &str, _: &[ottiri_protocol::msg::TerminalInfo]) {}
-            fn ring_admin(&self, call: crate::manager::RingAdminCall) {
-                self.0.lock().unwrap().push(call.op);
-            }
-        }
-        let seen = Arc::new(Seen::default());
-        let public = PublicObserver {
-            targets: ActionTargets::default(),
-            inner: seen.clone(),
-        };
-        let op = uuid::Uuid::new_v4();
-        crate::Observer::ring_admin(
-            &public,
-            crate::manager::RingAdminCall::for_test(
-                op,
-                ottiri_protocol::ring_admin::RingAdminRequest::Status,
-                ottiri_protocol::ring_admin::RingAdminAuth {
-                    ring: "r".into(),
-                    nonce: "n".into(),
-                    expires_at_ms: 0,
-                    key: "k".into(),
-                    sig: "s".into(),
-                },
-            ),
-        );
-        assert_eq!(*seen.0.lock().unwrap(), vec![op]);
-    }
     fn row(key: SignKey) -> AvailableHost {
         AvailableHost {
             id: "local".into(),

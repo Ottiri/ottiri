@@ -1693,3 +1693,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "types_properties.rs"]
+mod properties;

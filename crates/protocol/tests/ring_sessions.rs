@@ -792,26 +792,6 @@ fn abort_interrupts_a_stream_writer_waiting_for_send_admission() {
     connector.abandon();
 }
 
-#[test]
-fn session_events_forward_counted_acceptance_to_next() {
-    use ottiri_protocol::ring::relay::ConnectorEvents;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Default)]
-    struct Accepted(AtomicUsize);
-    impl ConnectorEvents for Accepted {
-        fn accepted(&self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    let accepted = Arc::new(Accepted::default());
-    let events = SessionEvents {
-        sessions: Sessions::new(cfg(&contract::keys()), None),
-        next: Some(accepted.clone()),
-    };
-    events.accepted();
-    assert_eq!(accepted.0.load(Ordering::SeqCst), 1);
-}
-
 // ---- The hybrid handshake (ADR-0008) ----------------------------------------------------
 
 fn daemon_member(ring: &TestRing) -> Member {

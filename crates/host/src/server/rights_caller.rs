@@ -383,3 +383,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "rights_caller_properties.rs"]
+mod properties;

@@ -3008,3 +3008,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sessions_properties.rs"]
+mod properties;
