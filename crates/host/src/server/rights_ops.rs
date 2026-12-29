@@ -17,16 +17,18 @@ use super::terminal::{self, Terminal};
 use super::ConnId;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_protocol::agent_control::{
-    AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender, Closed, ErrorCode, Grantor,
-    Held, LinkView, Named, Opened, ProjectEntry, ReadPage, Relaunched, RequestedRight,
-    RightRequest, RightsChange, SendState, Sent, TerminalArg, TerminalEntry, TerminalRef, Whoami,
-    OPENS_PER_MINUTE, OPS_PER_MINUTE, REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR,
-    SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE, SEND_HEADER_RESERVE, TARGET_HINT_MAX_CHARS,
+    AgentCommand, AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender, Closed,
+    ErrorCode, Grantor, Held, LinkView, Named, Opened, ProjectEntry, ReadPage, Relaunched,
+    RequestedRight, RightRequest, RightsChange, SendState, Sent, TerminalArg, TerminalEntry,
+    TerminalRef, Whoami, COMMAND_KEEP_MAX_BYTES, OPENS_PER_MINUTE, OPS_PER_MINUTE,
+    REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR, SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE,
+    SEND_HEADER_RESERVE, TARGET_HINT_MAX_CHARS,
 };
 use ottiri_protocol::frame::{Frame, FrameDecoder, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{
-    decode_inbound, ClientMsg, DecodeError, Inbound, ReplyState, CHAT_PAGE_MAX, PROMPT_ANSWERED,
-    PROMPT_NO_OPTION, SUBMIT_MAX_BYTES, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_QUEUE_FULL,
+    decode_inbound, AgentStatus, ClientMsg, DecodeError, Inbound, ReplyState, ReturnReason,
+    CHAT_PAGE_MAX, PROMPT_ANSWERED, PROMPT_NO_OPTION, SUBMIT_MAX_BYTES, SUBMIT_NEEDS_YOU,
+    SUBMIT_NOT_CHAT, SUBMIT_QUEUE_FULL,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -46,6 +48,10 @@ const AGENTS: &[&str] = &["claude", "codex", "pi", "cursor", "opencode", "antigr
 const OPEN_SIZE: (u16, u16) = (120, 40);
 /// A `read` without `limit`.
 const READ_DEFAULT: usize = 50;
+/// How long a command waits for the agent's input box before it is taken back.
+const COMMAND_WAIT: Duration = Duration::from_secs(5);
+/// How long a command that never ended keeps the next one away.
+const COMMAND_MAX: Duration = Duration::from_secs(600);
 /// How long a sent message's record is kept for `wait`.
 const SEND_KEEP: Duration = Duration::from_secs(3600);
 /// At most this many sent messages are remembered for `wait` (the oldest go first).
@@ -135,6 +141,22 @@ pub(crate) struct SendRecord {
     pub mark: Option<super::attribution::Typed>,
     /// Its sender, for `term.submit-state` (projected for each Mobile there).
     pub from: Option<ottiri_protocol::agent_control::ChatSender>,
+    /// It is a command: how `wait` tells that it is done.
+    pub command: Option<Commanded>,
+}
+
+/// A command that was given to an agent, with where its session stood before.
+#[derive(Clone, Debug)]
+pub(crate) struct Commanded {
+    pub command: AgentCommand,
+    /// The two turns it was given between.
+    pub mark: super::rights_fence::TurnMark,
+    /// When its Enter was written.
+    pub typed: Option<Instant>,
+    /// The session it was given in.
+    pub session: Option<String>,
+    /// That session's file and its length.
+    pub file: Option<(ottiri_core::chat::SessionFile, u64)>,
 }
 
 /// The agent surface's state in the Daemon.
@@ -357,6 +379,15 @@ impl AgentOps {
         s.insert(reply, rec);
     }
 
+    /// The command that was typed last into run `run` of `target`.
+    fn last_command(&self, target: Uuid, run: u64) -> Option<Commanded> {
+        let s = self.sends.lock().unwrap();
+        let here = s.values().filter(|r| r.target == target && r.run == run);
+        here.filter_map(|r| r.command.clone())
+            .filter(|c| c.typed.is_some())
+            .max_by_key(|c| c.typed)
+    }
+
     fn forget_send(&self, reply: Uuid) {
         self.sends.lock().unwrap().remove(&reply);
     }
@@ -367,6 +398,9 @@ impl AgentOps {
     pub fn typed(&self, reply: Uuid, run: u64, at_ms: u64) -> Option<super::attribution::Typed> {
         let mark = self.sends.lock().unwrap().get_mut(&reply).and_then(|r| {
             r.typed.get_or_insert((run, at_ms));
+            if let Some(c) = &mut r.command {
+                c.typed.get_or_insert_with(Instant::now);
+            }
             r.mark.take()
         });
         self.waits.notify();
@@ -701,7 +735,10 @@ pub(crate) fn need(op: &AgentOp) -> Need {
         | AgentOp::Name { .. }
         | AgentOp::Relaunch { .. }
         | AgentOp::LinkAdd { .. } => Need::Powerful,
-        AgentOp::Send { .. } | AgentOp::Read { .. } | AgentOp::Wait { .. } => Need::Use,
+        AgentOp::Send { .. }
+        | AgentOp::Command { .. }
+        | AgentOp::Read { .. }
+        | AgentOp::Wait { .. } => Need::Use,
         AgentOp::Answer { .. } => Need::Answer,
         AgentOp::RingStatus | AgentOp::RingApprove { .. } | AgentOp::RingRemove { .. } => {
             Need::Powerful
@@ -933,6 +970,11 @@ impl Ops<'_> {
                 skip_permissions,
             } => self.relaunch(&terminal, params, skip_permissions),
             AgentOp::Send { target, text } => self.send(&target, text),
+            AgentOp::Command {
+                target,
+                command,
+                keep,
+            } => self.command(&target, command, keep),
             AgentOp::Read {
                 target,
                 limit,
@@ -1806,6 +1848,139 @@ impl Ops<'_> {
                 format!("the message is {} bytes, at most {max}", text.len()),
             ));
         }
+        let from = self.sender();
+        let full = format!("{}\n{text}", from.line());
+        self.type_into(&t, from, full, None)
+    }
+
+    /// Type one of the agent's own commands into `a`: only between two turns, and never later
+    /// than a moment after it was asked for. A command that waits in a queue would hit a
+    /// conversation that has gone on.
+    fn command(
+        &mut self,
+        a: &TerminalArg,
+        command: AgentCommand,
+        keep: Option<String>,
+    ) -> Result<Value, AgentError> {
+        let t = self.resolve(a)?;
+        if self.me().is_some_and(|m| m.id == t.id) {
+            return Err(err(
+                ErrorCode::SelfTarget,
+                "a Terminal cannot run a command in itself",
+            ));
+        }
+        authorize(self.caller, Need::Use, Some(&t))?;
+        let spec = t.spec();
+        check_takes_messages(&t, &spec)?;
+        let agent = ottiri_core::chat::chat_agent(&spec);
+        let text = command_text(agent, command, keep.as_deref())?;
+        // A turn that just began is reported a moment later.
+        let mark = loop {
+            match t.between_turns() {
+                Some(mark) => break mark,
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let info = t.info();
+        if info.permission_prompt.is_some() || info.agent_status == Some(AgentStatus::NeedsYou) {
+            return Err(err(
+                ErrorCode::NeedsYou,
+                format!("{} asks the user something first", t.id),
+            ));
+        }
+        let busy = |why: &str| Err(err(ErrorCode::Busy, format!("{} {why}", t.id)));
+        if info.agent_status == Some(AgentStatus::Working) {
+            return busy("is working: wait until it has finished its turn");
+        }
+        if info.input_held || info.own_screen {
+            return busy("has unsent text or a screen of its own open in its Terminal");
+        }
+        if self.d.replies.waiting(t.id) > 0 {
+            return busy("has a message waiting for it: wait until that is answered");
+        }
+        // No status shows that an agent compacts. One that never says how it ended does not
+        // block for ever.
+        if let Some(c) = self.d.agent_ops.last_command(t.id, t.run) {
+            let ago = c.typed.map_or(COMMAND_MAX, |at| at.elapsed());
+            let moved = info.status_at_ms.is_some_and(|at| at > c.mark.status);
+            if !moved && ago < COMMAND_MAX && super::rights_wait::command_end(&t, &c).is_none() {
+                return busy("still runs the command before this one: wait for that");
+            }
+        }
+        let file: Option<(ottiri_core::chat::SessionFile, u64)> =
+            ottiri_core::chat::session_file_within(&self.d.ctx, &spec, 100_000)
+                .and_then(|sf| Some((sf.clone(), ottiri_core::chat::open(&sf)?)))
+                .and_then(|(sf, f)| Some((sf, f.metadata().ok()?.len())));
+        if file.is_none() && command == AgentCommand::Compact {
+            return Err(err(
+                ErrorCode::BadRequest,
+                format!("{} has no conversation to compact yet", t.id),
+            ));
+        }
+        let given = Commanded {
+            command,
+            mark,
+            typed: None,
+            session: spec.session_id.clone(),
+            file,
+        };
+        let from = self.sender();
+        let mut sent = self.type_into(&t, from, text, Some(given))?;
+        let reply: Uuid = serde_json::from_value(sent["reply"].clone())
+            .map_err(|e| err(ErrorCode::Failed, e.to_string()))?;
+        let until = Instant::now() + COMMAND_WAIT;
+        loop {
+            let states = self.d.replies.status(t.id, &[reply]);
+            let mut state = states.into_iter().next().map(|s| s.state);
+            if state == Some(ReplyState::Queued) && Instant::now() >= until {
+                state = Some(self.d.replies.cancel(t.id, reply));
+            }
+            let state = match state {
+                Some(ReplyState::Queued | ReplyState::Typing) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                Some(ReplyState::Sent) => SendState::Sent,
+                Some(ReplyState::Returned { reason }) => {
+                    // Nothing was typed. A right taken back meanwhile says so itself.
+                    let t = self.resolve(a)?;
+                    authorize(self.caller, Need::Use, Some(&t))?;
+                    let (code, why) = match reason {
+                        ReturnReason::NeedsYou => {
+                            (ErrorCode::NeedsYou, "asks the user something first")
+                        }
+                        ReturnReason::Ended => (ErrorCode::Exited, "has ended"),
+                        ReturnReason::Cancelled if Instant::now() < until => (
+                            ErrorCode::Busy,
+                            "began a turn: wait until it has finished it",
+                        ),
+                        _ => (ErrorCode::Busy, "does not show a free input box"),
+                    };
+                    return Err(err(code, format!("{} {why}: nothing was typed", t.id)));
+                }
+                Some(ReplyState::Unconfirmed) => SendState::Unconfirmed,
+                // Forgotten with its Terminal, which closed before anything was typed.
+                _ => {
+                    self.resolve(a)?;
+                    return Err(err(ErrorCode::Exited, format!("{} has ended", t.id)));
+                }
+            };
+            sent["state"] = to_value(state)?;
+            if state == SendState::Unconfirmed {
+                sent["leftInInput"] = true.into();
+            }
+            return Ok(sent);
+        }
+    }
+
+    /// Hand `full` to the reply queue of `t` in the name of `from`: [`Sent`].
+    fn type_into(
+        &mut self,
+        t: &Arc<Terminal>,
+        from: ChatSender,
+        full: String,
+        command: Option<Commanded>,
+    ) -> Result<Value, AgentError> {
         if t.is_exited() {
             return Err(err(
                 ErrorCode::Exited,
@@ -1816,8 +1991,6 @@ impl Ops<'_> {
         if let Some(me) = me {
             self.d.agent_ops.hit(me, Kind::Send)?;
         }
-        let from = self.sender();
-        let full = format!("{}\n{text}", from.line());
         let spec = t.spec();
         let mark = self.d.attribution.typed_as(
             &full,
@@ -1835,6 +2008,7 @@ impl Ops<'_> {
             sender: sender(self.caller),
             answer: false,
             reply: Some(reply),
+            between: command.as_ref().map(|c| c.mark),
         };
         self.d.agent_ops.record_send(
             reply,
@@ -1845,6 +2019,7 @@ impl Ops<'_> {
                 at: Instant::now(),
                 mark: Some(mark),
                 from: Some(from),
+                command,
             },
         );
         let status_at_ms = t.info().status_at_ms;
@@ -1863,7 +2038,7 @@ impl Ops<'_> {
         let (tx, rx) = mpsc::channel();
         self.d
             .replies
-            .submit(self.d, &t, reply, mobile, make, move |r| {
+            .submit(self.d, t, reply, mobile, make, move |r| {
                 let _ = tx.send(r);
             });
         let r = rx
@@ -1973,6 +2148,7 @@ impl Ops<'_> {
             sender: sender(self.caller),
             answer: true,
             reply: None,
+            between: None,
         };
         let gate = super::rights_fence::keys_gate(self.d, &t);
         t.answer_checked(self.d, prompt, option, Some((check, gate)))
@@ -2209,6 +2385,11 @@ pub(crate) fn serve_peer_op(
             ops.relaunch(&peer_arg(d, terminal)?, params, skip_permissions)
         }
         AgentOp::Send { target, text } => ops.send(&peer_arg(d, target)?, text),
+        AgentOp::Command {
+            target,
+            command,
+            keep,
+        } => ops.command(&peer_arg(d, target)?, command, keep),
         AgentOp::Read {
             target,
             limit,
@@ -2535,6 +2716,43 @@ fn check_takes_messages(t: &Terminal, spec: &LaunchSpec) -> Result<(), AgentErro
         ));
     }
     Ok(())
+}
+
+/// What is typed for `command`.
+fn command_text(
+    agent: Option<ottiri_core::chat::ChatAgent>,
+    command: AgentCommand,
+    keep: Option<&str>,
+) -> Result<String, AgentError> {
+    use ottiri_core::chat::ChatAgent;
+    // On one line: a second one would be a message of its own.
+    let keep = keep.unwrap_or_default();
+    let keep: Vec<_> = keep
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .collect();
+    let keep = keep.join(" ").trim().to_string();
+    if keep.len() > COMMAND_KEEP_MAX_BYTES {
+        return Err(err(
+            ErrorCode::TooLarge,
+            format!(
+                "keep is {} bytes, at most {COMMAND_KEEP_MAX_BYTES}",
+                keep.len()
+            ),
+        ));
+    }
+    let claude = agent == Some(ChatAgent::Claude);
+    if !keep.is_empty() && !(claude && command == AgentCommand::Compact) {
+        return Err(err(
+            ErrorCode::BadRequest,
+            "keep works only with compact, and only for Claude Code",
+        ));
+    }
+    Ok(match command {
+        AgentCommand::Compact if keep.is_empty() => "/compact".into(),
+        AgentCommand::Compact => format!("/compact {keep}"),
+        AgentCommand::NewSession if claude => "/clear".into(),
+        AgentCommand::NewSession => "/new".into(),
+    })
 }
 
 /// The shell a user's `open --shell` starts.

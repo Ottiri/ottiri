@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -151,6 +151,20 @@ pub fn adopt(root: &Path, user: bool) {
     }
 }
 
+/// What the Host wrote after byte `from` of its log about why it does not start.
+fn why_not(log: &Path, from: u64) -> Option<String> {
+    let mut file = File::open(log).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut said = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut said).ok()?;
+    let said = String::from_utf8_lossy(&said);
+    let why = said
+        .lines()
+        .rev()
+        .find_map(|l| l.split_once("cannot start: "));
+    why.map(|(_, why)| why.trim().to_owned())
+}
+
 /// Start only on explicit picker launch. Commands and refreshes never restart a lost Host.
 pub fn ensure_host(root: &Path, user: bool) -> Result<()> {
     ensure_host_of(root, user, sibling()?)
@@ -198,12 +212,14 @@ pub fn ensure_host_of(root: &Path, user: bool, host: PathBuf) -> Result<()> {
             .open(owner)?;
         file.try_lock().context("Another Host owns this profile")?;
     }
+    let log_path = paths.xdg_state.join("ottirid.log");
     let log = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(paths.xdg_state.join("ottirid.log"))?;
+        .open(&log_path)?;
+    let logged = log.metadata()?.len();
     let mut cmd = Command::new(host);
     if user {
         cmd.arg("--user-shell-env");
@@ -229,6 +245,9 @@ pub fn ensure_host_of(root: &Path, user: bool, host: PathBuf) -> Result<()> {
     let mut child = cmd.spawn().context("Could not start ottirid")?;
     loop {
         if let Some(status) = child.try_wait()? {
+            if let Some(why) = why_not(&log_path, logged) {
+                bail!("Host startup failed: {why}");
+            }
             bail!("Host startup failed ({status}); see xdg/state/ottirid.log");
         }
         if let Ok((pid, socket)) = endpoint(root, user)

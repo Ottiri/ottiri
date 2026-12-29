@@ -2069,7 +2069,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ("user", None),
     ];
     // tool → the answer per caller, in the order above; `*` marks a listed tool.
-    let want: [(&str, [&str; 5]); 22] = [
+    let want: [(&str, [&str; 5]); 23] = [
         ("ottiri_whoami", ["*ok", "*ok", "*ok", "*ok", "*ok"]),
         (
             "ottiri_rights",
@@ -2109,6 +2109,16 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         (
             "ottiri_send",
             ["unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
+        ),
+        (
+            "ottiri_command",
+            [
+                "unknown_terminal",
+                "*bad_request",
+                "*bad_request",
+                "*bad_request",
+                "*bad_request",
+            ],
         ),
         (
             "ottiri_read",
@@ -2217,6 +2227,10 @@ fn listed_tools_are_the_ones_enforcement_allows() {
                     json!({"terminal": id(&spare3), "params": ["--model sonnet"]})
                 }
                 ("ottiri_send", _) => json!({"target": t, "text": "hi"}),
+                // A new session keeps nothing: refused after the rights, before anything runs.
+                ("ottiri_command", _) => {
+                    json!({"target": t, "command": "new-session", "keep": "all"})
+                }
                 ("ottiri_read", _) => json!({"target": t, "limit": 1}),
                 ("ottiri_wait", _) => json!({"target": t, "timeoutS": 0}),
                 ("ottiri_answer", _) => json!({"target": t, "prompt": 999, "option": 0}),

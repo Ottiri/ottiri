@@ -1314,6 +1314,20 @@ pub fn mcp_result(out: &str) -> Result<Value, Value> {
     }
 }
 
+/// The fake Claude in `cwd` takes what was typed: its input box shows it as `shown`, then is
+/// empty again. Until then the Daemon types nothing more. `run` executes a shell line in it.
+pub fn composer_takes(run: impl Fn(&str), cwd: &Path, shown: &str) {
+    let idle = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/tests/fixtures/prompts/claude-composer-idle.raw");
+    let idle = fs::read_to_string(idle).unwrap();
+    for shown in [shown, ""] {
+        let drawn = idle.replace("\u{276f} \r\n", &format!("\u{276f} {shown}\r\n"));
+        fs::write(cwd.join("drawn"), drawn).unwrap();
+        run("cat drawn");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
 /// Call a tool as the agent of a Terminal in `cwd`: `run` executes a shell line in it.
 pub fn terminal_mcp(
     run: impl Fn(&str),

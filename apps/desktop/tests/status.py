@@ -149,6 +149,15 @@ class Host:
         self.send({'t': 'term.stop', 'terminal': id, 'statusAtMs': since or self.since[id], 'id': number})
         return wait_for(lambda: self.answers.get(number), 'the Stop', self.process).get('err')
 
+    def tool(self, name, **given):
+        """Calls one of Ottiri's tools as the user."""
+        call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': given}}
+        said = sp.run([str(self.tmp/'ottirid'), 'mcp', '--socket', str(self.tmp/'profile/xdg/runtime/ottirid.sock')], env=self.env,
+                      input=json.dumps(call) + '\n', capture_output=True, text=True, timeout=60).stdout
+        result = next(one for one in map(json.loads, said.splitlines()) if one.get('id') == 1)['result']
+        assert not result['isError'], (name, given, result)
+        return result['structuredContent']
+
     def conversation(self, id):
         """What the agent keeps of the conversation, one line per entry."""
         files = [*self.tmp.glob('home/.claude/projects/*/*.jsonl'), *self.tmp.glob('home/.codex/sessions/**/*.jsonl')]
@@ -662,7 +671,44 @@ def replies(host, size):
     print(f'PASS: a reply reaches Codex only in its empty composer ({size[0]} columns)', flush=True)
 
 
-PARTS = refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions
+def commands_agent(host, size, agent, end):
+    """What one agent may run in another: the agent carries it out, and `wait` says so."""
+    id = host.start(agent, host.trusted, size)
+
+    def run(command, **more):
+        sent = host.tool('ottiri_command', target=id, command=command, **more)
+        assert sent['state'] == 'sent', (command, sent)
+        done = host.tool('ottiri_wait', target=id, reply=sent['reply'], timeoutS=30)
+        assert done['done'] and done['outcome'] == 'finished' and 'error' not in done, (command, done)
+
+    host.sent(id, 'the first task')
+    host.until(id, 'finished', 'the first task')
+    wait_for(lambda: host.sessions[id], 'the session', host.process)
+    first = host.sessions[id]
+    assert not any(end in line for line in host.conversation(id))
+    run('compact', **({'keep': ('the first task ' * 34)[:500].strip()} if agent == 'claude' else {}))
+    assert any(end in line for line in host.conversation(id)), 'not compacted'
+    # It is free again: no turn that never ends.
+    host.until(id, 'finished', 'after the compaction')
+    run('new-session')
+    host.until(id, 'finished', 'after the new session')
+    host.sent(id, 'the next task')
+    wait_for(lambda: 'the next task' in Model.prompts[-1], 'the next task at the model', host.process)
+    assert 'the first task' not in Model.asked, 'the new session knows the old one'
+    host.until(id, 'finished', 'the next task')
+    wait_for(lambda: host.sessions[id] != first, 'the new session is followed', host.process)
+    print(f'PASS: another agent compacts {agent} and gives it a new session ({size[0]} columns)', flush=True)
+
+
+def commands(host, size):
+    commands_agent(host, size, 'claude', 'isCompactSummary')
+
+
+def commands_codex(host, size):
+    commands_agent(host, size, 'codex', '"type":"compacted"')
+
+
+PARTS = refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
 
 
 def main():

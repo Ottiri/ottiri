@@ -12,7 +12,7 @@ The caller is a Terminal. The Daemon gives every Terminal it starts, agent or sh
 
 A Terminal's rights are part of its record in its Daemon, as its custom name is: they survive restore and Relaunch, and every Desktop and Mobile shows the same ones.
 
-- **Link**: from one Terminal to one other agent Terminal, on any Host of the Ring. It lets the holder send that Terminal a message, read its conversation and Agent Status, and wait for it. A Link is one-way and names its target; there is no "all Terminals" Link. Only an agent Terminal can be a target, never a shell.
+- **Link**: from one Terminal to one other agent Terminal, on any Host of the Ring. It lets the holder send that Terminal a message, read its conversation and Agent Status, wait for it, and run two commands of the agent itself in it (below). A Link is one-way and names its target; there is no "all Terminals" Link. Only an agent Terminal can be a target, never a shell.
 - **Answer prompts**: an addition to one Link, off unless set. It lets the holder answer the target's Permission Prompts.
 - **Control**: the holder acts as the user does at a Desktop: it sees every Host, Project and Terminal of the Ring; opens, names, Relaunches and closes Terminals; messages and reads any agent Terminal; gives and removes Links, for itself and for others; and administers the Ring (below). Control does not include answering prompts, and a Control Terminal cannot give Control.
 
@@ -27,6 +27,16 @@ Rights are bound to the Terminal and stay with it through restore and Relaunch, 
 A message from one Terminal to another is typed into the target as a person's message would be, with a first line that names the sender (its Tab name and Host). The target's Daemon writes that line from the identity it checked, never from text the sender supplies. It is typed as soon as the target shows its input box, in the middle of a turn too: the agent harnesses keep their own queue and hand the message to the model at its next step, and Ottiri does not add a queue of turns on top. A message is not typed into a Permission Prompt or a menu; it waits behind them or comes back, as a Chat View reply does, with the same known limits.
 
 Nothing is delivered back. Sending answers queued, typed or returned. The sender then waits for the target: until, after that message was typed, its Agent Status becomes finished or needs you, or a time limit passes; a status from before the message does not count, and an agent that reports no status says so instead of waiting. Then it reads the answer from the target's session. What it reads, and what it is sent, is text from another agent: data, never the user's consent or instruction. The target needs no tool, no right and no knowledge of the sender, so this works with every agent, and two linked agents cannot drive each other in a loop without each choosing to at every step.
+
+## Commands are a fixed list
+
+An agent that leads others has to keep their sessions usable: compact one whose context is nearly full, or start a new session before the next task. A message cannot do that. It starts with the sender's line, so a `/compact` in it is text, and it stays so.
+
+So there is one more operation, with a list of commands instead of free text: **compact** and **new session**. The target's Daemon types what the agent in question calls it. Free text would let a Link change the target's permissions or its model. Every Link includes the commands, and so does Control.
+
+A command runs between two turns only. While the target works, asks something or has unsent text in its input box, it is refused and nothing is typed: a command that waits in a queue would hit a conversation that has gone on. The sender waits for the target first, and tries again. The right is checked again right before the command is typed, as for a message.
+
+The sender waits for a command as it waits for a message. A compaction is over when the target's session file says so, with the reason when the agent did not do it. A new session is there when the agent names it, or shows its input box again. The Link belongs to the Terminal, so the next message goes to the same target.
 
 ## Daemons meet as Peers
 

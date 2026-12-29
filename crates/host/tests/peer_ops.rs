@@ -309,6 +309,17 @@ fn a_link_given_on_the_target_host_lets_the_holder_act_and_its_removal_refuses_a
         .unwrap();
     assert_eq!(v["resume"]["target"]["host"], json!(kb), "{v}");
 
+    // A command of the agent itself, once the message is out of its input box.
+    composer_takes(|line| t2.run(line), &t2.cwd, "[Pasted text #1 +1 lines]");
+    let v = t1
+        .mcp(
+            "ottiri_command",
+            json!({"target": target, "command": "compact"}),
+        )
+        .unwrap();
+    assert_eq!(v["state"], "sent", "{v}");
+    assert!(t2.input_has("/compact"));
+
     // terminals: G's Link target with its Host, and how G answered.
     let list = t1.mcp("ottiri_terminals", json!({})).unwrap();
     assert!(

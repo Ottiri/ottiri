@@ -112,6 +112,7 @@ pub(crate) fn remote(d: &Daemon, op: AgentOp) -> Result<Route, AgentError> {
             }
         },
         AgentOp::Send { target, .. }
+        | AgentOp::Command { target, .. }
         | AgentOp::Read { target, .. }
         | AgentOp::Wait { target, .. }
         | AgentOp::Answer { target, .. } => split(d, target)?,
@@ -130,6 +131,7 @@ pub(crate) fn remote(d: &Daemon, op: AgentOp) -> Result<Route, AgentError> {
 fn named(op: &AgentOp) -> Option<&str> {
     match op {
         AgentOp::Send { target, .. }
+        | AgentOp::Command { target, .. }
         | AgentOp::Read { target, .. }
         | AgentOp::Wait { target, .. }
         | AgentOp::Answer { target, .. } => Some(&target.terminal),
@@ -187,6 +189,7 @@ pub(crate) fn forward(
         _ => FORWARD_TIMEOUT,
     };
     let target = named(&op).map(str::to_string);
+    let command = matches!(op, AgentOp::Command { .. });
     let msg = ClientMsg::PeerOp {
         caller: pc,
         write: None,
@@ -207,6 +210,16 @@ pub(crate) fn forward(
         Err(mut e) => {
             if wait && e.code == ErrorCode::HostOffline {
                 e.message = format!("{}; call wait again with resume", e.message);
+            }
+            // An older Host does not know the operation.
+            if command
+                && e.code == ErrorCode::BadRequest
+                && e.message.starts_with("invalid peer.op")
+            {
+                e = err(
+                    ErrorCode::HostNeedsUpdate,
+                    "Ottiri on that computer needs an update for this",
+                );
             }
             // The target's Host says this caller may not: drop the display copy only if its
             // authoritative list says the Link does not exist.

@@ -915,48 +915,40 @@ pub fn get_codex_usage(ctx: &HostCtx) -> CodexUsage {
         .collect();
     out.daily_sessions.sort_by(|a, b| a.date.cmp(&b.date));
 
-    // Rate limits: the last token_count event of the most recently touched rollout that has
-    // one (a just-started session may not have emitted any yet — fall back to the next file).
+    // Rate limits: the newest token_count event with figures. A just-started session may have
+    // none yet, and one that is not on a plan reports none: go on to the event or file before.
     files.sort_by_key(|f| std::cmp::Reverse(f.1));
     let parse_window = |w: &serde_json::Value| CodexRateWindow {
         used_percent: w.get("used_percent").and_then(|v| v.as_f64()),
         window_minutes: w.get("window_minutes").and_then(|v| v.as_u64()),
         resets_at: w.get("resets_at").and_then(|v| v.as_u64()),
     };
-    for (path, _, _) in &files {
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
-        let Some(line) = content
+    let known = files.iter().find_map(|(path, _, _)| {
+        let content = fs::read_to_string(path).ok()?;
+        let events = content
             .lines()
             .rev()
-            .find(|l| l.contains("\"token_count\""))
-        else {
-            continue;
+            .filter(|l| l.contains("\"token_count\""));
+        events
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| {
+                let payload = &event["payload"];
+                let limits = &payload["rate_limits"];
+                payload["type"] == "token_count"
+                    && (limits["primary"].is_object() || limits["secondary"].is_object())
+            })
+    });
+    if let Some(event) = known {
+        let limits = &event["payload"]["rate_limits"];
+        let window = |name: &str| {
+            Some(&limits[name])
+                .filter(|w| w.is_object())
+                .map(parse_window)
         };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let Some(payload) = json.get("payload") else {
-            continue;
-        };
-        if payload.get("type").and_then(|t| t.as_str()) != Some("token_count") {
-            continue;
-        }
-        let Some(rl) = payload.get("rate_limits") else {
-            continue;
-        };
-        out.primary = rl.get("primary").map(parse_window);
-        out.secondary = rl.get("secondary").map(parse_window);
-        out.plan_type = rl
-            .get("plan_type")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        out.rate_limits_updated_iso = json
-            .get("timestamp")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        break;
+        out.primary = window("primary");
+        out.secondary = window("secondary");
+        out.plan_type = limits["plan_type"].as_str().map(str::to_string);
+        out.rate_limits_updated_iso = event["timestamp"].as_str().map(str::to_string);
     }
     out
 }

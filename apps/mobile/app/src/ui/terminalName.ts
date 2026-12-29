@@ -26,6 +26,9 @@ export function statusLabel(t: Terminal): string {
   if (t.exitCode !== undefined && t.exitCode !== null) {
     return strings.inbox.exited(t.exitCode);
   }
+  if (t.prompt && t.agentStatus !== 'ended') {
+    return strings.agent['needs-you'];
+  }
   return withBackground(t, t.agentStatus ? strings.agent[t.agentStatus] : strings.agent.none);
 }
 

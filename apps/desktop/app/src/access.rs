@@ -543,7 +543,8 @@ pub fn rows(
     });
     rows.push(heading(
         "LINKS FROM THIS SESSION",
-        "Its agent may message these agents, read their conversations and wait for them.",
+        "Its agent may message these agents, read their conversations, compact them and start \
+         their new sessions.",
     ));
     let links = outbound(world, key);
     rows.extend(links.iter().map(|link| link_row(world, &key.0, "to", link)));
@@ -556,8 +557,8 @@ pub fn rows(
     if !links.is_empty() {
         rows.push(heading(
             "LINKS TO THIS SESSION",
-            "These agents may message this one and read its conversation. So may agents with \
-             Control.",
+            "These agents may message this one, read its conversation, compact it and start its \
+             new session. So may agents with Control.",
         ));
         rows.extend(
             links
@@ -833,8 +834,8 @@ pub fn question(world: &World, key: &Key, wish: Wish) -> Result<Question, String
             let held = world.rights(key).is_some_and(|rights| rights.control);
             let body = format!(
                 "{me} can then see, open, rename, restart and end sessions on every Host. It can \
-                 message every agent and read its conversation, give and remove Links, and let \
-                 devices into your Ring. It cannot answer permission prompts.\n\nControl stays on \
+                 message every agent, read its conversation, compact it and start its new \
+                 session, give and remove Links, and let devices into your Ring. It cannot answer permission prompts.\n\nControl stays on \
                  until you turn it off or the session ends."
             );
             (
@@ -863,7 +864,7 @@ pub fn question(world: &World, key: &Key, wish: Wish) -> Result<Question, String
             let body = match existing {
                 Some(_) => format!("{me} already has a Link to {to}. That Link stays as it is."),
                 None => format!(
-                    "{me} can then message {to}, read its conversation and wait for its reply."
+                    "{me} can then message {to}, read its conversation, compact it and start its new session."
                 ),
             };
             let asks = request.is_some_and(|request| {

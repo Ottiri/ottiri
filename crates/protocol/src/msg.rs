@@ -74,7 +74,7 @@ pub enum ClientMsg {
             default,
             rename = "handledCompletionId",
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "lenient_completion_id"
+            deserialize_with = "lenient"
         )]
         handled_completion_id: Option<Uuid>,
     },
@@ -300,7 +300,7 @@ pub enum ClientMsg {
             default,
             rename = "handledCompletionId",
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "lenient_completion_id"
+            deserialize_with = "lenient"
         )]
         handled_completion_id: Option<Uuid>,
     },
@@ -690,15 +690,6 @@ pub struct PromptOption {
     pub label: String,
 }
 
-/// `TerminalInfo.permission_prompt`: a value this side cannot read (not an object, no `id`,
-/// bad options) reads as absent, so it never fails the whole `terminals` list.
-fn lenient_permission_prompt<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<PermissionPrompt>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
-}
-
 /// The refusal of a `session.page` for a generation the subscription has left (a reset
 /// follows or has already been sent).
 pub const SESSION_CHANGED: &str = "session changed";
@@ -774,7 +765,7 @@ pub enum ChatItem {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "lenient_step"
+            deserialize_with = "lenient"
         )]
         step: Option<Step>,
     },
@@ -846,12 +837,6 @@ pub enum StepKind {
     /// Asked the person.
     Question,
     Other,
-}
-
-/// A step this side cannot read (a newer kind) reads as absent; the call itself stays.
-fn lenient_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Step>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// A [`ChatItem`] with its place in the conversation. `id` is unique within a subscription's
@@ -1028,22 +1013,6 @@ pub struct Background {
     pub more: u32,
 }
 
-fn lenient_background<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Background>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
-}
-
-/// `TerminalInfo.agent_status`: a value this side does not know (a newer Daemon's) reads as
-/// absent, so one unknown status never fails the whole `terminals` list.
-fn lenient_agent_status<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<AgentStatus>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
-}
-
 /// Who wrote a [`LastLine`].
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "kebab-case")]
@@ -1091,11 +1060,20 @@ fn lenient_last_line_sender<'de, D: serde::Deserializer<'de>>(
 /// The most characters (Unicode scalar values) a [`LastLine`]'s text carries.
 pub const LAST_LINE_MAX_CHARS: usize = 200;
 
-/// `TerminalInfo.last_line`: a value this side cannot read (an unknown speaker, a missing
-/// text, not an object) reads as absent, so it never fails the whole `terminals` list.
-fn lenient_last_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LastLine>, D::Error> {
+/// An optional field that this side cannot read (a newer Daemon's) reads as absent, so that it
+/// never fails the message around it, such as the whole `terminals` list.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let v = Option::<Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// [`lenient`] for a flag: anything but `true` reads as unset.
+fn lenient_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)? == Value::Bool(true))
 }
 
 /// Every `t` a Desktop may send in protocol 1.
@@ -1195,11 +1173,6 @@ pub struct CompletionAttention {
     pub input_handled: bool,
 }
 
-fn lenient_completion_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Uuid>, D::Error> {
-    let value = Value::deserialize(d)?;
-    Ok(serde_json::from_value(value).ok())
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalInfo {
@@ -1216,7 +1189,7 @@ pub struct TerminalInfo {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_agent_status"
+        deserialize_with = "lenient"
     )]
     pub agent_status: Option<AgentStatus>,
     /// What the agent left running in the background when its turn ended. Absent while a turn
@@ -1224,17 +1197,25 @@ pub struct TerminalInfo {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_background"
+        deserialize_with = "lenient"
     )]
     pub background: Option<Background>,
     /// When the Agent Status last changed, in Unix milliseconds of the Daemon's clock.
     /// Strictly increasing per Terminal, across Relaunches and Daemon restarts while the
     /// Daemon remembers the previous value. Absent while `agent_status` is, and from Daemons
     /// that predate it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub status_at_ms: Option<u64>,
     /// Exact completion identity (capability `term.completion-attention`), independent of clocks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub completion_attention: Option<CompletionAttention>,
     /// The newest text message of the agent's session (capability `agent.last-line`).
     /// Absent for Terminals that are not a direct Claude or Codex agent, without a linked
@@ -1242,7 +1223,7 @@ pub struct TerminalInfo {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_last_line"
+        deserialize_with = "lenient"
     )]
     pub last_line: Option<LastLine>,
     /// The Permission Prompt the agent Terminal shows now (capability `agent.prompt`). Absent
@@ -1251,17 +1232,33 @@ pub struct TerminalInfo {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_permission_prompt"
+        deserialize_with = "lenient"
     )]
     pub permission_prompt: Option<PermissionPrompt>,
+    /// The program does not read its input: some was refused, and more is refused until what
+    /// waits is read. Absent when input is taken, and from older Daemons.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_flag"
+    )]
+    pub input_refused: bool,
     /// The agent's own input box holds text that nobody sent. A reply waits until it is empty.
     /// Absent when it is empty or cannot be told, and from older Daemons.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_flag"
+    )]
     pub input_held: bool,
     /// The agent shows a screen of its own in place of its input (Claude Code's `/mcp`), which
     /// only the Terminal View can show and end. A reply waits until it is closed. Absent when it
     /// shows none or that cannot be told, and from older Daemons.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_flag"
+    )]
     pub own_screen: bool,
     /// The Terminal's rights (ADR-0012, capability `agent.control`): its Links, the Links
     /// to it, Control and pending requests. Absent when it has none, and from older
@@ -1905,6 +1902,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_refused: false,
                 input_held: false,
                 own_screen: false,
             }],
@@ -2047,6 +2045,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_refused: false,
                 input_held: false,
                 own_screen: false,
             }],
@@ -2075,6 +2074,7 @@ mod tests {
                 last_line: None,
                 artifacts: Vec::new(),
                 permission_prompt: None,
+                input_refused: false,
                 input_held: false,
                 own_screen: false,
             }],
@@ -2183,6 +2183,7 @@ mod tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_refused: false,
             input_held: false,
             own_screen: false,
         }
@@ -2335,6 +2336,8 @@ mod tests {
         let known = json!({
             "terminal": id, "spec": {"cwd": "/w"}, "meta": {}, "createdAtMs": 1, "pid": 2,
             "exitCode": null, "statusAtMs": 5, "agentStatus": "working",
+            "completionAttention": {"completionId": id, "inputHandled": false},
+            "inputRefused": true, "inputHeld": true, "ownScreen": true,
             "background": {"works": true, "label": "cargo build", "more": 0},
             "lastLine": {"from": "user", "text": "hi"},
             "permissionPrompt": {"id": 1, "text": "Run it?", "options": []},
@@ -2351,6 +2354,11 @@ mod tests {
         let good = read(json!([known]))[0].clone();
         for field in [
             "agentStatus",
+            "statusAtMs",
+            "completionAttention",
+            "inputRefused",
+            "inputHeld",
+            "ownScreen",
             "background",
             "lastLine",
             "permissionPrompt",
@@ -2367,6 +2375,9 @@ mod tests {
                 json!({"from": "robot", "text": "x"}),
                 json!({"from": "user"}),
             ] {
+                if field == "statusAtMs" && later.is_u64() {
+                    continue;
+                }
                 let mut odd = known.clone();
                 odd[field] = later.clone();
                 let mut got = read(json!([odd, known]));

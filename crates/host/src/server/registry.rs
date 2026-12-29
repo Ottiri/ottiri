@@ -686,19 +686,15 @@ impl Daemon {
     /// agent session only one starts: the one with a recorded process, else the newest;
     /// the others are listed as ended. `false`:
     /// [`Config::abort`] fired, so restore stopped early and saved nothing (the state file
-    /// keeps every Terminal for the next start).
-    pub fn restore(self: &Arc<Self>) -> bool {
-        let loaded = match state::load(&self.cfg.paths.state) {
-            Ok(l) => l,
-            Err(e) => {
-                crate::log!(
-                    "ERROR",
-                    "cannot read {}: {e}",
-                    self.cfg.paths.state.display()
-                );
-                state::Loaded::default()
-            }
-        };
+    /// keeps every Terminal for the next start). An error: the state file is there but cannot
+    /// be read. Going on would replace it with an empty list, so the Host must not start.
+    pub fn restore(self: &Arc<Self>) -> std::io::Result<bool> {
+        let path = &self.cfg.paths.state;
+        let loaded = state::load(path).map_err(|e| {
+            self.reg.lock().unwrap().frozen = true;
+            let why = format!("cannot read the saved Terminals in {}: {e}", path.display());
+            std::io::Error::new(e.kind(), why)
+        })?;
         if let Some(p) = &loaded.moved_aside {
             crate::log!("WARN", "corrupt state file moved to {}", p.display());
         }
@@ -718,7 +714,7 @@ impl Daemon {
         let mut pending: Vec<(state::PersistedTerminal, bool)> = Vec::new();
         if self.aborted() {
             reg.frozen = true;
-            return false;
+            return Ok(false);
         }
         // All at once: each may take the whole grace, and a window waits for this start.
         let grace = self.cfg.kill_grace;
@@ -741,7 +737,7 @@ impl Daemon {
             if self.aborted() {
                 // Under the lock: no exit of a Terminal restored so far saves a shorter list.
                 reg.frozen = true;
-                return false;
+                return Ok(false);
             }
             // Every leftover is ended (or found unresolved) before anything starts, so a
             // session one of them may still run is known before its other records start.
@@ -790,7 +786,7 @@ impl Daemon {
             self.test_point(p.terminal, TestPoint::Restore);
             if self.aborted() {
                 reg.frozen = true;
-                return false;
+                return Ok(false);
             }
             // Another record of its session starts, or one restored without a process (its
             // leftovers may still run) holds it: listed as ended, never a second agent.
@@ -833,7 +829,7 @@ impl Daemon {
         }
         if self.aborted() {
             reg.frozen = true;
-            return false;
+            return Ok(false);
         }
         for t in reg.terminals.values() {
             self.last_lines.request(t.id);
@@ -849,7 +845,7 @@ impl Daemon {
             self.persist(&reg);
         }
         self.touch_idle(&mut reg);
-        true
+        Ok(true)
     }
 
     pub fn accept_loop(self: Arc<Self>, listener: Listener) {

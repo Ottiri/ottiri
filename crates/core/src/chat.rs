@@ -114,6 +114,34 @@ pub fn session_file_within(
     }
 }
 
+/// How the compaction that an agent was asked for ended, from what its session file says after
+/// byte `from`: `None` while it says nothing, `Err` with the agent's own words when it was not
+/// done.
+pub fn compaction_end(f: &mut File, agent: ChatAgent, from: u64) -> Option<Result<(), String>> {
+    let mut said = Vec::new();
+    f.seek(SeekFrom::Start(from)).ok()?;
+    f.take(FORWARD_SCAN_MAX).read_to_end(&mut said).ok()?;
+    let lines = said.split_inclusive(|b| *b == b'\n');
+    lines
+        .filter(|l| l.ends_with(b"\n"))
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .find_map(|line| match agent {
+            ChatAgent::Codex => (line["type"] == "compacted").then_some(Ok(())),
+            ChatAgent::Claude => {
+                // What a command printed: a line of its own, of the user or the system.
+                let text = line["content"]
+                    .as_str()
+                    .or_else(|| line["message"]["content"].as_str())?;
+                if text.starts_with("<local-command-stdout>") {
+                    return Some(Ok(()));
+                }
+                let why = text.strip_prefix("<local-command-stderr>")?;
+                let why = why.split("</local-command-stderr>").next()?.trim();
+                Some(Err(why.strip_prefix("Error: ").unwrap_or(why).to_string()))
+            }
+        })
+}
+
 /// `sf` opened for reading if it is a regular file, not a symlink, whose real path stays in
 /// its storage (see `last_line::open_confined`).
 pub fn open(sf: &SessionFile) -> Option<File> {
@@ -2909,6 +2937,33 @@ mod tests {
         assert_eq!(t[0], "A");
         assert!(t[1].starts_with('B'));
         assert_eq!(pg2.before, None);
+    }
+
+    /// Only a whole line after the start counts, and a conversation cannot fake the end.
+    #[test]
+    fn the_end_of_a_compaction_is_read_after_it_was_asked_for() {
+        use std::io::Write;
+        let mut f = tempfile::tempfile().unwrap();
+        let mut end = |agent, from, add: String| {
+            f.seek(SeekFrom::End(0)).unwrap();
+            f.write_all(add.as_bytes()).unwrap();
+            let len = f.metadata().unwrap().len();
+            (compaction_end(&mut f, agent, from), len)
+        };
+        let line = |v: Value| format!("{v}\n");
+        let said = |text: &str| line(json!({"type": "system", "content": text}));
+        let old = said("<local-command-stdout>Compacted</local-command-stdout>")
+            + &line(json!({"type": "compacted", "payload": {"message": ""}}));
+        let (_, from) = end(ChatAgent::Claude, 0, old);
+        let talk = json!({"type": "user", "message": {"content": "see <local-command-stdout>"}});
+        assert_eq!(end(ChatAgent::Claude, from, line(talk)).0, None);
+        assert_eq!(end(ChatAgent::Codex, from, String::new()).0, None);
+        let half = r#"{"type": "compacted", "payload": {}}"#;
+        assert_eq!(end(ChatAgent::Codex, from, half.into()).0, None);
+        assert_eq!(end(ChatAgent::Codex, from, "\n".into()).0, Some(Ok(())));
+        let failed = said("<local-command-stderr>Error: Not now</local-command-stderr>");
+        let (got, _) = end(ChatAgent::Claude, from, failed);
+        assert_eq!(got, Some(Err("Not now".into())));
     }
 
     #[test]

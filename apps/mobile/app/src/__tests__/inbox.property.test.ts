@@ -45,10 +45,12 @@ describe('the Inbox', () => {
 
   // Bug: a prompt whose text was not known yet showed the last line of the conversation in its
   // place, and a last known one was offered for review.
+  // An open question needs the person whatever the status says: the status can be older.
   it('a request shows its own words, or that there is one, and only while it is current', () => {
     fc.assert(
       fc.property(snapshot, (s) => {
         for (const r of inboxRows(s)) {
+          if (r.terminal.prompt && r.group !== 'ended') expect(r.group).toBe('needs-you');
           const text = priorityRequestText(r);
           expect(text !== null).toBe(!r.stale && URGENT.includes(r.group));
           if (text === null) continue;

@@ -42,8 +42,9 @@ export function groupOf(t: Terminal): Group {
   if ((t.exitCode !== undefined && t.exitCode !== null) || t.agentStatus === 'ended') {
     return 'ended';
   }
-  // Needs you wins when both apply: a Permission Prompt blocks the agent.
-  if (t.agentStatus === 'needs-you') {
+  // Needs you wins when both apply: a Permission Prompt blocks the agent. One that is still open
+  // counts whatever the status says: an agent can ignore an answer and go on asking.
+  if (t.agentStatus === 'needs-you' || t.prompt) {
     return 'needs-you';
   }
   if ((t.rights?.requests.length ?? 0) > 0) {

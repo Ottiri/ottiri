@@ -119,6 +119,11 @@ fn op(kind: usize, to: Uuid) -> AgentOp {
             on: true,
         },
         8 => AgentOp::Close { terminal: target },
+        9 => AgentOp::Command {
+            target,
+            command: AgentCommand::Compact,
+            keep: None,
+        },
         _ => AgentOp::Wait {
             target,
             reply: None,
@@ -157,7 +162,7 @@ proptest! {
     /// for a missing Terminal, and changes nothing.
     #[test]
     fn an_agent_learns_and_changes_nothing_without_the_right(
-        kind in 0usize..10, to in 1usize..4, linked in 0usize..3, stale: bool,
+        kind in 0usize..11, to in 1usize..4, linked in 0usize..3, stale: bool,
     ) {
         let mut links = [None; 3];
         if linked > 0 {
@@ -396,6 +401,7 @@ proptest! {
         for n in 0..SENDS_KEPT_MAX + over {
             ops.record_send(id(n), SendRecord {
                 target: id(0), run: 1, typed: None, at: Instant::now(), mark: None, from: None,
+                command: None,
             });
         }
         prop_assert_eq!(ops.sends.lock().unwrap().len(), SENDS_KEPT_MAX);

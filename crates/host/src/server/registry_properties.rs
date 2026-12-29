@@ -205,7 +205,7 @@ fn a_stop_during_the_start_keeps_every_terminal() {
             }
             false
         })));
-        assert!(!b.d.restore());
+        assert!(!b.d.restore().unwrap());
         let back: Vec<_> =
             b.d.reg
                 .lock()
@@ -266,7 +266,7 @@ fn a_restart_never_starts_a_second_agent_on_a_session() {
                 records.reverse();
             }
             state::save_atomic_with(&b.d.cfg.paths.state, &records, &[]).unwrap();
-            assert!(b.d.restore());
+            assert!(b.d.restore().unwrap());
             let reg = b.d.reg.lock().unwrap();
             // Both are listed, and neither runs: started, the second one would run or be gone.
             let listed: Vec<_> = reg
@@ -341,7 +341,7 @@ proptest! {
         state::save_atomic_with(&first.d.cfg.paths.state, &records, &[]).unwrap();
         let mut now = first;
         for round in 0..2 {
-            prop_assert!(now.d.restore());
+            prop_assert!(now.d.restore().unwrap());
             let reg = now.d.reg.lock().unwrap();
             let there: BTreeSet<Uuid> = reg.terminals.keys().copied().collect();
             let want: BTreeSet<Uuid> = (0..all.len())
@@ -379,4 +379,28 @@ proptest! {
             state::save_atomic_with(&now.d.cfg.paths.state, &kept, &[]).unwrap();
         }
     }
+}
+
+/// A list of Terminals that cannot be read at a start is still there for the next one: the Host
+/// does not start, says which file it is, and saves nothing over it.
+#[test]
+fn a_list_that_cannot_be_read_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = bench();
+    let path = b.d.cfg.paths.state.clone();
+    let mut s = agent("claude", Some("s1"));
+    s.cwd = "/".into();
+    state::save_atomic_with(&path, &[record(id(0), s, Map::new())], &[]).unwrap();
+    let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    assert!(state::load(&path).is_err(), "readable all the same");
+    let why = b.d.restore().unwrap_err().to_string();
+    assert!(why.contains(path.to_str().unwrap()), "{why}");
+    b.d.exit(crate::server::ExitReason::Shutdown);
+    mode(0o600);
+    let there = state::load(&path).unwrap().terminals;
+    assert_eq!(
+        there.iter().map(|t| t.terminal).collect::<Vec<_>>(),
+        [id(0)]
+    );
 }

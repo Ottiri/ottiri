@@ -788,13 +788,13 @@ export const strings = {
       desc: 'Let this agent act on your behalf in Ottiri on every computer. Control does not let it answer Permission Prompts.',
       confirm: {
         title: 'Turn on Control?',
-        body: 'This agent can see, open, name, relaunch and close Terminals on every computer. It can message any agent, read its conversation, give and remove Links, and manage devices in your Ring. Control does not let it answer Permission Prompts. Control stays on until you turn it off or close this Terminal.',
+        body: 'This agent can see, open, name, relaunch and close Terminals on every computer. It can message any agent, read its conversation, compact it and start its new session, give and remove Links, and manage devices in your Ring. Control does not let it answer Permission Prompts. Control stays on until you turn it off or close this Terminal.',
         ok: 'Turn on Control',
       },
     },
     links: {
       heading: 'Links',
-      desc: 'A Link lets this agent message the other agent, read its conversation and wait for it.',
+      desc: 'A Link lets this agent message the other agent, read its conversation, compact it and start its new session.',
       empty: 'This agent has no Links to other Terminals.',
       add: 'Add Link…',
     },
@@ -817,7 +817,7 @@ export const strings = {
     },
     inbound: {
       heading: 'Who has access to this Terminal',
-      desc: 'These Terminals have Links to this one. Agents with Control can also message this agent and read its conversation.',
+      desc: 'These Terminals have Links to this one. Agents with Control can do the same.',
       empty: 'No Terminals have a Link to this one.',
       disabled: { otherHost: 'Use Ottiri on a computer to change Links between computers.' },
     },
@@ -859,9 +859,9 @@ export const strings = {
         title: 'Give this Link?',
         body: {
           link: (holder: string, target: string) =>
-            `${holder} can message ${target}, read its conversation and wait for it. Answering Permission Prompts is not included.`,
+            `${holder} can message ${target}, read its conversation, compact it and start its new session. Answering Permission Prompts is not included.`,
           linkAnswer: (holder: string, target: string) =>
-            `${holder} can message ${target}, read its conversation and wait for it. ${holder} can also approve actions in that Terminal, including running commands, without you seeing the Permission Prompt.`,
+            `${holder} can message ${target}, read its conversation, compact it and start its new session. ${holder} can also approve actions in that Terminal, including running commands, without you seeing the Permission Prompt.`,
           existing: (holder: string, target: string) =>
             `${holder} already has a Link to ${target}. Giving access won’t change that Link.`,
           existingAnswer: (holder: string, target: string) =>

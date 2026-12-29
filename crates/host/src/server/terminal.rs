@@ -637,6 +637,9 @@ pub(crate) struct Typing {
     guard: Option<WriteCheck>,
 }
 
+/// How long an agent may take to report the turn that an Enter began.
+const TURN_REPORT: Duration = Duration::from_secs(2);
+
 /// Why a guarded reply or key was not written: its sender lost the right to the Terminal
 /// (or the Terminal was relaunched since it was admitted).
 pub(crate) const REVOKED: &str = "the sender's right to this terminal was taken back";
@@ -1159,6 +1162,8 @@ pub(crate) struct Terminal {
     /// (`ScreenModel::pending`): the screen is not current until the next read, counted as
     /// unfed ([`LiveTerminal::all_fed`]). At EOF it stays so: the Terminal has ended.
     held: AtomicBool,
+    /// Input was refused because the program does not read, and what waits is not read yet.
+    input_refused: AtomicBool,
 }
 
 /// How long text must stay in the agent's input before it is listed: a reply is there too
@@ -1647,6 +1652,7 @@ pub(crate) fn spawn_with(
         unsent: Mutex::default(),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
+        input_refused: AtomicBool::new(false),
     });
     let tag = short(&id);
 
@@ -1694,6 +1700,7 @@ pub(crate) fn spawn_with(
                 let (written, rev) = (t.written.clone(), t.screen_rev.clone());
                 let (wrote_at, entered_at) = (t.wrote_at.clone(), t.entered_at.clone());
                 let typed_after = t.typed_after.clone();
+                let (tq, dq) = (Arc::downgrade(&t), d.clone());
                 move || {
                     let mut writer = writer;
                     for item in rx {
@@ -1712,9 +1719,15 @@ pub(crate) fn spawn_with(
                         } else if types {
                             typed_after.store(true, Ordering::SeqCst);
                         }
-                        let mut w = written.lock().unwrap();
-                        w.0 += 1;
-                        w.1 = rev.load(Ordering::SeqCst);
+                        let count = {
+                            let mut w = written.lock().unwrap();
+                            w.0 += 1;
+                            w.1 = rev.load(Ordering::SeqCst);
+                            w.0
+                        };
+                        if let Some(t) = tq.upgrade() {
+                            t.took_input(&dq, count);
+                        }
                     }
                 }
             })
@@ -2025,7 +2038,7 @@ impl Terminal {
             std::mem::replace(&mut u.listed, listed) != listed
         };
         if changed {
-            self.publish_prompt(d);
+            self.publish(d);
         }
     }
 
@@ -2063,7 +2076,7 @@ impl Terminal {
             std::mem::replace(&mut u.screen, listed) != listed
         };
         if changed {
-            self.publish_prompt(d);
+            self.publish(d);
         }
     }
 
@@ -2356,7 +2369,7 @@ impl Terminal {
         }
         // A Codex answer key also says the turn goes on.
         self.note_input(d, &keys);
-        self.publish_prompt(d);
+        self.publish(d);
         d.prompts.recheck(self.id);
         Ok(())
     }
@@ -2431,6 +2444,23 @@ impl Terminal {
             Some(n) => Ok(n > base),
             None => Ok(false),
         }
+    }
+
+    fn turn_mark(&self, c: &StatusCell) -> super::rights_fence::TurnMark {
+        super::rights_fence::TurnMark {
+            entered: self.entered_at.load(Ordering::SeqCst),
+            status: c.last_stamp(),
+        }
+    }
+
+    /// Where it stands between two turns. `None` right after an Enter that no status followed
+    /// yet: a turn may have begun that the agent has not reported.
+    pub fn between_turns(&self) -> Option<super::rights_fence::TurnMark> {
+        let c = self.status.lock().unwrap();
+        let mark = self.turn_mark(&c);
+        let ago = moment_of(mark.entered).elapsed();
+        let reported = mark.status >= now_ms().saturating_sub(ago.as_millis() as u64);
+        (mark.entered == 0 || reported || ago >= TURN_REPORT).then_some(mark)
     }
 
     /// [`Self::reply_ready`], after [`Self::reply_life`].
@@ -2548,6 +2578,13 @@ impl Terminal {
                         && (why == "no-echo-yet" || input.as_deref() == Some(""));
                     return Err(if reads { ATTACHING } else { SETTLING }.into());
                 }
+            }
+            // A command: a turn that began since it was asked for ends it like a lost right.
+            let mark = rights.and_then(|(check, _)| check.between);
+            if mark.is_some_and(|mark| {
+                c.tracker.status() == Some(AgentStatus::Working) || self.turn_mark(&c) != mark
+            }) {
+                return Err(REVOKED.into());
             }
             Self::reply_ready(&g, &p, &c)?;
             if self.prompt_epoch.load(Ordering::SeqCst) > at.basis.epoch {
@@ -3000,8 +3037,18 @@ impl Terminal {
         Ok(())
     }
 
-    /// Publish the list after the prompt changed, if this Terminal is the one listed.
-    fn publish_prompt(&self, d: &Daemon) {
+    /// `count` pieces of input are written. Once none waits, input is taken again.
+    fn took_input(&self, d: &Daemon, count: u64) {
+        if self.input_refused.load(Ordering::SeqCst)
+            && count >= self.queued.load(Ordering::SeqCst)
+            && self.input_refused.swap(false, Ordering::SeqCst)
+        {
+            self.publish(d);
+        }
+    }
+
+    /// Publish the list after something in it changed, if this Terminal is the one listed.
+    fn publish(&self, d: &Daemon) {
         let reg = d.reg.lock().unwrap();
         let listed = reg
             .terminals
@@ -3748,14 +3795,23 @@ impl Terminal {
             d.test_point(self.id, TestPoint::InputLocked);
             match tx.try_send(Input::Bytes(data.into_bytes())) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => return Err("input backlog full".into()),
+                Err(TrySendError::Full(_)) => {
+                    // Typed input has no answer on the wire, so the list says that it was lost.
+                    let first = !self.input_refused.swap(true, Ordering::SeqCst);
+                    drop(g);
+                    drop(p);
+                    if first {
+                        self.publish(d);
+                    }
+                    return Err("input backlog full".into());
+                }
                 Err(TrySendError::Disconnected(_)) => return Err("terminal has exited".into()),
             }
             let seq = self.queued.fetch_add(1, Ordering::SeqCst) + 1;
             may_answer && p.spend(seq, self.screen_rev.load(Ordering::SeqCst), Instant::now())
         };
         if spent {
-            self.publish_prompt(d);
+            self.publish(d);
             d.prompts.recheck(self.id);
         }
         // Queue/prompt/input locks are released before status (which is always last).
@@ -4132,6 +4188,7 @@ impl Terminal {
             status_at_ms,
             last_line: self.last_line.lock().unwrap().clone(),
             permission_prompt: self.prompt.lock().unwrap().listed(),
+            input_refused: exit_code.is_none() && self.input_refused.load(Ordering::SeqCst),
             input_held: exit_code.is_none() && self.unsent.lock().unwrap().listed,
             own_screen: exit_code.is_none() && self.unsent.lock().unwrap().screen,
             // Filled in where the list is made.
@@ -4303,6 +4360,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         unsent: Mutex::default(),
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
+        input_refused: AtomicBool::new(false),
     };
     Arc::new(t)
 }
@@ -4386,6 +4444,7 @@ mod status_tests {
                 at: Instant::now(),
                 mark: None,
                 from: None,
+                command: None,
             },
         );
         let check = WriteCheck {
@@ -4394,6 +4453,7 @@ mod status_tests {
             sender: crate::server::rights_fence::Sender::User,
             answer: false,
             reply: Some(reply),
+            between: None,
         };
         let at = Attempt::new(
             Basis {
@@ -4621,6 +4681,7 @@ mod status_tests {
         );
         t.reset_status_for_test();
         t.life.lock().unwrap().exited = None;
+        t.out.lock().unwrap().exit_code = None;
         {
             let mut c = t.status.lock().unwrap();
             event(&mut c, AgentStatus::Finished, 1);
@@ -4633,6 +4694,13 @@ mod status_tests {
             |data: &str| t.write_input(&d, 1, data.into(), false, false, Some(f.completion_id));
         assert_eq!(input("ö"), Err("input backlog full".into()));
         assert!(!t.info().completion_attention.unwrap().input_handled);
+        // The list says that input is lost, until the program has read what waits.
+        assert!(t.info().input_refused);
+        t.queued.store(2, Ordering::SeqCst);
+        t.took_input(&d, 1);
+        assert!(t.info().input_refused);
+        t.took_input(&d, 2);
+        assert!(!t.info().input_refused);
         // Regression for note_input after a failed queue: an interrupt cannot manufacture
         // Finished when its bytes were not admitted.
         t.on_agent_event(&d, t.run, AgentStatus::Working).unwrap();
@@ -4759,6 +4827,7 @@ mod status_tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_refused: false,
             input_held: false,
             own_screen: false,
         };

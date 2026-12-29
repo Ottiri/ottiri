@@ -589,6 +589,7 @@ fn terminal_view_skip_and_session_fields() {
         last_line: None,
         artifacts: Vec::new(),
         permission_prompt: None,
+        input_refused: false,
         input_held: false,
         own_screen: false,
     };

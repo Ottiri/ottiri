@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use ottiri_protocol::frame::Frame;
-use ottiri_protocol::msg::{ClientMsg, ServerMsg};
+use ottiri_protocol::msg::{ClientMsg, ServerMsg, TerminalInfo};
 use serde_json::{json, Map};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -922,4 +922,43 @@ fn disconnect_forgets_size_without_attach() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Typed input that a program does not take is not lost silently: every window is told at the
+/// first piece that is refused, and again when the program has read what waited.
+#[test]
+fn lost_input_is_told_until_the_program_reads_again() {
+    let h = TestHome::new();
+    let srv = start(&h, |_| {});
+    let mut c = client(&srv);
+    let cwd = h.project("p");
+    let program = h.script(
+        "deaf",
+        "stty raw -echo; echo READY; while [ ! -e go ]; do sleep 0.05; done; exec cat >/dev/null",
+    );
+    let id = Uuid::new_v4();
+    c.open(id, raw_spec(&cwd, &program));
+    c.attach(id);
+    c.output_until(id, "READY");
+    let refused = |list: &[TerminalInfo]| list.iter().any(|t| t.terminal == id && t.input_refused);
+    // More than the terminal itself holds, then nearly as many pieces as the Host keeps, then
+    // one by one up to the first that is refused.
+    c.input(id, &"x".repeat(200_000));
+    for _ in 0..1000 {
+        c.input(id, "x");
+    }
+    let mut late = (0..100)
+        .find_map(|_| {
+            c.input(id, "x");
+            get_home(&mut c);
+            let mut other = Client::connect(&srv.socket);
+            let listed = other.hello(range(1, 1)).1;
+            refused(&listed).then_some(other)
+        })
+        .expect("a piece is refused");
+    // The window that was there all the time is told without another key.
+    c.terminals_where(refused);
+    std::fs::write(cwd.join("go"), "").unwrap();
+    // This one never saw a list without the mark before.
+    late.terminals_where(|list| !refused(list));
 }

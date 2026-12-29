@@ -159,6 +159,8 @@ struct App {
     notices: Notices,
     surroundings: RefCell<Surroundings>,
     pasting: RefCell<Option<Pasting>>,
+    /// The open session, when its program does not take its input: said once each time.
+    input_refused: RefCell<Option<Key>>,
     /// Runs while the window changes its size. A session gets only the size it ends with: each
     /// one makes a shell draw its prompt again, over the output above it.
     sizing: slint::Timer,
@@ -1152,6 +1154,11 @@ impl App {
             ui.set_session_asks(access::waiting(info).is_some());
             ui.set_session_holds(access::holds(info));
             ui.set_session_ended(info.exit_code.is_some());
+            let refused = info.input_refused.then(|| key.clone());
+            if refused.is_some() && *self.input_refused.borrow() != refused {
+                self.notice("The program in this terminal does not read its input. Some of what you typed or pasted is lost.");
+            }
+            self.input_refused.replace(refused);
         } else {
             ui.set_session_title("New terminal".into());
             ui.set_session_path(Default::default());
@@ -2425,6 +2432,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         notices: Notices::new(Arc::new(|key| post(move |app| app.come_to(key)))),
         surroundings: RefCell::new(Surroundings::new()),
         pasting: RefCell::default(),
+        input_refused: RefCell::default(),
         sizing: slint::Timer::default(),
         settled: Cell::default(),
         saving: Cell::default(),

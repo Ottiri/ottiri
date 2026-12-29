@@ -67,6 +67,15 @@ pub(crate) struct WriteCheck {
     pub answer: bool,
     /// The message, to record its Enter for `wait` (none for a prompt answer).
     pub reply: Option<Uuid>,
+    /// It is a command: written only while the target is still between the same two turns.
+    pub between: Option<TurnMark>,
+}
+
+/// Where a Terminal stands between two turns: any Enter and any new status changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TurnMark {
+    pub entered: u64,
+    pub status: u64,
 }
 
 /// Who sends a guarded write.

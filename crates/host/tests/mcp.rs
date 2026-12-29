@@ -356,6 +356,126 @@ fn send_wait_and_read_between_two_agents() {
     assert_eq!(e["code"], "unknown_terminal", "{e}");
 }
 
+/// One agent compacts another and gives it a new session: only with a Link, only between two
+/// turns, and `wait` says when it is done and why it was not.
+#[test]
+fn an_agent_compacts_another_and_starts_its_new_session() {
+    let mut w = World::new();
+    let a = w.agent(&[]);
+    let b = w.agent(&[("user", "Fix it"), ("assistant", "Done")]);
+    let run = |args: Value| {
+        let mut all = json!({"target": b.id8()});
+        for (k, v) in args.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        a.mcp("ottiri_command", all)
+    };
+    let refused = |args: Value| run(args).unwrap_err()["code"].clone();
+    let compact = || json!({"command": "compact"});
+    assert_eq!(refused(compact()), "unknown_terminal");
+    w.link(&a, &b, true);
+    w.status(&b, AgentStatus::Working);
+    assert_eq!(refused(compact()), "busy");
+    w.status(&b, AgentStatus::NeedsYou);
+    assert_eq!(refused(compact()), "needs_you");
+    w.status(&b, AgentStatus::Finished);
+    assert!(!b.input().contains("/compact"));
+
+    let dir = w.h.home().join(".claude/projects");
+    let dir = dir.join(ottiri_core::claude::encode_project_name(
+        &b.cwd.to_string_lossy(),
+    ));
+    let session = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let says = |text: &str| {
+        let mut f = fs::OpenOptions::new().append(true).open(&session).unwrap();
+        writeln!(f, "{}", json!({"type": "system", "content": text})).unwrap();
+    };
+    let took = |shown: &str| composer_takes(|line| b.run(line), &b.cwd, shown);
+    let wait = |reply: &Value| {
+        let args = json!({"target": b.id8(), "reply": reply, "timeoutS": 1});
+        a.mcp("ottiri_wait", args).unwrap()
+    };
+    // Its words stay one line, so that they cannot be a message of their own.
+    let sent = run(json!({"command": "compact", "keep": "the plan\n/model x"})).unwrap();
+    assert_eq!(sent["state"], "sent", "{sent}");
+    b.wait_input("/compact the plan /model x");
+    took("/compact the plan /model x");
+    assert!(!b.input().contains("From Ottiri"), "{:?}", b.input());
+    assert_eq!(wait(&sent["reply"])["done"], false);
+    says("<local-command-stdout>Compacted</local-command-stdout>");
+    let done = wait(&sent["reply"]);
+    assert_eq!(done["outcome"], "finished", "{done}");
+    assert_eq!(done.get("error"), None, "{done}");
+
+    let sent = run(compact()).unwrap();
+    took("/compact");
+    // The one before it still runs.
+    assert_eq!(refused(json!({"command": "new-session"})), "busy");
+    says("<local-command-stderr>Error: No messages to compact</local-command-stderr>");
+    let done = wait(&sent["reply"]);
+    assert_eq!(done["error"], "No messages to compact", "{done}");
+
+    let sent = run(json!({"command": "new-session"})).unwrap();
+    b.wait_input("/clear");
+    took("/clear");
+    assert_eq!(wait(&sent["reply"])["done"], false);
+    let new = Uuid::new_v4().to_string();
+    make_jsonl(&w.h, &b.cwd, &new);
+    let run_no = b.claim().0.rsplit_once('.').unwrap().1.parse().unwrap();
+    w.desk
+        .request(&ClientMsg::TermEvent {
+            terminal: b.id,
+            run: run_no,
+            status: AgentStatus::Working,
+            session_id: Some(new),
+            session_reason: None,
+            session_incarnation: None,
+            session_seq: None,
+            link_only: true,
+            session_cwd: Some(b.cwd.to_string_lossy().into_owned()),
+            background: Vec::new(),
+            aside: false,
+        })
+        .unwrap();
+    let done = wait(&sent["reply"]);
+    assert_eq!(done["outcome"], "finished", "{done}");
+
+    // An agent that ends its turn without a word about the compaction did not do it.
+    let sent = run(compact()).unwrap();
+    took("/compact");
+    w.status(&b, AgentStatus::Working);
+    w.status(&b, AgentStatus::Finished);
+    let done = wait(&sent["reply"]);
+    assert_eq!(done["outcome"], "finished", "{done}");
+    assert!(done["error"].is_string(), "{done}");
+
+    // A whole turn while the command waits behind a draft: the conversation has gone on.
+    let idle = fs::read_to_string(fixture("claude-composer-idle")).unwrap();
+    let draft = idle.replace("\u{276f} \r\n", "\u{276f} go on\r\n");
+    fs::write(b.cwd.join("draft"), draft).unwrap();
+    b.run("cat draft");
+    let typed = b.input();
+    let args = json!({"target": b.id8(), "command": "new-session"});
+    fs::write(a.cwd.join("late"), mcp_call("ottiri_command", &args)).unwrap();
+    a.run(&format!("('{}' mcp < late > late.out) &", bin()));
+    std::thread::sleep(ms(1000));
+    w.status(&b, AgentStatus::Working);
+    w.status(&b, AgentStatus::Finished);
+    fs::write(b.cwd.join("drawn"), &idle).unwrap();
+    b.run("cat drawn");
+    let late = mcp_result(&a.wait_file("late.out", Duration::from_secs(15)));
+    assert_eq!(late.unwrap_err()["code"], "busy");
+    assert_eq!(b.input(), typed);
+
+    // The Link goes with the Terminal, not with its session.
+    a.mcp(
+        "ottiri_send",
+        json!({"target": b.id8(), "text": "next task"}),
+    )
+    .unwrap();
+    b.wait_input("next task");
+}
+
 /// A message accepted before the Daemon was killed: after its restart a wait for the reply
 /// says it was lost (it may not have been typed), while an id the Daemon never gave stays
 /// unknown.
@@ -583,7 +703,7 @@ fn mcp_child_process_full_session() {
     let p = m.req("ping", json!({}));
     assert_eq!(m.answer(p)["result"], json!({}));
     let l = m.req("tools/list", json!({}));
-    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 11);
     w.status(&b, AgentStatus::Working);
     std::thread::sleep(ms(100));
     w.status(&b, AgentStatus::Finished);
@@ -670,6 +790,7 @@ fn mcp_tools_follow_the_terminals_rights() {
         "ottiri_request",
         "ottiri_terminals",
         "ottiri_send",
+        "ottiri_command",
         "ottiri_read",
         "ottiri_wait",
         "ottiri_link_remove",
@@ -707,7 +828,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     // Control on: everything.
     set(&mut w, RightsChange::Control { on: true });
     m.list_changed();
-    assert_eq!(m.tools().len(), 22);
+    assert_eq!(m.tools().len(), 23);
 
     // All taken back: the tools go.
     set(&mut w, RightsChange::Control { on: false });
@@ -737,7 +858,7 @@ fn mcp_list_falls_back_while_the_daemon_is_gone_and_recovers() {
     m.answer(i);
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let user = m.tools();
-    assert_eq!(user.len(), 17, "{user:?}");
+    assert_eq!(user.len(), 18, "{user:?}");
     assert!(!user.contains(&"ottiri_request".to_string()));
 
     let mut s = w.serve.take().unwrap();

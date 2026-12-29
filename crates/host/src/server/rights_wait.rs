@@ -10,9 +10,11 @@
 
 use super::registry::Daemon;
 use super::rights_caller::Caller;
+use super::rights_ops::Commanded;
 use super::terminal::Terminal;
+use ottiri_core::chat;
 use ottiri_protocol::agent_control::{
-    AgentError, ErrorCode, TerminalArg, WaitOutcome, WaitResume, Waited, WAITS_MAX,
+    AgentCommand, AgentError, ErrorCode, TerminalArg, WaitOutcome, WaitResume, Waited, WAITS_MAX,
     WAITS_PER_CALLER, WAIT_DEFAULT_S, WAIT_MAX_S,
 };
 use ottiri_protocol::msg::{AgentStatus, ReplyState};
@@ -23,6 +25,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const POLL: Duration = Duration::from_millis(100);
+/// How long Codex has to draw its screen again after a new session began.
+const NEW_SETTLE: Duration = Duration::from_secs(1);
 
 fn err(code: ErrorCode, message: impl Into<String>) -> AgentError {
     AgentError::new(code, message)
@@ -239,8 +243,11 @@ pub(crate) fn wait(
         }
         // One reading of the message per poll: its state and its Enter.
         let mut ready = true;
+        let mut command = None;
         if let Some(r) = reply {
-            let typed = d.agent_ops.send_record(r).and_then(|s| s.typed);
+            let sent = d.agent_ops.send_record(r);
+            let typed = sent.as_ref().and_then(|s| s.typed);
+            command = sent.and_then(|s| s.command);
             let state = d
                 .replies
                 .status(id, &[r])
@@ -285,6 +292,18 @@ pub(crate) fn wait(
         if info.exit_code.is_some() {
             return Ok(done(WaitOutcome::Ended, Some(&cur), reply, resume(floor)));
         }
+        if let (true, Some(c)) = (ready, command.as_ref()) {
+            if let Some(end) = command_end(&cur, c) {
+                let mut w = done(
+                    WaitOutcome::Finished,
+                    Some(&cur),
+                    reply,
+                    resume(info.status_at_ms.or(floor)),
+                );
+                w.error = end.err();
+                return Ok(w);
+            }
+        }
         if ready {
             if let (Some(st), Some(at)) = (info.agent_status, info.status_at_ms) {
                 let outcome = match st {
@@ -300,6 +319,15 @@ pub(crate) fn wait(
                         super::rights_read::settle(d, &cur, floor, cancel);
                     }
                     let mut w = done(o, Some(&cur), reply, resume(Some(at)));
+                    let compact = command
+                        .as_ref()
+                        .filter(|c| c.command == AgentCommand::Compact);
+                    if let (WaitOutcome::Finished, Some(c)) = (o, compact) {
+                        // The agent is done and did not say that it compacted: it failed.
+                        w.error = command_end(&cur, c)
+                            .unwrap_or_else(|| Err("the agent did not say that it did this".into()))
+                            .err();
+                    }
                     w.permission_prompt = info.permission_prompt.clone();
                     return Ok(w);
                 }
@@ -317,6 +345,32 @@ pub(crate) fn wait(
             deadline.min(now + Duration::from_secs(1))
         };
         d.agent_ops.waits.sleep(gen, until);
+    }
+}
+
+/// How a command that is typed into `t` ended; `None`: not yet, or this cannot tell and the
+/// Agent Status will.
+pub(crate) fn command_end(t: &Terminal, c: &Commanded) -> Option<Result<(), String>> {
+    match c.command {
+        AgentCommand::Compact => {
+            let (sf, from) = c.file.as_ref()?;
+            chat::compaction_end(&mut chat::open(sf)?, sf.agent, *from)
+        }
+        // Claude Code names its new session at once. Codex says nothing before the first
+        // message: its input box is back.
+        AgentCommand::NewSession => {
+            let spec = t.spec();
+            let new = spec.session_id != c.session;
+            let settle = match chat::chat_agent(&spec) {
+                Some(chat::ChatAgent::Codex) => NEW_SETTLE,
+                // Its hook did not name the session.
+                _ => NEW_SETTLE * 10,
+            };
+            let back = c.typed.is_some_and(|at| at.elapsed() >= settle)
+                && t.info().agent_status != Some(AgentStatus::Working)
+                && t.check_reply().is_ok();
+            (new || back).then_some(Ok(()))
+        }
     }
 }
 
@@ -362,6 +416,7 @@ fn done(
         reply,
         reason: None,
         left_in_input: false,
+        error: None,
         permission_prompt: None,
         resume,
     }

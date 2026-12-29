@@ -763,6 +763,15 @@ pub enum AgentOp {
     },
     /// Type a message into an agent Terminal, under a sender line the Daemon writes: [`Sent`].
     Send { target: TerminalArg, text: String },
+    /// Run one of the agent's own commands in an agent Terminal: [`Sent`]. A fixed list, never
+    /// free text: a Link must not allow a command that changes permissions or the model. `keep`:
+    /// what a compaction should keep (Claude Code only).
+    Command {
+        target: TerminalArg,
+        command: AgentCommand,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<String>,
+    },
     /// Read an agent Terminal's status and conversation: [`ReadPage`].
     Read {
         target: TerminalArg,
@@ -869,6 +878,20 @@ pub enum AgentOp {
     },
 }
 
+/// A command that one agent may run in another's Terminal ([`AgentOp::Command`]).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentCommand {
+    /// Summarize the conversation, so that its context has room again.
+    Compact,
+    /// Start a new, empty session in the same Terminal.
+    NewSession,
+}
+
+/// The most bytes of [`AgentOp::Command`]'s `keep`: Claude Code folds a long paste away and then
+/// takes it for a message, not for a command (2.1.358: 1500 bytes are too long).
+pub const COMMAND_KEEP_MAX_BYTES: usize = 500;
+
 /// `held`'s default wait for a change.
 pub const HELD_WAIT_DEFAULT_S: u64 = 50;
 /// `held`'s longest wait for a change.
@@ -933,6 +956,7 @@ impl AgentOp {
             AgentOp::Name { .. } => "name",
             AgentOp::Relaunch { .. } => "relaunch",
             AgentOp::Send { .. } => "send",
+            AgentOp::Command { .. } => "command",
             AgentOp::Read { .. } => "read",
             AgentOp::Wait { .. } => "wait",
             AgentOp::Answer { .. } => "answer",
@@ -1278,6 +1302,9 @@ pub struct Waited {
     /// `unconfirmed`: the text waits unsent in the target's input box.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_in_input: bool,
+    /// Why the agent did not carry out a command that it was given ([`AgentOp::Command`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_prompt: Option<crate::msg::PermissionPrompt>,
     pub resume: WaitResume,
@@ -1417,7 +1444,8 @@ error_codes! {
     OwnHost => "own_host",
     MemberChanged => "member_changed",
     Expired => "expired",
-    // Not ready yet (rights across Hosts not bound to the running Ring): retry shortly.
+    // Not ready yet (rights across Hosts not bound to the running Ring): retry shortly. For a
+    // command: the target works or its input box is not free; wait for it first.
     Busy => "busy",
 }
 
@@ -1729,6 +1757,14 @@ mod tests {
                 r#"{"op":"send","args":{"target":{"terminal":"a"},"text":"Run the tests"}}"#,
             ),
             (
+                AgentOp::Command {
+                    target: arg("a"),
+                    command: AgentCommand::NewSession,
+                    keep: None,
+                },
+                r#"{"op":"command","args":{"target":{"terminal":"a"},"command":"new-session"}}"#,
+            ),
+            (
                 AgentOp::Read {
                     target: arg("a"),
                     limit: Some(3),
@@ -1779,7 +1815,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<AgentOp>(want).unwrap(), op, "{want}");
             names.insert(op.name());
         }
-        assert_eq!(names.len(), 18, "every operation is covered");
+        assert_eq!(names.len(), 19, "every operation is covered");
     }
 
     #[test]

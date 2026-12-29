@@ -938,10 +938,17 @@ impl Server {
         d.backgrounds.bind(Arc::downgrade(&d));
         d.replies.bind(Arc::downgrade(&d));
         d.session_streams.bind(Arc::downgrade(&d));
-        if !d.restore() {
-            crate::log!("INFO", "stopped while restoring Terminals; exiting");
+        let refused = match d.restore() {
+            Ok(true) => None,
+            Ok(false) => {
+                crate::log!("INFO", "stopped while restoring Terminals; exiting");
+                Some(StartError::Aborted)
+            }
+            Err(error) => Some(error.into()),
+        };
+        if let Some(refused) = refused {
             d.exit(ExitReason::Shutdown);
-            return Err(StartError::Aborted);
+            return Err(refused);
         }
         // The existing Daemon owner lock also owns the distinct private counterpart
         // endpoint. Bind before resuming any Relay client; a second owner fails closed.

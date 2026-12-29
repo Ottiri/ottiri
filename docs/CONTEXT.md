@@ -85,7 +85,7 @@ The view of all agent **Terminals** that puts those that need you first.
 _Avoid_: dashboard, feed
 
 **Link**:
-A right of one agent **Terminal** over one other, on any **Host** of the **Ring**: send it a message, read its conversation and **Agent Status**, wait for it. It is one-way. **Answer prompts** is an addition to one Link that also lets the holder answer the target's **Permission Prompts**.
+A right of one agent **Terminal** over one other, on any **Host** of the **Ring**: send it a message, read its conversation and **Agent Status**, wait for it, compact it and start its new session. It is one-way. **Answer prompts** is an addition to one Link that also lets the holder answer the target's **Permission Prompts**.
 _Avoid_: channel, connection, pairing, subscription
 
 **Control**:

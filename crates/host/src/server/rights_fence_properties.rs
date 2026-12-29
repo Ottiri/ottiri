@@ -64,6 +64,7 @@ proptest! {
             },
             answer,
             reply: None,
+            between: None,
         };
         if cut {
             session.0.cut();

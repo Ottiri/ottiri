@@ -8,7 +8,9 @@
 //! `wait` is resumed, and a refused right can be requested.
 
 use crate::server::rights_ops::{may, need, Need};
-use ottiri_protocol::agent_control::{AgentOp, Held, RequestedRight, TerminalArg, TerminalRef};
+use ottiri_protocol::agent_control::{
+    AgentCommand, AgentOp, Held, RequestedRight, TerminalArg, TerminalRef,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -389,6 +391,42 @@ submitted and waits in the target's input box: tell the user, and do not send ke
             })
         },
         example: r#"{"target":"a41d0000","text":"run the tests"}"#,
+    },
+    ToolDef {
+        name: "ottiri_command",
+        also: None,
+        description: "Run a command of the agent itself in another agent's Terminal (Claude Code \
+or Codex). `compact` summarizes its conversation when its context is nearly full; `new-session` \
+starts a new, empty conversation in the same Terminal, for example before the next task: the \
+agent then remembers nothing of the old one. Only between two turns: while the agent works, asks \
+something or has unsent text in its input box, the error is `busy` or `needs_you` and nothing is \
+typed; use ottiri_wait first. Returns a reply id: call ottiri_wait with it until it is done \
+(a compaction can take minutes); an `error` in that result says why the agent did not do it. The \
+Link stays: send the next task to the same target. Needs a Link to the target or Control; \
+without one the error is no_right: ask with ottiri_request. A command inside an ottiri_send \
+message is only text.",
+        schema: || {
+            schema(
+                json!({
+                    "target": prop("string", T),
+                    "command": {"type": "string", "enum": ["compact", "new-session"]},
+                    "keep": prop("string", "compact, Claude Code only: what the summary should keep, in one or two sentences, at most 500 bytes"),
+                }),
+                &["target", "command"],
+            )
+        },
+        to_op: |a| {
+            Ok(AgentOp::Command {
+                target: term(a, "target")?,
+                command: match str_arg(a, "command")?.as_str() {
+                    "compact" => AgentCommand::Compact,
+                    "new-session" => AgentCommand::NewSession,
+                    _ => return Err("command must be compact or new-session".into()),
+                },
+                keep: opt_str(a, "keep")?,
+            })
+        },
+        example: r#"{"target":"a41d0000","command":"compact"}"#,
     },
     ToolDef {
         name: "ottiri_read",

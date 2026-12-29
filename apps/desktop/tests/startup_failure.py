@@ -28,6 +28,8 @@ def test(root, source):
     host.write_text('#!/bin/sh\nexit 12\n')
     host.chmod(0o700)
     launch(root/'early', 'Host startup failed')
+    host.write_text('#!/bin/sh\necho "ERROR cannot start: cannot read the saved Terminals" >&2\nexit 1\n')
+    launch(root/'told', 'Host startup failed: cannot read the saved Terminals')
     launch(home, 'separate profile')
     assert not list(home.iterdir())
     launch(home/'.ottiri', 'separate profile')

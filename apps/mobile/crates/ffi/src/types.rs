@@ -1470,6 +1470,7 @@ mod terminal_name_tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_refused: false,
             input_held: false,
             own_screen: false,
         }
@@ -1676,6 +1677,7 @@ mod tests {
             last_line: None,
             artifacts: Vec::new(),
             permission_prompt: None,
+            input_refused: false,
             input_held: false,
             own_screen: false,
         }
