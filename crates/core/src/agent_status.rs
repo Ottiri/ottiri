@@ -19,6 +19,7 @@
 use crate::chat::SESSION_ID_MAX;
 use crate::launch::agent_binary;
 use crate::sessions::valid_session_id;
+use ottiri_platform::local;
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{encode_msg, BackgroundTask, ClientMsg, Hello};
 use ottiri_protocol::{LaunchSpec, PROTOCOL};
@@ -580,10 +581,7 @@ impl AgentHooks {
         let tmp = dir.join(format!(".pi-status.{}.tmp", Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
+        crate::paths::private_file(&mut options);
         let result = (|| {
             let mut file = options.open(&tmp)?;
             file.write_all(include_str!("pi_status.js").as_bytes())?;
@@ -606,10 +604,7 @@ impl AgentHooks {
             .with_extension(format!("json.tmp.{}", std::process::id()));
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create(true).truncate(true);
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
+        crate::paths::private_file(&mut o);
         let r = o.open(&tmp).and_then(|mut f| {
             f.write_all(claude_settings_json(&self.exe).as_bytes())?;
             f.sync_all()
@@ -1049,167 +1044,13 @@ pub fn send_request(
     timeout: std::time::Duration,
 ) -> Result<serde_json::Value, String> {
     let deadline = std::time::Instant::now() + timeout;
-    let mut s = deadline_io::connect(socket, deadline)
+    let stream = local::connect(socket, deadline)
         .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
-    exchange(&mut s, msg, Some(deadline))
-}
-
-/// A unix stream bound by an absolute deadline: a non-blocking connect, then reads and
-/// writes that wait with `poll` only for the time left. No socket timeouts to set (or fail).
-mod deadline_io {
-    use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::UnixStream;
-    use std::path::Path;
-    use std::time::{Duration, Instant};
-
-    /// Retry interval while the listener's backlog is full (nothing to poll on).
-    const BACKLOG_RETRY: Duration = Duration::from_millis(20);
-
-    pub struct DeadlineStream {
-        s: UnixStream,
-        deadline: Instant,
-    }
-
-    fn timed_out() -> io::Error {
-        io::Error::from(io::ErrorKind::TimedOut)
-    }
-
-    /// Wait until `fd` is ready for `events`, or the deadline passes.
-    fn wait(fd: i32, events: libc::c_short, deadline: Instant) -> io::Result<()> {
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(timed_out());
-            }
-            let mut p = libc::pollfd {
-                fd,
-                events,
-                revents: 0,
-            };
-            let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
-            match unsafe { libc::poll(&mut p, 1, ms) } {
-                0 => return Err(timed_out()),
-                n if n > 0 => return Ok(()),
-                _ => {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        return Err(e);
-                    }
-                }
-            }
-        }
-    }
-
-    /// A close-on-exec, non-blocking unix stream socket: atomically where the platform
-    /// allows it, otherwise through checked `fcntl` calls.
-    fn socket() -> io::Result<OwnedFd> {
-        {
-            let ty = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
-            let fd = unsafe { libc::socket(libc::AF_UNIX, ty, 0) };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-        }
-    }
-
-    /// Connect to `path` before `deadline`. The stream stays non-blocking.
-    pub fn connect(path: &Path, deadline: Instant) -> io::Result<DeadlineStream> {
-        let bytes = path.as_os_str().as_bytes();
-        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "socket path too long",
-            ));
-        }
-        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-        for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
-            *d = *s as libc::c_char;
-        }
-        let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
-        loop {
-            let fd = socket()?;
-            let raw = fd.as_raw_fd();
-            let r = unsafe { libc::connect(raw, &addr as *const _ as *const libc::sockaddr, len) };
-            if r == 0 {
-                return Ok(DeadlineStream {
-                    s: UnixStream::from(fd),
-                    deadline,
-                });
-            }
-            let e = io::Error::last_os_error();
-            match e.raw_os_error() {
-                // Linux: the backlog is full. Nothing to wait on but time.
-                Some(libc::EAGAIN) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Err(timed_out());
-                    }
-                    std::thread::sleep(left.min(BACKLOG_RETRY));
-                }
-                Some(libc::EINPROGRESS) | Some(libc::EINTR) => {
-                    wait(raw, libc::POLLOUT, deadline)?;
-                    let mut err: libc::c_int = 0;
-                    let mut l = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-                    let r = unsafe {
-                        libc::getsockopt(
-                            raw,
-                            libc::SOL_SOCKET,
-                            libc::SO_ERROR,
-                            &mut err as *mut _ as *mut libc::c_void,
-                            &mut l,
-                        )
-                    };
-                    if r < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if err != 0 {
-                        return Err(io::Error::from_raw_os_error(err));
-                    }
-                    return Ok(DeadlineStream {
-                        s: UnixStream::from(fd),
-                        deadline,
-                    });
-                }
-                _ => return Err(e),
-            }
-        }
-    }
-
-    impl Read for DeadlineStream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            loop {
-                match self.s.read(buf) {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        wait(self.s.as_raw_fd(), libc::POLLIN, self.deadline)?
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    r => return r,
-                }
-            }
-        }
-    }
-
-    impl Write for DeadlineStream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            loop {
-                match self.s.write(buf) {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        wait(self.s.as_raw_fd(), libc::POLLOUT, self.deadline)?
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    r => return r,
-                }
-            }
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    let mut bounded = local::Bounded {
+        stream: &stream,
+        until: deadline,
+    };
+    exchange(&mut bounded, msg, Some(deadline))
 }
 
 /// The client side of one local-socket connection: hello, `ev` with id 1, then frames
@@ -2241,7 +2082,7 @@ mod tests {
         let mut held = Vec::new();
         loop {
             let soon = std::time::Instant::now() + Duration::from_millis(50);
-            match deadline_io::connect(&sock, soon) {
+            match local::connect(&sock, soon) {
                 Ok(s) => held.push(s),
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break,
                 Err(e) => panic!("{e}"),

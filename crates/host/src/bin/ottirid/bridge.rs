@@ -1,21 +1,21 @@
+use ottiri_platform::files::{self, Open as _};
+use ottiri_platform::local::{self, Stream};
+use ottiri_platform::process;
 use ottiri_protocol::frame::{read_frame, write_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{decode_inbound, encode_msg, ClientMsg, Inbound};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PROFILE_NAME: &str = ".ottiri-local";
 const PROFILE_LOCK: &str = ".ottirid-launch.lock";
 const DAEMON_LOCK: &str = "daemon.lock";
 const RECEIPT_NAME: &str = "host.running";
 const RECEIPT_HEADER: &str = "ottirid-running-v1";
+const CONNECT: Duration = Duration::from_secs(10);
 const BANNER: &[u8] = b"OTTIRI/1\n";
-const O_NOFOLLOW_LINUX: i32 = 0o400000;
 
 /// Join the running Host of this account for a Desktop on another computer, which gets
 /// everything a Desktop on this machine may do: the account that runs this command could open
@@ -49,14 +49,14 @@ pub(crate) fn write_receipt(paths: &ottiri_profile::ProfilePaths) -> io::Result<
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .private()
+        .no_follow()
         .open(&temporary)?;
     let result = (|| {
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
         fs::rename(&temporary, &receipt)?;
-        File::open(&paths.xdg_state)?.sync_all()
+        files::sync_dir(&paths.xdg_state)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -64,25 +64,27 @@ pub(crate) fn write_receipt(paths: &ottiri_profile::ProfilePaths) -> io::Result<
     result
 }
 
-fn connect_verified() -> Result<UnixStream, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let root = PathBuf::from(home).join(PROFILE_NAME);
+fn connect_verified() -> Result<Stream, String> {
+    let home = dirs::home_dir().ok_or("this user has no home folder")?;
+    let root = home.join(PROFILE_NAME);
     let paths = ottiri_profile::inspect(&root).map_err(|error| error.to_string())?;
     verify_socket_path(&paths.daemon_socket)?;
 
-    let stream = UnixStream::connect(&paths.daemon_socket)
+    let stream = local::connect(&paths.daemon_socket, Instant::now() + CONNECT)
         .map_err(|error| format!("cannot connect existing Host: {error}"))?;
-    let peer = peer_identity(&stream)?;
-    if peer.uid != unsafe { libc::geteuid() } {
+    let peer =
+        local::peer(&stream).map_err(|error| format!("cannot identify connected Host: {error}"))?;
+    if !peer.is_us() {
         return Err("connected Host belongs to another user".into());
     }
+    let peer = peer.pid as i32;
 
     let receipt = read_receipt(&paths.xdg_state.join(RECEIPT_NAME))?;
     let pid = read_pid(&paths.daemon_pid)?;
-    if pid != peer.pid || receipt.pid != peer.pid {
+    if pid != peer || receipt.pid != peer {
         return Err("connected Host does not match its profile receipts".into());
     }
-    let actual = process_identity(peer.pid)
+    let actual = process_identity(peer)
         .map_err(|error| format!("cannot inspect connected Host: {error}"))?;
     if receipt != actual {
         return Err("connected Host running receipt is stale or forged".into());
@@ -90,11 +92,12 @@ fn connect_verified() -> Result<UnixStream, String> {
     // This command is intentionally a same-build route: a selected, upgraded, or replaced
     // executable must not inherit another build's receipt. After an update the
     // command on the PATH is still the old one, so the running program does it instead.
-    let connector = fs::metadata("/proc/self/exe")
+    let connector = process::program(std::process::id() as i32)
+        .and_then(|own| file_identity(&own))
         .map_err(|error| format!("cannot inspect bridge executable: {error}"))?;
-    if receipt.dev != connector.dev() || receipt.ino != connector.ino() {
+    if (receipt.dev, receipt.ino) != connector {
         if std::env::var_os(HANDED_OVER).is_none() {
-            return Err(hand_over(peer.pid, &receipt));
+            return Err(hand_over(peer, &receipt));
         }
         return Err("connected Host runs a different ottirid build".into());
     }
@@ -102,7 +105,7 @@ fn connect_verified() -> Result<UnixStream, String> {
     require_held_lock(&paths.root.join(PROFILE_LOCK), "profile lifecycle")?;
     require_held_lock(&paths.xdg_runtime.join(DAEMON_LOCK), "daemon lifecycle")?;
 
-    let still_actual = process_identity(peer.pid)
+    let still_actual = process_identity(peer)
         .map_err(|error| format!("cannot recheck connected Host: {error}"))?;
     if still_actual != actual {
         return Err("connected Host changed during verification".into());
@@ -116,24 +119,24 @@ const HANDED_OVER: &str = "OTTIRID_INTERNAL_BRIDGE";
 /// Become the bridge of the running Host, whose receipts were just verified. Returns only
 /// when that fails.
 fn hand_over(pid: i32, receipt: &ProcessIdentity) -> String {
-    use std::os::unix::process::CommandExt;
     let failed = |why: String| format!("connected Host runs a different ottirid build: {why}");
-    let program = match fs::read_link(format!("/proc/{pid}/exe")) {
+    let program = match process::program(pid).and_then(|path| files::canonical(&path)) {
         Ok(program) => program,
         Err(error) => return failed(error.to_string()),
     };
-    match fs::metadata(&program) {
-        Ok(found) if (found.dev(), found.ino()) == (receipt.dev, receipt.ino) => {}
+    match file_identity(&program) {
+        Ok(found) if found == (receipt.dev, receipt.ino) => {}
         _ => return failed("its program is gone".into()),
     }
-    let error = std::process::Command::new(program)
+    let mut bridge = std::process::Command::new(program);
+    bridge
         .args(std::env::args_os().skip(1))
-        .env(HANDED_OVER, "1")
-        .exec();
+        .env(HANDED_OVER, "1");
+    let error = process::replace(&mut bridge);
     failed(error.to_string())
 }
 
-fn proxy(stream: UnixStream) -> Result<(), String> {
+fn proxy(stream: Stream) -> Result<(), String> {
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(BANNER)
@@ -172,7 +175,7 @@ fn proxy(stream: UnixStream) -> Result<(), String> {
     input_result.and(output_result)
 }
 
-fn copy_output(mut stream: UnixStream) -> Result<(), String> {
+fn copy_output(mut stream: Stream) -> Result<(), String> {
     let mut stdout = io::stdout().lock();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -189,7 +192,7 @@ fn copy_output(mut stream: UnixStream) -> Result<(), String> {
 }
 
 /// Mark the connection as bridged: the Host must not take a remote Desktop for its own. The agent surface stays on the Host's own socket.
-fn copy_input(mut stream: &UnixStream) -> Result<(), String> {
+fn copy_input(mut stream: &Stream) -> Result<(), String> {
     let mut stdin = io::stdin().lock();
     let Some(frame) = read_frame(&mut stdin, MAX_FRAME_LEN)
         .map_err(|error| format!("invalid client frame: {error}"))?
@@ -241,53 +244,19 @@ struct ProcessIdentity {
     ino: u64,
 }
 
-struct PeerIdentity {
-    pid: i32,
-    uid: u32,
-}
-
-fn peer_identity(stream: &UnixStream) -> Result<PeerIdentity, String> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut length,
-        )
-    };
-    if result != 0 || length as usize != std::mem::size_of::<libc::ucred>() || cred.pid <= 0 {
-        return Err(format!(
-            "cannot identify connected Host: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    Ok(PeerIdentity {
-        pid: cred.pid,
-        uid: cred.uid,
-    })
-}
-
 fn process_identity(pid: i32) -> io::Result<ProcessIdentity> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let close = stat
-        .rfind(')')
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process stat"))?;
-    let start = stat[close + 1..]
-        .split_whitespace()
-        .nth(19)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing process start time"))?
-        .parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid process start time"))?;
-    let executable = fs::metadata(format!("/proc/{pid}/exe"))?;
+    let start = process::start(pid).ok_or(io::ErrorKind::NotFound)?;
+    let (dev, ino) = file_identity(&process::program(pid)?)?;
     Ok(ProcessIdentity {
         pid,
         start,
-        dev: executable.dev(),
-        ino: executable.ino(),
+        dev,
+        ino,
     })
+}
+
+fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
+    files::identity(&File::open(path)?)
 }
 
 fn read_receipt(path: &Path) -> Result<ProcessIdentity, String> {
@@ -355,30 +324,33 @@ fn read_pid(path: &Path) -> Result<i32, String> {
 fn open_private_file(path: &Path, label: &str) -> Result<File, String> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .no_follow()
         .open(path)
         .map_err(|error| format!("cannot open {label}: {error}"))?;
     let metadata = file
         .metadata()
         .map_err(|error| format!("cannot inspect {label}: {error}"))?;
-    let mode = metadata.permissions().mode() & 0o777;
-    if !metadata.file_type().is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || mode != 0o600
-    {
+    let access =
+        files::access_of(&file).map_err(|error| format!("cannot inspect {label}: {error}"))?;
+    if !metadata.is_file() || !access.ours || !access.private {
         return Err(format!("{label} is not an owner-only regular file"));
     }
     Ok(file)
 }
 
+/// A pipe has no file: who serves it is asked once it is connected.
+#[cfg(windows)]
+fn verify_socket_path(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn verify_socket_path(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("cannot inspect existing Host socket: {error}"))?;
-    let mode = metadata.permissions().mode() & 0o777;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || mode != 0o600
-    {
+    use std::os::unix::fs::FileTypeExt;
+    let inspected = |error| format!("cannot inspect existing Host socket: {error}");
+    let metadata = fs::symlink_metadata(path).map_err(inspected)?;
+    let access = files::access(path).map_err(inspected)?;
+    if !metadata.file_type().is_socket() || !access.ours || !access.private {
         return Err("existing Host socket is not an owner-only Unix socket".into());
     }
     Ok(())

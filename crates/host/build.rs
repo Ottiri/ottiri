@@ -32,5 +32,10 @@ fn main() {
         "cargo:rustc-link-search=native={}",
         prefix.join("lib").display()
     );
-    println!("cargo:rustc-link-lib=static=ghostty-vt");
+    // There, the usual name is the import library of the DLL.
+    let library = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => "ghostty-vt-static",
+        _ => "ghostty-vt",
+    };
+    println!("cargo:rustc-link-lib=static={library}");
 }

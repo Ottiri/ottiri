@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/artifact-view", "crates/release", "crates/core", "crates/protocol", "crates/host", "crates/hostlink", "crates/buildinfo"]
+members = ["crates/platform", "crates/artifact-view", "crates/release", "crates/core", "crates/protocol", "crates/host", "crates/hostlink", "crates/buildinfo"]
 exclude = ["apps", "services", "tools"]
 resolver = "2"
 

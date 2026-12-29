@@ -87,7 +87,12 @@ fn bounds(position: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Rect {
     )
 }
 
+/// Nothing reads the terminal of a window here yet.
+#[cfg(not(target_os = "linux"))]
+pub fn attach(_: &impl Accessible) {}
+
 /// Publish the window's terminal over AT-SPI. Call [`Accessible::changed`] after a redraw.
+#[cfg(target_os = "linux")]
 pub fn attach(ui: &impl Accessible) {
     let handler = || Handler(ui.as_weak());
     let adapter = Rc::new(RefCell::new(accesskit_unix::Adapter::new(

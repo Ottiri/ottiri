@@ -189,10 +189,7 @@ pub fn prepare(
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "state path has no parent"))?;
-    let mut db = fs::DirBuilder::new();
-    db.recursive(true);
-    std::os::unix::fs::DirBuilderExt::mode(&mut db, 0o700);
-    db.create(dir)?;
+    crate::paths::create_private_dirs(dir)?;
     let file = StateFile {
         version: STATE_VERSION,
         terminals: list.to_vec(),
@@ -205,7 +202,7 @@ pub fn prepare(
     let tmp = path.with_file_name(tmp_name);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    crate::paths::private_file(&mut opts);
     let written = opts.open(&tmp).and_then(|mut f| {
         f.write_all(&json)?;
         f.sync_all()
@@ -256,7 +253,7 @@ impl Prepared {
         {
             let synced = before_sync().and_then(|()| {
                 if let Some(dir) = self.path.parent() {
-                    fs::File::open(dir)?.sync_all()?;
+                    ottiri_platform::files::sync_dir(dir)?;
                 }
                 Ok(())
             });

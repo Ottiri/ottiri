@@ -99,7 +99,7 @@ fn create_drop(
         let path = dir.join(format!("{}-{}-{}", ts, next_id(), name));
         let mut o = fs::OpenOptions::new();
         o.write(true).create_new(true);
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        crate::paths::private_file(&mut o);
         match o.open(&path) {
             Ok(f) => break (path, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
@@ -124,16 +124,14 @@ pub fn dropped_file(ctx: &HostCtx, path: &str) -> Option<PathBuf> {
         return None;
     }
     let regular = |p: &Path| {
-        fs::symlink_metadata(p).is_ok_and(|m| {
-            let single = std::os::unix::fs::MetadataExt::nlink(&m) == 1;
-            m.file_type().is_file() && single
-        })
+        let single = ottiri_platform::files::names(p).is_ok_and(|names| names == 1);
+        single && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
     };
     if !regular(p) {
         return None;
     }
-    let canon = fs::canonicalize(p).ok()?;
-    let dir = fs::canonicalize(drop_dir(ctx)).ok()?;
+    let canon = ottiri_platform::files::canonical(p).ok()?;
+    let dir = ottiri_platform::files::canonical(drop_dir(ctx)).ok()?;
     (canon.parent() == Some(dir.as_path()) && regular(&canon)).then_some(canon)
 }
 
@@ -160,7 +158,7 @@ pub fn sweep_dropped_in(
     now: SystemTime,
     keep: &dyn Fn(&Path) -> bool,
 ) {
-    let Ok(dir) = fs::canonicalize(dir) else {
+    let Ok(dir) = ottiri_platform::files::canonical(dir) else {
         return;
     };
     let Ok(entries) = fs::read_dir(&dir) else {

@@ -6,6 +6,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+ottiri-platform = { path = "../platform" }
 ottiri-protocol = { path = "../protocol" }
 # Where the Host keeps its state.
 ottiri-profile = { path = "../../apps/desktop/profile" }

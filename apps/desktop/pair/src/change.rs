@@ -1,16 +1,16 @@
 //! Which builds lie on this computer, and the move of a profile's Host to a newer one or back.
 use crate::startup;
 use anyhow::{Context, Result, bail, ensure};
+use ottiri_platform::{
+    files,
+    process::{self, Handle},
+};
 use ottiri_protocol::build::{BuildId, scan_stamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::MetadataExt, process::CommandExt},
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -87,20 +87,13 @@ fn descends(root: &Path, now: &str, old: &str) -> bool {
     false
 }
 
-/// Whether only this user, or the system, can have put `path` there.
-fn trusted(path: &Path) -> bool {
-    // SAFETY: geteuid takes no pointers and has no preconditions.
-    let user = unsafe { libc::geteuid() };
-    fs::metadata(path)
-        .is_ok_and(|meta| (meta.uid() == user || meta.uid() == 0) && meta.mode() & 0o022 == 0)
-}
-
 pub fn pair(folder: &Path) -> Option<Pair> {
-    let folder = folder.canonicalize().ok()?;
-    let host = folder.join("ottirid");
-    let program = folder.join("ottiri");
+    let folder = files::canonical(folder).ok()?;
+    let host = folder.join(crate::HOST);
+    let program = folder.join(crate::WINDOW);
     let window = program.exists();
-    (trusted(&folder) && trusted(&host) && (!window || trusted(&program))).then_some(())?;
+    (files::trusted(&folder) && files::trusted(&host) && (!window || files::trusted(&program)))
+        .then_some(())?;
     let build = build_of(&host)?;
     Some(Pair {
         folder,
@@ -131,7 +124,7 @@ pub fn is_newer(build: &BuildId, old: &BuildId) -> bool {
 
 fn with_digest(pairs: &[Pair], digest: &str) -> Option<Pair> {
     let mut pairs = pairs.iter();
-    let is = |pair: &&Pair| self::digest(&pair.folder.join("ottirid")).as_deref() == Some(digest);
+    let is = |pair: &&Pair| self::digest(&pair.folder.join(crate::HOST)).as_deref() == Some(digest);
     pairs.find(is).cloned()
 }
 
@@ -144,7 +137,7 @@ pub fn look(root: &Path, user: bool) -> Builds {
     let pairs = own.map(|own| {
         let mut pairs = beside(own);
         // The window's own pair counts also when others could write to it.
-        pairs.extend(build_of(&own.join("ottirid")).map(|build| Pair {
+        pairs.extend(build_of(&own.join(crate::HOST)).map(|build| Pair {
             folder: own.to_owned(),
             build,
             window: true,
@@ -154,10 +147,10 @@ pub fn look(root: &Path, user: bool) -> Builds {
     let pairs = pairs.unwrap_or_default();
     // The Host that runs, or the one that would.
     let running = startup::endpoint(root, user).ok();
-    let running = running.and_then(|(pid, _)| build_of(Path::new(&format!("/proc/{pid}/exe"))));
+    let running = running.and_then(|(pid, _)| build_of(&process::program(pid as i32).ok()?));
     let host = running.or_else(|| Some(with_digest(&pairs, pinned.as_deref()?)?.build));
     Builds {
-        window: own.and_then(|own| build_of(&own.join("ottirid"))),
+        window: own.and_then(|own| build_of(&own.join(crate::HOST))),
         before: from.and_then(|from| with_digest(&pairs, &from)),
         // The last of several copies is the window's own.
         newest: pairs
@@ -192,7 +185,7 @@ pub fn rightful(root: &Path, user: bool) -> Result<Option<PathBuf>> {
             &now[..now.len().min(12)]
         );
     }
-    Ok(found.map(|pair| pair.folder.join("ottiri")))
+    Ok(found.map(|pair| pair.folder.join(crate::WINDOW)))
 }
 
 /// The Host that belongs to this profile when it is not this one: an update moved the profile
@@ -206,60 +199,28 @@ pub fn successor(root: &Path) -> Option<PathBuf> {
     Some(
         with_digest(&beside(host.parent()?), &now)?
             .folder
-            .join("ottirid"),
+            .join(crate::HOST),
     )
 }
 
-/// A process, held by a descriptor that no other process can take over.
-struct Process(OwnedFd);
-
-impl Process {
-    fn open(pid: u32) -> Result<Self> {
-        // SAFETY: pidfd_open takes two integers and returns a new descriptor or -1.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-        ensure!(fd >= 0, "the Host is gone");
-        // SAFETY: the call just returned this descriptor and nothing else owns it.
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd as i32) }))
-    }
-
-    fn signal(&self, signal: i32) -> bool {
-        // SAFETY: a valid pidfd, no signal info and no flags.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.0.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        sent == 0
-    }
-
-    /// Whether it ends within `wait`.
-    fn ended(&self, wait: Duration) -> bool {
-        let mut poll = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid pollfd that lives through the call.
-        unsafe { libc::poll(&mut poll, 1, wait.as_millis() as i32) == 1 }
-    }
+fn open(pid: u32) -> Result<Handle> {
+    Handle::open(pid as i32).context("the Host is gone")
 }
 
 /// The running Host of this profile.
 struct Running {
     pid: u32,
-    process: Process,
+    process: Handle,
     program: PathBuf,
 }
 
 impl Running {
     fn of(root: &Path, user: bool) -> Result<Self> {
         let (pid, _) = startup::endpoint(root, user)?;
-        let process = Process::open(pid)?;
-        let program = fs::read_link(format!("/proc/{pid}/exe"))?;
+        let process = open(pid)?;
+        let program = process::program(pid as i32)?;
+        // On Linux that path is a link, which ends with the process.
+        let program = fs::read_link(&program).unwrap_or(program);
         // The number can have been given to another process before it was opened.
         ensure!(startup::endpoint(root, user)?.0 == pid, "the Host changed");
         ensure!(
@@ -277,24 +238,18 @@ impl Running {
     /// Whether this program runs in one of its sessions, and would end with it. In the
     /// background of a shell its parent can be gone, but it stays in the shell's session.
     fn holds_us(&self) -> bool {
-        // SAFETY: no pointers and no preconditions.
-        let leader = unsafe { libc::getsid(0) } as u32;
-        let left = !Path::new(&format!("/proc/{leader}")).exists();
+        let leader = process::session_leader();
+        let left = leader.is_none_or(|leader| process::facts(leader).is_none());
         self.started(std::process::id())
-            || self.started(leader)
+            || leader.is_some_and(|leader| self.started(leader as u32))
             || (left && std::env::var_os("OTTIRI_TERMINAL_ID").is_some())
     }
 
     /// Whether the process descends from this Host.
     fn started(&self, mut pid: u32) -> bool {
         while pid > 1 && pid != self.pid {
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            // The name of a process can hold anything, also brackets.
-            let parent = stat
-                .rsplit(')')
-                .next()
-                .and_then(|rest| rest.split_whitespace().nth(1));
-            pid = parent.and_then(|pid| pid.parse().ok()).unwrap_or(0);
+            let parent = process::facts(pid as i32).map(|it| it.parent);
+            pid = parent.and_then(|pid| pid.try_into().ok()).unwrap_or(0);
         }
         pid == self.pid
     }
@@ -302,7 +257,7 @@ impl Running {
     /// Ask it to stop, as a logout does. It ends its sessions and keeps their records.
     fn stop(&self) -> Result<()> {
         ensure!(
-            self.process.signal(libc::SIGTERM),
+            self.process.ask_to_end(),
             "Nothing was changed: the Host cannot be stopped"
         );
         ensure!(
@@ -336,7 +291,10 @@ fn run(program: &Path, args: &[&str], root: Option<&Path>, other: Option<&Path>)
 /// Move the profile's Host to `pair`. When this fails, the old Host runs again. Its sessions
 /// are started again in both cases.
 pub fn change(root: &Path, user: bool, pair: &Pair, way: Way) -> Result<()> {
-    let (host, window) = (pair.folder.join("ottirid"), pair.folder.join("ottiri"));
+    let (host, window) = (
+        pair.folder.join(crate::HOST),
+        pair.folder.join(crate::WINDOW),
+    );
     // What cannot even start must not cost a running session.
     if pair.window {
         run(&window, &["--help"], None, None)
@@ -373,7 +331,7 @@ pub fn change(root: &Path, user: bool, pair: &Pair, way: Way) -> Result<()> {
             near.push(pair.clone());
             let found = with_digest(&near, &now);
             let found = found.with_context(|| format!("Nothing was changed: {why:#}"))?;
-            found.folder.join("ottirid")
+            found.folder.join(crate::HOST)
         }
     };
     // Always the newer of both programs moves the profile, in either direction.
@@ -469,7 +427,7 @@ pub fn begin_trial(root: &Path, from: &Path, to: &Path, ring: bool) -> Result<()
     file.write_all(&serde_json::to_vec(&trial)?)?;
     file.sync_all()?;
     fs::rename(&part, state.join(TRIAL))?;
-    fs::File::open(&state)?.sync_all()?;
+    files::sync_dir(&state)?;
     Ok(())
 }
 
@@ -516,10 +474,8 @@ fn hold(root: &Path, wait: Duration) -> Result<Option<(fs::File, Trial)>> {
         }
     }
     // Whoever held it may have ended it meanwhile.
-    let same = fs::metadata(&path).is_ok_and(|now| {
-        file.metadata()
-            .is_ok_and(|held| (held.dev(), held.ino()) == (now.dev(), now.ino()))
-    });
+    let number = |file: &fs::File| files::identity(file).ok();
+    let same = fs::File::open(&path).is_ok_and(|now| number(&now) == number(&file));
     if !same {
         return Ok(None);
     }
@@ -585,7 +541,7 @@ pub fn settle(root: &Path) -> Option<PathBuf> {
 /// which is known to work. When the new one does not come up, stop it, move the profile
 /// back and start this one again. `ready` is called once nothing can be missed any more.
 pub fn watch(root: &Path, user: bool, pid: u32, ready: impl FnOnce()) -> Result<()> {
-    let process = Process::open(pid)?;
+    let process = open(pid)?;
     let held = hold(root, Duration::ZERO)?;
     let (lock, trial) = held.context("no update is on trial")?;
     ready();
@@ -622,9 +578,9 @@ pub fn watch(root: &Path, user: bool, pid: u32, ready: impl FnOnce()) -> Result<
         return Ok(());
     }
     if !process.ended(Duration::ZERO) {
-        process.signal(libc::SIGTERM);
+        process.ask_to_end();
         if !process.ended(STOP) {
-            process.signal(libc::SIGKILL);
+            process.kill();
             process.ended(STOP);
         }
     }
@@ -670,7 +626,15 @@ pub fn reopen(root: &Path, user: bool, window: &Path) -> anyhow::Error {
     if user {
         command.arg("--user-shell-env");
     }
-    command.arg("--profile").arg(root).exec().into()
+    command.arg("--profile").arg(root);
+    #[cfg(unix)]
+    return std::os::unix::process::CommandExt::exec(&mut command).into();
+    // A program cannot become another one there.
+    #[cfg(windows)]
+    match command.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(error) => error.into(),
+    }
 }
 
 #[cfg(test)]

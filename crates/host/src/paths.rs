@@ -72,7 +72,6 @@ fn endpoint_path(home: &Path) -> PathBuf {
 /// private temp file and renamed over `path`, in a private directory.
 pub fn write_endpoint(path: &Path, pid: u32, socket: &Path) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
     if let Some(dir) = path.parent() {
         ensure_private_dir(dir)?;
     }
@@ -88,7 +87,7 @@ pub fn write_endpoint(path: &Path, pid: u32, socket: &Path) -> io::Result<()> {
         )
         .open(&tmp)?;
         let mut body = format!("{pid}\n").into_bytes();
-        body.extend_from_slice(socket.as_os_str().as_bytes());
+        body.extend_from_slice(socket.as_os_str().as_encoded_bytes());
         body.push(b'\n');
         f.write_all(&body)?;
         f.sync_all()?;
@@ -103,7 +102,6 @@ pub fn write_endpoint(path: &Path, pid: u32, socket: &Path) -> io::Result<()> {
 /// The pid and socket an endpoint record names (`<pid>\n<socket>\n`); `None` when missing
 /// or malformed.
 pub fn read_endpoint(path: &Path) -> Option<(u32, PathBuf)> {
-    use std::os::unix::ffi::OsStrExt;
     let raw = std::fs::read(path).ok()?;
     if raw.len() > 4096 {
         return None;
@@ -115,7 +113,7 @@ pub fn read_endpoint(path: &Path) -> Option<(u32, PathBuf)> {
         .parse()
         .ok()?;
     let sock = lines.next().filter(|l| !l.is_empty())?;
-    let sock = PathBuf::from(std::ffi::OsStr::from_bytes(sock));
+    let sock = PathBuf::from(ottiri_platform::files::name_from(sock.to_vec())?);
     (pid > 1 && sock.is_absolute()).then_some((pid, sock))
 }
 
@@ -174,23 +172,8 @@ pub fn hold_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
 /// Owner-only files and directories.
 pub use ottiri_core::paths::{ensure_private_dir, private_file};
 
-const SUN_PATH_MAX: usize = 108;
-
-/// `sun_path` holds the path plus a NUL; a longer one fails with an unhelpful error later.
-pub fn check_endpoint(p: &Path) -> io::Result<()> {
-    let len = p.as_os_str().len();
-    if len >= SUN_PATH_MAX {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "socket path is {len} bytes, the limit is {}: {}",
-                SUN_PATH_MAX - 1,
-                p.display()
-            ),
-        ));
-    }
-    Ok(())
-}
+/// A longer path fails with an unhelpful error later.
+pub use ottiri_platform::local::check_path as check_endpoint;
 
 #[cfg(test)]
 mod tests {

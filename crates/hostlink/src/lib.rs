@@ -27,7 +27,7 @@ pub use access::HostAccess;
 pub use cancel::CancelToken;
 pub use config::{HostConfig, HOST_ID_PATTERN, LOCAL_HOST_ID};
 pub use conversation::{ConversationSink, ConversationUpdate};
-pub use dial::UnixSocketDialer;
+pub use dial::LocalDialer;
 pub use dial::{connect_local, Connection, DialError, Dialed, Dialer, LocalStream};
 pub use errors::{HostError, HostErrorCode, HostErrorHint, RightsError};
 pub use handle::{HostHandle, TermSink};

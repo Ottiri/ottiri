@@ -494,7 +494,10 @@ fn same_dir(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (
+        ottiri_platform::files::canonical(a),
+        ottiri_platform::files::canonical(b),
+    ) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }

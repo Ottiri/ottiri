@@ -8,15 +8,12 @@ use crate::{
     change::{build_of, digest, pair},
     feed::{PROGRAM_MAX, Program},
 };
+use ottiri_platform::files::{self, Open};
 use ottiri_protocol::build::BuildId;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
@@ -74,7 +71,7 @@ fn beside(own: &Path, build: &BuildId) -> Result<PathBuf, String> {
         Some(dirty) => format!("{}-{dirty}", build.commit),
         None => build.commit.clone(),
     };
-    let commit = build_of(&own.join("ottirid")).map(|build| build.commit);
+    let commit = build_of(&own.join(PROGRAMS[0])).map(|build| build.commit);
     let nested = above
         .file_name()
         .and_then(|name| name.to_str())
@@ -101,23 +98,13 @@ pub fn describe(folder: &Path, window: bool) -> io::Result<Vec<Program>> {
         .collect()
 }
 
-fn sync(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
-}
-
 /// What a Host needs to write while it changes to another build, and some more.
 const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Whether `bytes` fit on the disk of `folder`, and a Host still has room to work.
 pub fn room(folder: &Path, bytes: u64) -> Result<(), String> {
-    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    // SAFETY: statvfs is plain numbers, for which zero is valid.
-    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid path and a valid place for the answer, both only used in the call.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut disk) } != 0 {
-        return Err(io::Error::last_os_error().to_string());
-    }
-    if disk.f_bavail * disk.f_frsize < bytes + SPARE {
+    let free = files::free_space(folder).map_err(|error| error.to_string())?;
+    if free < bytes + SPARE {
         return Err(format!(
             "there is not enough free space at {}",
             folder.display()
@@ -149,18 +136,11 @@ impl Place {
             .ok_or("no folder for the new build")?
             .to_owned();
         let failed = |error: io::Error| format!("cannot write in {}: {error}", above.display());
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o755)
-            .create(&above)
-            .map_err(failed)?;
+        files::create_program_dirs(&above).map_err(failed)?;
         sweep(&above);
         room(&above, programs.iter().map(|program| program.size).sum())?;
         let part = above.join(format!("{PART}{}", Uuid::new_v4().simple()));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&part)
-            .map_err(failed)?;
+        files::create_private_dir(&part).map_err(failed)?;
         let mut place = Self {
             part,
             target,
@@ -174,7 +154,7 @@ impl Place {
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o700)
+                .program()
                 .open(place.part.join(&program.name))
                 .map_err(failed)?;
             place.programs.push(Written {
@@ -226,12 +206,8 @@ impl Place {
         }
         runs(&host)?;
         let failed = |error: io::Error| format!("cannot save the new build: {error}");
-        sync(&self.part).map_err(failed)?;
-        fs::set_permissions(
-            &self.part,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .map_err(failed)?;
+        files::sync_dir(&self.part).map_err(failed)?;
+        files::open_program_dir(&self.part).map_err(failed)?;
         if let Err(error) = fs::rename(&self.part, &self.target) {
             // Something has that name. It counts when it is the same, whoever put it there.
             let same = PROGRAMS.iter().all(|name| {
@@ -246,7 +222,7 @@ impl Place {
             }
         }
         if let Some(above) = self.target.parent() {
-            sync(above).map_err(failed)?;
+            files::sync_dir(above).map_err(failed)?;
         }
         Ok(self.target.clone())
     }

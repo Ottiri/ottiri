@@ -1,5 +1,6 @@
 //! Properties of ending what a crashed Daemon left that fixed bugs left behind.
 
+use super::super::side_by_side;
 use super::*;
 use proptest::prelude::*;
 use std::os::unix::process::CommandExt;

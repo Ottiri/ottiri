@@ -211,10 +211,26 @@ pub(crate) enum Seen {
 /// leader started it with `setsid`; the session lives on, and its id stays reserved, while
 /// any process of it runs, also after the leader ended), or a Terminal's leader is among its
 /// ancestors (a process that left the session with its own `setsid`).
+#[cfg(unix)]
 pub(crate) fn seen(reg: &Registry, pid: u32) -> Seen {
     observe_with(reg, pid, &stat_fields)
 }
 
+/// The listed Terminal whose Job holds process `pid`.
+#[cfg(windows)]
+pub(crate) fn seen(reg: &Registry, pid: u32) -> Seen {
+    let mut seen = Seen::Outside;
+    for t in reg.terminals.values() {
+        match t.group().map(|job| job.holds(pid as i32)) {
+            Some(Ok(true)) => return Seen::In(t.clone()),
+            Some(Err(_)) => seen = Seen::Unknown,
+            _ => {}
+        }
+    }
+    seen
+}
+
+#[cfg(unix)]
 fn observe_with(reg: &Registry, pid: u32, stat: &dyn Fn(u32) -> Option<Stat>) -> Seen {
     let sessions: Vec<(u32, &Arc<Terminal>)> = reg
         .terminals
@@ -260,32 +276,25 @@ fn observe_with(reg: &Registry, pid: u32, stat: &dyn Fn(u32) -> Option<Stat>) ->
     Seen::Unknown
 }
 
-/// What `/proc/<pid>/stat` says about a process's place.
+/// A process's place.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub parent: u32,
     pub session: u32,
 }
 
-/// `/proc/<pid>/stat` as bytes: the fields after the command name (which may hold spaces,
-/// parentheses and bytes that are not UTF-8).
+#[cfg(unix)]
 fn stat_fields(pid: u32) -> Option<Stat> {
-    parse_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
-}
-
-pub(crate) fn parse_stat(b: &[u8]) -> Option<Stat> {
-    let close = b.iter().rposition(|&c| c == b')')?;
-    let rest = std::str::from_utf8(&b[close + 1..]).ok()?;
-    // state ppid pgrp session …
-    let f: Vec<&str> = rest.split_ascii_whitespace().collect();
+    let facts = ottiri_platform::process::facts(pid.try_into().ok()?)?;
     Some(Stat {
-        parent: f.get(1)?.parse().ok()?,
-        session: f.get(3)?.parse().ok()?,
+        parent: facts.parent.try_into().ok()?,
+        session: facts.session.try_into().ok()?,
     })
 }
 
 /// The session id of process `pid`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn session_of(pid: u32) -> Option<u32> {
     stat_fields(pid).map(|s| s.session)
 }
@@ -339,7 +348,7 @@ pub(crate) fn resolve_id(ids: &[Uuid], name: &str) -> Result<Uuid, AgentError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -352,6 +361,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "rights_caller_properties.rs"]
 mod properties;

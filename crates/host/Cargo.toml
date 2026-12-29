@@ -27,6 +27,7 @@ ottiri-hostlink = { path = "../hostlink" }
 base64 = "=0.22.1"
 sha2 = "=0.10.9"
 ottiri-core = { path = "../core" }
+ottiri-platform = { path = "../platform" }
 ottiri-protocol = { path = "../protocol", features = ["relay-client"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

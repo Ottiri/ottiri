@@ -179,6 +179,7 @@ pub fn hash_file(p: &Path) -> Result<String, String> {
 fn open_regular(p: &Path) -> Result<(File, fs::Metadata), String> {
     let mut o = fs::OpenOptions::new();
     o.read(true);
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK);
     let f = o
         .open(p)
@@ -530,17 +531,12 @@ impl Uploads {
         }
         // Permissions through the handle, never by path: an existing target's (so `+x`
         // survives a replace), else 0644.
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perms = match fs::metadata(&target) {
-                Ok(m) if clash == OnClash::Replace => m.permissions(),
-                _ => fs::Permissions::from_mode(0o644),
-            };
-            let out = s.out.as_ref().expect("checked above");
-            out.file()
-                .set_permissions(perms)
-                .map_err(|err| Fail::Abort(format!("Failed to set permissions: {err}")))?;
+        let file = s.out.as_ref().expect("checked above").file();
+        match fs::metadata(&target) {
+            Ok(m) if clash == OnClash::Replace => file.set_permissions(m.permissions()),
+            _ => files::make_usual(file),
         }
+        .map_err(|err| Fail::Abort(format!("Failed to set permissions: {err}")))?;
         if e.aborted.load(Ordering::SeqCst) {
             return Err(Fail::Keep(format!("{UPLOAD_UNKNOWN}: {id}")));
         }
@@ -585,7 +581,7 @@ impl Uploads {
         };
         if let Some(parent) = published.parent() {
             // Best effort: the rename is durable once the directory is.
-            let _ = File::open(parent).and_then(|d| d.sync_all());
+            let _ = ottiri_platform::files::sync_dir(parent);
         }
         s.done = true;
         s.out = None;
@@ -750,7 +746,7 @@ fn exists(p: &Path) -> bool {
 fn replace_target(p: &Path) -> Result<PathBuf, String> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_symlink() => {
-            let t = fs::canonicalize(p)
+            let t = ottiri_platform::files::canonical(p)
                 .map_err(|e| format!("Failed to resolve {}: {e}", p.display()))?;
             if t.is_dir() {
                 return Err(format!("is a directory: {}", p.display()));
@@ -811,7 +807,7 @@ fn create_part(
         let p = dir.join(format!(".{base}{PART_MARK}{}", next_id()));
         let mut o = fs::OpenOptions::new();
         o.write(true).create_new(true);
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        crate::paths::private_file(&mut o);
         match o.open(&p) {
             Ok(f) => return Ok((p, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -847,12 +843,19 @@ fn sweep_stale_parts(dir: &Path, live: &HashSet<PathBuf>, now: SystemTime) {
 /// The part path still names the file this upload has open (not a symlink or another file
 /// put there since).
 fn verify_part(part: &Path, f: &File) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    let open = f
-        .metadata()
-        .map_err(|e| format!("Failed to stat the part file: {e}"))?;
-    let at = fs::symlink_metadata(part).map_err(|e| format!("the part file is gone: {e}"))?;
-    if at.file_type().is_symlink() || at.dev() != open.dev() || at.ino() != open.ino() {
+    let open = files::identity(f).map_err(|e| format!("Failed to stat the part file: {e}"))?;
+    let mut options = fs::OpenOptions::new();
+    let at = files::Open::no_follow(options.read(true))
+        .open(part)
+        .and_then(|at| Ok((at.metadata()?.is_file(), files::identity(&at)?)));
+    if at
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(format!("the part file is gone: {}", part.display()));
+    }
+    // What cannot be opened, such as a link, is not the file either.
+    if at.ok() != Some((true, open)) {
         return Err(format!("the part file was replaced: {}", part.display()));
     }
     Ok(())
@@ -864,35 +867,7 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     noreplace_with(from, to, &native_noreplace, &|a, b| fs::hard_link(a, b))
 }
 
-/// Whether the native no-clobber rename ran (`Ok(false)`: the filesystem lacks it).
-fn native_noreplace(from: &Path, to: &Path) -> io::Result<bool> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| {
-        CString::new(p.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
-    };
-    let (a, b) = (c(from)?, c(to)?);
-    // SAFETY: two valid NUL-terminated paths; renameat2 reads them only.
-    let r = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        return Ok(true);
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) => Ok(false),
-        _ => Err(e),
-    }
-}
+use ottiri_platform::files::{self, rename_new as native_noreplace};
 
 /// How a filesystem without hard links refuses one.
 const NO_LINKS: [i32; 5] = [
@@ -1102,9 +1077,7 @@ fn download_into<E: Display>(
         return Ok(None);
     }
     if !private {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o644))
-            .map_err(write_err)?;
+        files::make_usual(file).map_err(write_err)?;
     }
     file.sync_all().map_err(write_err)?;
     Ok(Some((offset, version_of(&hash))))

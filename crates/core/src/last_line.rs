@@ -5,6 +5,7 @@ use crate::chat::{self, ChatAgent};
 use crate::ctx::HostCtx;
 use crate::paths::stays_inside;
 use crate::{claude, codex};
+use ottiri_platform::files;
 use ottiri_protocol::msg::{ChatEntry, ChatItem, LastLine, Speaker, LAST_LINE_MAX_CHARS};
 use ottiri_protocol::LaunchSpec;
 use serde_json::Value;
@@ -209,8 +210,8 @@ pub(crate) fn open_confined(root: &Path, path: &Path) -> Option<File> {
         }
     });
     let f = open_no_follow(path)?;
-    let canon = fs::canonicalize(path).ok()?;
-    let real_root = fs::canonicalize(root).ok()?;
+    let canon = ottiri_platform::files::canonical(path).ok()?;
+    let real_root = ottiri_platform::files::canonical(root).ok()?;
     if !canon.starts_with(&real_root) {
         return None;
     }
@@ -222,11 +223,7 @@ pub(crate) fn open_confined(root: &Path, path: &Path) -> Option<File> {
 /// the open never blocks (a FIFO).
 pub(crate) fn open_no_follow(path: &Path) -> Option<File> {
     let mut o = fs::OpenOptions::new();
-    o.read(true);
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
+    files::Open::no_follow(o.read(true));
     let f = o.open(path).ok()?;
     let m = f.metadata().ok()?;
     (m.file_type().is_file() && !m.file_type().is_symlink()).then_some(f)
@@ -235,9 +232,7 @@ pub(crate) fn open_no_follow(path: &Path) -> Option<File> {
 /// What identifies an open file on its machine: device and inode, or volume serial number
 /// and file index.
 pub(crate) fn file_id(f: &File) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let m = f.metadata().ok()?;
-    Some((m.dev(), m.ino()))
+    files::identity(f).ok()
 }
 
 /// One line of display text: control characters count as whitespace, whitespace runs

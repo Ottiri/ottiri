@@ -3081,21 +3081,9 @@ mod native_transport {
     }
     /// The process at the other end of a broker stream, when the platform tells it.
     fn peer_process(stream: &Stream) -> Option<u32> {
-        {
-            use std::os::fd::AsRawFd;
-            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-            let r = unsafe {
-                libc::getsockopt(
-                    stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_PEERCRED,
-                    (&mut cred as *mut libc::ucred).cast(),
-                    &mut len,
-                )
-            };
-            (r == 0 && cred.pid > 0).then_some(cred.pid as u32)
-        }
+        ottiri_platform::local::peer(stream)
+            .ok()
+            .map(|peer| peer.pid)
     }
     fn serve_stream(
         broker: &Arc<Broker>,

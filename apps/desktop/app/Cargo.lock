@@ -3399,6 +3399,7 @@ dependencies = [
  "ottiri-client",
  "ottiri-hostlink",
  "ottiri-pair",
+ "ottiri-platform",
  "ottiri-profile",
  "ottiri-protocol",
  "ottiri-terminal",
@@ -3432,6 +3433,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "ottiri-platform",
  "ottiri-protocol",
  "serde_json",
  "uuid",
@@ -3445,6 +3447,7 @@ dependencies = [
  "dirs",
  "libc",
  "md5",
+ "ottiri-platform",
  "ottiri-profile",
  "ottiri-protocol",
  "portable-pty",
@@ -3464,6 +3467,7 @@ dependencies = [
  "base64 0.22.1",
  "libc",
  "ottiri-core",
+ "ottiri-platform",
  "ottiri-protocol",
  "serde",
  "serde_json",
@@ -3479,6 +3483,7 @@ dependencies = [
  "anyhow",
  "libc",
  "ottiri-client",
+ "ottiri-platform",
  "ottiri-profile",
  "ottiri-protocol",
  "ottiri-release",
@@ -3491,8 +3496,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ottiri-platform"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ottiri-profile"
 version = "0.1.0"
+dependencies = [
+ "ottiri-platform",
+]
 
 [[package]]
 name = "ottiri-protocol"
@@ -3512,6 +3528,7 @@ dependencies = [
  "tungstenite",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
 ]

@@ -6,8 +6,8 @@ use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::ServerHandle;
 use ottiri_hostlink::dial::{connect_local, CONNECT_TIMEOUT};
 use ottiri_hostlink::{
-    CancelToken, DialError, Dialed, Dialer, HostConfig, HostError, HostHandle, HostStatus, Manager,
-    ManagerConfig, Observer, Routes, StatusKind, TermSink, UnixSocketDialer,
+    CancelToken, DialError, Dialed, Dialer, HostConfig, HostError, HostHandle, HostStatus,
+    LocalDialer, Manager, ManagerConfig, Observer, Routes, StatusKind, TermSink,
 };
 use ottiri_protocol::msg::{OpenSpec, TerminalInfo};
 use serde_json::{Map, Value};
@@ -422,7 +422,7 @@ pub struct SocketRoutes {
 
 impl Routes for SocketRoutes {
     fn dialer(&self, cfg: &HostConfig) -> Box<dyn Dialer> {
-        Box::new(UnixSocketDialer {
+        Box::new(LocalDialer {
             path: self.paths[&cfg.id].clone(),
         })
     }

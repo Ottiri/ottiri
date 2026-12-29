@@ -194,13 +194,20 @@ fn run() -> i32 {
     serve(root, user)
 }
 
+/// Windows tells nobody the environment of another program.
+#[cfg(windows)]
+fn take_environment(_: u32) -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// Take over the environment that the Host with this process ID was started with.
+#[cfg(unix)]
 fn take_environment(pid: u32) -> anyhow::Result<()> {
-    use std::os::unix::ffi::OsStringExt;
-    let bytes = std::fs::read(format!("/proc/{pid}/environ"))?;
-    let all: Vec<(OsString, OsString)> = bytes
-        .split(|&byte| byte == 0)
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let all: Vec<(OsString, OsString)> = ottiri_platform::process::environment(pid as i32)?
+        .iter()
         .filter_map(|pair| {
+            let pair = pair.as_bytes();
             let at = pair.iter().position(|&byte| byte == b'=')?;
             let text = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
             Some((text(&pair[..at]), text(&pair[at + 1..])))
@@ -251,7 +258,6 @@ fn serve(root: PathBuf, user: bool) -> i32 {
     };
     prepared.daemon_environment().apply_to_current_process();
 
-    use std::os::unix::process::CommandExt;
     let executable = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
@@ -275,9 +281,25 @@ fn serve(root: PathBuf, user: bool) -> i32 {
         };
     }
     write_original_environment(&mut command, &original);
-    let error = command.exec();
-    eprintln!("ottirid: cannot enter daemon: {error}");
-    1
+    // The program that takes this place locks the profile itself.
+    drop(prepared);
+    // Another process would not be the Host that a window started and waits for.
+    #[cfg(windows)]
+    {
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        start(root, user, original)
+    }
+    #[cfg(unix)]
+    {
+        let error = ottiri_platform::process::replace(&mut command);
+        eprintln!("ottirid: cannot enter daemon: {error}");
+        1
+    }
 }
 
 /// Pair this profile's Host as a standalone Ring member with its own new identity: shows a
@@ -463,17 +485,13 @@ fn start(root: PathBuf, user: bool, original: OriginalEnvironment) -> i32 {
 }
 
 fn write_host_identity(paths: &ottiri_profile::ProfilePaths) -> std::io::Result<()> {
+    use ottiri_platform::files::{self, Open as _};
     use std::io::Write;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let executable = std::fs::metadata("/proc/self/exe")?;
-    let body = format!(
-        "{} {} {}\n",
-        std::process::id(),
-        executable.dev(),
-        executable.ino()
-    );
+    let own = ottiri_platform::process::program(std::process::id() as i32)?;
+    let (volume, number) = files::identity(&std::fs::File::open(own)?)?;
+    let body = format!("{} {volume} {number}\n", std::process::id());
     let receipt = paths.xdg_state.join("host.identity");
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -485,14 +503,14 @@ fn write_host_identity(paths: &ottiri_profile::ProfilePaths) -> std::io::Result<
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
-        .custom_flags(0o400000)
+        .private()
+        .no_follow()
         .open(&temporary)?;
     let result = (|| {
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&temporary, &receipt)?;
-        std::fs::File::open(&paths.xdg_state)?.sync_all()
+        files::sync_dir(&paths.xdg_state)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);

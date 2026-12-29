@@ -115,7 +115,7 @@ pub(super) fn validate_install_locked(
 fn admit_profile(store: &Store, request: &CompanionRequest) -> Result<(), String> {
     const REFUSED: &str = "pair_required: this profile was not asked to join a Ring";
     // PROFILE/home/.ottiri/daemon/ring
-    let dir = store.dir.canonicalize().map_err(|e| e.to_string())?;
+    let dir = ottiri_platform::files::canonical(&store.dir).map_err(|e| e.to_string())?;
     let root = dir.ancestors().nth(4).ok_or(REFUSED)?;
     let paths = ottiri_profile::inspect(root).map_err(|e| e.to_string())?;
     if !ottiri_profile::enrollment_permitted(&paths).map_err(|e| e.to_string())? {
@@ -214,9 +214,7 @@ fn registration_locked(
 }
 /// Persist a directory entry change.
 fn sync_store_dir(dir: &Path) -> Result<(), String> {
-    std::fs::File::open(dir)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())
+    ottiri_platform::files::sync_dir(dir).map_err(|e| e.to_string())
 }
 fn dispatch(
     daemon: &Arc<Daemon>,

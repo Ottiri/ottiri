@@ -27,6 +27,12 @@ impl CommandPlan {
     /// so the plan's `env` entries are overrides on top of it.
     pub fn to_command_builder(&self) -> CommandBuilder {
         let mut cmd = CommandBuilder::new(&self.program);
+        // On Windows it takes the variables of the registry instead of those of this process.
+        #[cfg(windows)]
+        {
+            cmd.env_clear();
+            std::env::vars_os().for_each(|(name, value)| cmd.env(name, value));
+        }
         for a in &self.args {
             cmd.arg(a);
         }
@@ -214,7 +220,7 @@ pub fn claude_session_file(ctx: &HostCtx, cwd: &str, sid: &str) -> Option<PathBu
 /// works in the real directory of a Terminal started through a symlink).
 pub fn claude_session_files(ctx: &HostCtx, cwd: &str, sid: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = claude_session_file(ctx, cwd, sid).into_iter().collect();
-    if let Ok(real) = std::fs::canonicalize(cwd) {
+    if let Ok(real) = ottiri_platform::files::canonical(cwd) {
         let real = real.to_string_lossy();
         if real != cwd {
             if let Some(p) = claude_session_file(ctx, &real, sid) {
@@ -433,7 +439,13 @@ fn plan_command_inner(
     }
     let (program, args) = if raw {
         let shell = spec.shell_command.as_deref().filter(|s| !s.is_empty());
-        (shell.unwrap_or("bash").to_string(), vec![])
+        let usual = || match cfg!(windows) {
+            true => ottiri_platform::process::usual_shell()
+                .display()
+                .to_string(),
+            false => "bash".into(),
+        };
+        (shell.map_or_else(usual, str::to_string), vec![])
     } else if spec.exec_from_path == Some(true) {
         // An agent another agent opened (ADR-0012): the executable found on PATH, fully
         // qualified.
@@ -502,11 +514,12 @@ fn resolve_on_path(
 
 /// [`resolve_on_path`] against this process's `PATH` (a Terminal inherits it).
 fn resolve_on_path_env(bin: &str) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    resolve_on_path(bin, std::env::split_paths(&path), &|p| {
-        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    resolve_on_path(
+        bin,
+        std::env::split_paths(&path),
+        &ottiri_platform::files::is_program,
+    )
 }
 
 #[cfg(test)]

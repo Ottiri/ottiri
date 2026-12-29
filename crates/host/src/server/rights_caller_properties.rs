@@ -119,18 +119,6 @@ proptest! {
         }
     }
 
-    /// Bug: a process whose name is not UTF-8, or holds a bracket and spaces, could not be read.
-    #[test]
-    fn a_process_is_read_whatever_its_name(
-        name in prop::collection::vec(prop_oneof![3 => any::<u8>(), 1 => prop::sample::select(b") (".to_vec())], 0..16),
-        (pid, parent, session) in any::<(u32, u32, u32)>(),
-    ) {
-        let mut line = format!("{pid} (").into_bytes();
-        line.extend(&name);
-        line.extend(format!(") S {parent} {pid} {session} 34816 4242 4194560 0\n").as_bytes());
-        prop_assert_eq!(parse_stat(&line), Some(Stat { parent, session }));
-    }
-
     /// Bug: a short name could mean another Terminal than the caller saw. A name finds exactly the
     /// one Terminal it fits among those, else none.
     #[test]

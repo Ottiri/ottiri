@@ -1,16 +1,14 @@
-//! The Host of a profile: which one runs, and starting it. Linux, explicit private profiles
-//! only. Never discover other Hosts. `user` is the profile's shell mode, as
+//! The Host of a profile: which one runs, and starting it. Explicit private profiles only. Never discover other Hosts. `user` is the profile's shell mode, as
 //! `--user-shell-env` gives it.
 use anyhow::{Context, Result, bail, ensure};
+use ottiri_platform::{
+    files::{self, Open},
+    process,
+};
 use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -26,7 +24,7 @@ pub fn sibling() -> Result<PathBuf> {
         viewer.is_file(),
         "The running program has been replaced; start it again"
     );
-    let host = viewer.with_file_name("ottirid");
+    let host = viewer.with_file_name(crate::HOST);
     ensure!(
         host.is_file(),
         "Missing ottirid beside {}",
@@ -54,7 +52,7 @@ fn parse_endpoint(bytes: &[u8], socket: &Path) -> Result<u32> {
     );
     let pid = std::str::from_utf8(pid)?.parse::<u32>()?;
     ensure!(
-        pid > 1 && rest[1..].strip_suffix(b"\n") == Some(socket.as_os_str().as_bytes()),
+        pid > 1 && rest[1..].strip_suffix(b"\n") == Some(socket.as_os_str().as_encoded_bytes()),
         "Foreign Host endpoint; refusing connection"
     );
     Ok(pid)
@@ -65,28 +63,30 @@ pub fn endpoint(root: &Path, user: bool) -> Result<(u32, PathBuf)> {
     let mut bytes = Vec::new();
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .no_follow()
         .open(paths.host_state().join("run/daemon.endpoint"))
         .context("Host offline: no endpoint")?
         .take(4097)
         .read_to_end(&mut bytes)?;
     let pid = parse_endpoint(&bytes, &paths.daemon_socket)?;
-    let peer =
-        fs::metadata(format!("/proc/{pid}/exe")).context("Stale or inaccessible Host endpoint")?;
-    let expected = fs::metadata(sibling()?)?;
-    if (peer.dev(), peer.ino()) != (expected.dev(), expected.ino()) {
+    let peer = process::program(pid as i32)
+        .and_then(File::open)
+        .and_then(|it| files::identity(&it))
+        .context("Stale or inaccessible Host endpoint")?;
+    let expected = files::identity(&File::open(sibling()?)?)?;
+    if peer != expected {
         // A running Host may predate a side-by-side upgrade of the Desktop.
         // Trust only its original private launch receipt, not a process name.
         let mut receipt = String::new();
         OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .no_follow()
             .open(paths.xdg_state.join("host.identity"))
             .context("Foreign Host: no launch identity")?
             .take(128)
             .read_to_string(&mut receipt)?;
         ensure!(
-            receipt == format!("{pid} {} {}\n", peer.dev(), peer.ino()),
+            receipt == format!("{pid} {} {}\n", peer.0, peer.1),
             "Foreign Host identity; refusing connection"
         );
     }
@@ -95,16 +95,12 @@ pub fn endpoint(root: &Path, user: bool) -> Result<(u32, PathBuf)> {
 }
 
 fn wait_lock(root: &Path, deadline: Instant) -> Result<File> {
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root)?;
-    let meta = dir.metadata()?;
-    // SAFETY: geteuid takes no pointers and has no preconditions.
+    let access = files::access(root)?;
     ensure!(
-        meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        access.ours && access.private,
         "Use an owner-only private profile directory"
     );
+    let dir = files::folder_lock(root)?;
     loop {
         match dir.try_lock() {
             Ok(()) => return Ok(dir),
@@ -146,8 +142,7 @@ fn reap_child(child: &mut std::process::Child) -> Result<()> {
 /// window. Without this the Host would stay as a dead entry when it ends.
 pub fn adopt(root: &Path, user: bool) {
     if let Ok((pid, _)) = endpoint(root, user) {
-        // SAFETY: no status is asked for. It returns at once when the Host is not our child.
-        thread::spawn(move || unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), 0) });
+        thread::spawn(move || process::reap(pid as i32));
     }
 }
 
@@ -176,10 +171,10 @@ pub fn ensure_host_of(root: &Path, user: bool, host: PathBuf) -> Result<()> {
     ottiri_profile::validate_root_spelling(root)?;
     ensure!(
         root.parent()
-            .is_some_and(|p| p.canonicalize().is_ok_and(|real| real == p)),
+            .is_some_and(|p| files::canonical(p).is_ok_and(|real| real == p)),
         "Profile parent must exist without symlink aliases"
     );
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(root)
+    if let Err(e) = files::create_private_dir(root)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(e.into());
@@ -206,18 +201,15 @@ pub fn ensure_host_of(root: &Path, user: bool, host: PathBuf) -> Result<()> {
     let paths = profile.paths();
     let owner = paths.host_state().join("run/daemon.owner");
     if owner.try_exists()? {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(owner)?;
+        let file = OpenOptions::new().read(true).no_follow().open(owner)?;
         file.try_lock().context("Another Host owns this profile")?;
     }
     let log_path = paths.xdg_state.join("ottirid.log");
     let log = OpenOptions::new()
         .append(true)
         .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .private()
+        .no_follow()
         .open(&log_path)?;
     let logged = log.metadata()?.len();
     let mut cmd = Command::new(host);
@@ -231,16 +223,7 @@ pub fn ensure_host_of(root: &Path, user: bool, host: PathBuf) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(log)
         .current_dir(&paths.xdg_state);
-    // SAFETY: setsid is async-signal-safe and the child accesses no Rust locks.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
+    process::detach(&mut cmd);
     drop(profile);
     let mut child = cmd.spawn().context("Could not start ottirid")?;
     loop {

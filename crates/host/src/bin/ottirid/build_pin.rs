@@ -12,6 +12,7 @@
 //! A build that changes the record format must raise `STATE_VERSION` and bring its own
 //! tested conversion: until then both commands refuse records of another version.
 use ottiri_core::terminal::state::{StateFile, STATE_VERSION};
+use ottiri_platform::files::{self, Open as _};
 use ottiri_profile::ProfilePaths;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +20,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::path::Path;
 
 const PIN: &str = "host.build";
@@ -52,22 +52,24 @@ fn digest(mut image: File) -> io::Result<String> {
 
 /// Hash the running image rather than a path that may already have been replaced.
 fn running_digest() -> io::Result<String> {
-    digest(File::open("/proc/self/exe")?)
+    digest(File::open(ottiri_platform::process::program(
+        std::process::id() as i32,
+    )?)?)
 }
 
 fn pin_for(paths: &ProfilePaths, digest: &str) -> io::Result<Vec<u8>> {
     let mut pin = format!("ottiri-host-v1\n{digest}\n").into_bytes();
-    pin.extend_from_slice(paths.root.canonicalize()?.as_os_str().as_bytes());
+    pin.extend_from_slice(
+        files::canonical(&paths.root)?
+            .as_os_str()
+            .as_encoded_bytes(),
+    );
     Ok(pin)
 }
 
 /// A private state file, or `None` when it does not exist. Never follows a symlink.
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let mut file = match OpenOptions::new().read(true).no_follow().open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -91,13 +93,13 @@ fn write(paths: &ProfilePaths, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&temp)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temp, paths.xdg_state.join(name))?;
-        File::open(&paths.xdg_state)?.sync_all()
+        files::sync_dir(&paths.xdg_state)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

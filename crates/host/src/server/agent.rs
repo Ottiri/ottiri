@@ -109,6 +109,7 @@ pub(crate) fn browser_dirs(cfg: &Config) -> Vec<std::path::PathBuf> {
     if let Some(d) = cfg.paths.socket.parent() {
         v.push(d.to_path_buf());
     }
+    #[cfg(unix)]
     v.push(std::path::PathBuf::from(format!(
         "/tmp/ottiri-browser-{}",
         unsafe { libc::getuid() }

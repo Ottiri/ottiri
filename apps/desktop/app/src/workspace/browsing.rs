@@ -8,15 +8,9 @@ use crate::{
     sessions,
 };
 use ottiri_hostlink::HostErrorCode;
+use ottiri_platform::files::{self, Open as _};
 use ottiri_protocol::artifact::ArtifactInfo;
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    sync::atomic::AtomicU64,
-    thread,
-};
+use std::{collections::BTreeSet, fs, io::Write, sync::atomic::AtomicU64, thread};
 
 /// How long after an answer the Host is asked again.
 const AGAIN: Duration = Duration::from_secs(3);
@@ -140,23 +134,24 @@ fn copy(host: &Reader, path: &str, root: &Path) -> Result<PathBuf, String> {
     if stat.size > COPY {
         return Err("it is larger than 100 MB".into());
     }
-    let folder = root.join(COPIES).join(Uuid::new_v4().simple().to_string());
+    let copies = root.join(COPIES);
+    let folder = copies.join(Uuid::new_v4().simple().to_string());
     let made = |error: std::io::Error| error.to_string();
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)
-        .map_err(made)?;
+    match files::create_private_dir(&copies) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(made(error)),
+        _ => files::create_private_dir(&folder).map_err(made)?,
+    }
     let target = folder.join(name);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&target)
         .map_err(made)?;
     host.read(path, COPY, |bytes| file.write_all(bytes).map_err(made))?;
-    file.set_permissions(fs::Permissions::from_mode(0o400))
-        .map_err(made)?;
+    let mut permissions = file.metadata().map_err(made)?.permissions();
+    permissions.set_readonly(true);
+    file.set_permissions(permissions).map_err(made)?;
     Ok(target)
 }
 
@@ -164,7 +159,6 @@ fn copy(host: &Reader, path: &str, root: &Path) -> Result<PathBuf, String> {
 /// from another computer, or one that is a program itself, is opened as a copy.
 fn open(host: &Reader, path: &str, local: bool, root: &Path) -> Result<&'static str, String> {
     let here = Path::new(path);
-    let program = |meta: fs::Metadata| meta.is_file() && meta.permissions().mode() & 0o111 != 0;
     let copied = match local {
         true => {
             let meta = fs::metadata(here).map_err(|error| error.to_string())?;
@@ -172,7 +166,7 @@ fn open(host: &Reader, path: &str, local: bool, root: &Path) -> Result<&'static 
             if !meta.is_file() && !meta.is_dir() {
                 return Err("it is no regular file".into());
             }
-            program(meta)
+            files::is_program(here)
         }
         false => true,
     };

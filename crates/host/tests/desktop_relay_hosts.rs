@@ -489,7 +489,7 @@ fn same_configured_endpoint_with_foreign_live_key_cannot_keep_the_old_ring_alias
     impl Routes for ConfiguredSocket {
         fn dialer(&self, cfg: &HostConfig) -> Box<dyn Dialer> {
             assert_eq!(cfg.id, "h_aaaaaaaa");
-            Box::new(ottiri_hostlink::UnixSocketDialer {
+            Box::new(ottiri_hostlink::LocalDialer {
                 path: self.0.get().unwrap().clone(),
             })
         }

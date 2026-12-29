@@ -34,7 +34,6 @@ use ottiri_terminal::{Event, Transport};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Read},
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -50,30 +49,6 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Reaches only the Host that owns this profile. Never starts or replaces one.
 struct ProfileDialer(PathBuf);
 
-fn peer_pid(stream: &impl AsRawFd) -> std::io::Result<(u32, u32)> {
-    let mut peer = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `peer` and `size` describe one writable ucred for the call.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut peer).cast(),
-            &mut size,
-        )
-    };
-    if result == 0 {
-        Ok((peer.pid as u32, peer.uid))
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
 impl Dialer for ProfileDialer {
     fn dial(&self, cancel: &CancelToken) -> Result<Dialed, DialError> {
         let failed = |message: String| DialError::failed(message, None);
@@ -81,9 +56,8 @@ impl Dialer for ProfileDialer {
             startup::endpoint(&self.0, user_shell_env()).map_err(|e| failed(format!("{e:#}")))?;
         let stream = connect_local(&socket, cancel, DIAL_TIMEOUT)?;
         // The endpoint file names a process; the socket must belong to that same one.
-        let peer = peer_pid(&stream).map_err(|e| failed(e.to_string()))?;
-        // SAFETY: geteuid takes no pointers and has no preconditions.
-        if peer != (pid, unsafe { libc::geteuid() }) {
+        let peer = ottiri_platform::local::peer(&stream).map_err(|e| failed(e.to_string()))?;
+        if peer.pid != pid || !peer.is_us() {
             return Err(failed("Foreign Host on this profile's socket".into()));
         }
         Dialed::from_local_stream(stream, cancel).map_err(|e| failed(e.to_string()))

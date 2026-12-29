@@ -1,7 +1,7 @@
 //! How the supervisor reaches a Daemon: a [`Dialer`] yields a byte stream ([`LinkIo`]) and
 //! the [`Connection`] behind it. A Remote Host runs `ottirid connect` through its transport
 //! ([`CommandDialer`]); a Daemon on this machine is reached directly over its local socket
-//! ([`UnixSocketDialer`]).
+//! ([`LocalDialer`]).
 
 use crate::cancel::CancelToken;
 use crate::errors::{classify_ssh_failure, HostErrorHint};
@@ -124,53 +124,50 @@ impl Connection for Proc {
     }
 }
 
-pub use unix::{connect_unix, UnixSocketDialer, CONNECT_TIMEOUT};
+pub use to_local::{connect_to, LocalDialer, CONNECT_TIMEOUT};
 
 /// The stream to a Daemon on this machine.
-pub type LocalStream = std::os::unix::net::UnixStream;
+pub type LocalStream = ottiri_platform::local::Stream;
 
-/// Connect to the Daemon endpoint `path` on this machine (see [`connect_unix`]): bounded by `timeout`, prompt on `cancel`. A missing Daemon fails with
+/// Connect to the Daemon endpoint `path` on this machine (see [`connect_to`]): bounded by `timeout`, prompt on `cancel`. A missing Daemon fails with
 /// [`DialError::no_listener`].
 pub fn connect_local(
     path: &std::path::Path,
     cancel: &CancelToken,
     timeout: Duration,
 ) -> Result<LocalStream, DialError> {
-    connect_unix(path, cancel, timeout)
+    connect_to(path, cancel, timeout)
 }
 
 impl Dialed {
     /// A connected local stream as a link stream, shut down when `cancel` fires, when the
     /// connection ends, and when it is dropped.
     pub fn from_local_stream(s: LocalStream, cancel: &CancelToken) -> std::io::Result<Dialed> {
-        Dialed::from_unix_stream(s, cancel)
+        Dialed::from_stream(s, cancel)
     }
 }
 
-mod unix {
+mod to_local {
     use super::*;
     use crate::cancel::CancelHook;
+    use ottiri_platform::local;
     use std::io;
     use std::net::Shutdown;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
     /// A local socket answers at once or not at all; this only bounds a full backlog.
     pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-    const POLL_MS: i32 = 10;
 
     /// The Daemon's own socket on this machine (`ottirid`'s `server.sock`).
-    pub struct UnixSocketDialer {
+    pub struct LocalDialer {
         pub path: PathBuf,
     }
 
-    impl Dialer for UnixSocketDialer {
+    impl Dialer for LocalDialer {
         fn dial(&self, cancel: &CancelToken) -> Result<Dialed, DialError> {
-            let stream = connect_unix(&self.path, cancel, CONNECT_TIMEOUT)?;
-            Dialed::from_unix_stream(stream, cancel).map_err(|e| failed(&self.path, e))
+            let stream = connect_to(&self.path, cancel, CONNECT_TIMEOUT)?;
+            Dialed::from_stream(stream, cancel).map_err(|e| failed(&self.path, e))
         }
 
         fn describe(&self) -> String {
@@ -186,141 +183,22 @@ mod unix {
         }
     }
 
-    /// Connect to `path` without ever blocking past `timeout` or a cancel: the connect is
-    /// non-blocking and re-checks the token while the listener's backlog is full.
-    pub fn connect_unix(
+    /// Connect to `path` without ever blocking past `timeout` or a cancel.
+    pub fn connect_to(
         path: &Path,
         cancel: &CancelToken,
         timeout: Duration,
-    ) -> Result<UnixStream, DialError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if cancel.is_cancelled() {
-                return Err(DialError::Cancelled);
-            }
-            match connect_nb(path) {
-                Ok(Pending::Done(s)) => return Ok(s),
-                Ok(Pending::InProgress(fd)) => return finish(fd, path, cancel, deadline),
-                // Linux: the backlog is full. Nothing to wait on but time.
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(failed(path, io::Error::from(io::ErrorKind::TimedOut)));
-                    }
-                    cancel.sleep(Duration::from_millis(POLL_MS as u64));
-                }
-                Err(e) => return Err(failed(path, e)),
-            }
-        }
-    }
-
-    pub(crate) enum Pending {
-        Done(UnixStream),
-        InProgress(OwnedFd),
-    }
-
-    /// One non-blocking `connect`. The stream is blocking again once connected.
-    pub(crate) fn connect_nb(path: &Path) -> io::Result<Pending> {
-        let bytes = path.as_os_str().as_bytes();
-        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "socket path too long",
-            ));
-        }
-        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-        for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
-            *d = *s as libc::c_char;
-        }
-        let fd = nonblocking_socket()?;
-        let raw = fd.as_raw_fd();
-        let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
-        let r = unsafe { libc::connect(raw, &addr as *const _ as *const libc::sockaddr, len) };
-        if r == 0 {
-            return Ok(Pending::Done(into_blocking(fd)?));
-        }
-        let e = io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EINPROGRESS) => Ok(Pending::InProgress(fd)),
-            Some(libc::EAGAIN) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-            _ => Err(e),
-        }
-    }
-
-    /// A close-on-exec, non-blocking unix stream socket: atomically where the platform
-    /// allows it, otherwise through checked `fcntl` calls.
-    fn nonblocking_socket() -> io::Result<OwnedFd> {
-        {
-            let ty = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
-            let fd = unsafe { libc::socket(libc::AF_UNIX, ty, 0) };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-        }
-    }
-
-    /// Back to blocking mode for the link's reader and writer (a checked call).
-    fn into_blocking(fd: OwnedFd) -> io::Result<UnixStream> {
-        let s = UnixStream::from(fd);
-        s.set_nonblocking(false)?;
-        Ok(s)
-    }
-
-    /// Wait for an in-progress connect (not Linux: its unix sockets never report one).
-    fn finish(
-        fd: OwnedFd,
-        path: &Path,
-        cancel: &CancelToken,
-        deadline: Instant,
-    ) -> Result<UnixStream, DialError> {
-        loop {
-            if cancel.is_cancelled() {
-                return Err(DialError::Cancelled);
-            }
-            if Instant::now() >= deadline {
-                return Err(failed(path, io::Error::from(io::ErrorKind::TimedOut)));
-            }
-            let mut p = libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            let r = unsafe { libc::poll(&mut p, 1, POLL_MS) };
-            if r < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(failed(path, e));
-            }
-            if r == 0 {
-                continue;
-            }
-            let mut err: libc::c_int = 0;
-            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            let r = unsafe {
-                libc::getsockopt(
-                    fd.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_ERROR,
-                    &mut err as *mut _ as *mut libc::c_void,
-                    &mut len,
-                )
-            };
-            if r < 0 {
-                return Err(failed(path, io::Error::last_os_error()));
-            }
-            if err != 0 {
-                return Err(failed(path, io::Error::from_raw_os_error(err)));
-            }
-            return into_blocking(fd).map_err(|e| failed(path, e));
-        }
+    ) -> Result<LocalStream, DialError> {
+        let stop = || cancel.is_cancelled();
+        local::connect_unless(path, Instant::now() + timeout, &stop).map_err(|e| match stop() {
+            true => DialError::Cancelled,
+            false => failed(path, e),
+        })
     }
 
     /// A socket has no process to kill: shutting it down ends the link's reader and writer.
     struct SocketConn {
-        stream: UnixStream,
+        stream: LocalStream,
         _hook: CancelHook,
     }
 
@@ -350,7 +228,7 @@ mod unix {
     impl Dialed {
         /// A connected socket as a link stream, shut down when `cancel` fires (at once when
         /// it already has), when the connection ends, and when it is dropped.
-        pub fn from_unix_stream(stream: UnixStream, cancel: &CancelToken) -> io::Result<Dialed> {
+        pub fn from_stream(stream: LocalStream, cancel: &CancelToken) -> io::Result<Dialed> {
             let read = stream.try_clone()?;
             let write = stream.try_clone()?;
             let on_cancel = stream.try_clone()?;
@@ -373,13 +251,12 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
-    use super::unix::{connect_nb, Pending};
     use super::*;
     use crate::link::testpeer::{hello_frame, terminals_frame, Ev, Rec};
     use crate::link::Link;
     use ottiri_protocol::msg::ProtocolRange;
     use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::time::Instant;
 
@@ -387,7 +264,7 @@ mod tests {
     const T5: Duration = Duration::from_secs(5);
 
     /// Accepts once and greets like a Daemon; hands the server side back.
-    fn greeter(path: &Path) -> std::thread::JoinHandle<UnixStream> {
+    fn greeter(path: &Path) -> std::thread::JoinHandle<LocalStream> {
         let l = UnixListener::bind(path).unwrap();
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
@@ -399,14 +276,14 @@ mod tests {
     }
 
     fn dial(path: &Path, cancel: &CancelToken) -> Dialed {
-        UnixSocketDialer { path: path.into() }
+        LocalDialer { path: path.into() }
             .dial(cancel)
             .unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     /// Read until EOF (bounded); bytes the Desktop sent (its hello) are skipped. Only a
     /// read of 0 bytes is EOF; any other error fails.
-    fn reads_eof(s: &mut UnixStream, within: Duration) -> Result<(), String> {
+    fn reads_eof(s: &mut LocalStream, within: Duration) -> Result<(), String> {
         use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
         s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let deadline = Instant::now() + within;
@@ -440,7 +317,7 @@ mod tests {
     fn socket_dial_missing_path_fails_with_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("absent.sock");
-        match (UnixSocketDialer { path: path.clone() }).dial(&CancelToken::new()) {
+        match (LocalDialer { path: path.clone() }).dial(&CancelToken::new()) {
             Err(DialError::Failed {
                 message,
                 hint,
@@ -510,10 +387,10 @@ mod tests {
         assert_eq!(unsafe { libc::listen(l.as_raw_fd(), 0) }, 0);
         let mut queued = Vec::new();
         loop {
-            match connect_nb(&path) {
-                Ok(Pending::Done(s)) => queued.push(s),
-                Ok(Pending::InProgress(_)) => panic!("unexpected in-progress connect"),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            let soon = Instant::now() + Duration::from_millis(100);
+            match ottiri_platform::local::connect(&path, soon) {
+                Ok(s) => queued.push(s),
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break,
                 Err(e) => panic!("{e}"),
             }
             assert!(queued.len() < 1000, "the backlog never filled");
@@ -523,7 +400,7 @@ mod tests {
         let p = path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let r = (UnixSocketDialer { path: p }).dial(&c);
+            let r = (LocalDialer { path: p }).dial(&c);
             let _ = tx.send(r.err().map(|e| matches!(e, DialError::Cancelled)));
         });
         std::thread::sleep(Duration::from_millis(100));

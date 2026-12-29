@@ -72,13 +72,12 @@ pub fn usable_as_browser(path: &Path) -> bool {
 /// Write [`browser_script`] to `path` (0700, atomically). The directory must exist. Unix
 /// only: elsewhere the Daemon sets no `BROWSER`.
 pub fn write_browser_script(path: &Path, exe: &Path, socket: &Path) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let r = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o700)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o700);
+    let r = options
         .open(&tmp)
         .and_then(|mut f| {
             f.write_all(browser_script(exe, socket).as_bytes())?;

@@ -4,6 +4,7 @@
 //! does so after its first turn), they belong to the Terminal and follow it into the session.
 
 use crate::paths::ensure_private_dir;
+use ottiri_platform::files::{self, Open};
 use ottiri_protocol::artifact::{
     valid_path, ArtifactInfo, Bundle, BYTES_MAX, ENTRY, FILES_MAX, PER_SESSION_MAX, TITLE_MAX_CHARS,
 };
@@ -11,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -78,7 +78,7 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let written = options
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&tmp)
         .and_then(|mut file| {
             file.write_all(bytes)?;
@@ -292,7 +292,6 @@ impl Store {
         len: u64,
         now: u64,
     ) -> Result<(Vec<u8>, u64), String> {
-        use std::os::unix::fs::FileExt;
         let mut records = self.records.lock().unwrap();
         let record = records.get_mut(&id).ok_or(UNKNOWN)?;
         if record.info.version != version {
@@ -307,8 +306,7 @@ impl Store {
         drop(records);
         let size = file.metadata().map_err(|error| error.to_string())?.len();
         let mut bytes = vec![0; len.min(size.saturating_sub(offset)) as usize];
-        file.read_exact_at(&mut bytes, offset)
-            .map_err(|error| error.to_string())?;
+        files::read_exact_at(&file, &mut bytes, offset).map_err(|error| error.to_string())?;
         Ok((bytes, size))
     }
 
@@ -378,37 +376,17 @@ impl Store {
     }
 }
 
-/// Where an open file really is.
-fn place_of(file: &fs::File) -> io::Result<PathBuf> {
-    use std::os::fd::AsRawFd;
-    #[cfg(target_os = "linux")]
-    return fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let mut path = vec![0u8; libc::PATH_MAX as usize];
-        // SAFETY: F_GETPATH writes at most PATH_MAX bytes, with the end mark.
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        path.truncate(path.iter().position(|b| *b == 0).unwrap_or(0));
-        Ok(std::ffi::OsString::from_vec(path).into())
-    }
-}
-
 /// `path` has no links in it. Also not since then: a folder above can be replaced meanwhile.
 fn read_file(path: &Path, left: &mut usize) -> Result<Vec<u8>, String> {
     let said = |error: io::Error| format!("{}: {error}", path.display());
     let mut options = fs::OpenOptions::new();
     // Neither a pipe that never answers nor a link that was put there meanwhile.
-    let options = options
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let options = options.read(true).no_follow();
     let file = options.open(path).map_err(said)?;
     if !file.metadata().map_err(said)?.is_file() {
         return Err(format!("{} is no regular file", path.display()));
     }
-    if place_of(&file).map_err(said)? != path {
+    if files::place(&file).map_err(said)? != path {
         return Err(format!("{} changed while it was read", path.display()));
     }
     let mut bytes = Vec::new();
@@ -431,7 +409,7 @@ pub fn collect(path: &Path) -> Result<(Bundle, Vec<String>), String> {
     if !path.is_absolute() {
         return Err("path must be absolute".into());
     }
-    let real = fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let real = files::canonical(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut left = BYTES_MAX;
     let (mut bundle, mut out) = (Bundle::default(), Vec::new());
     if !real.is_dir() {

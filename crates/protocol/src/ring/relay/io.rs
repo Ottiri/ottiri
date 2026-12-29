@@ -482,25 +482,30 @@ mod poll {
         wake: &UdpSocket,
         timeout: Duration,
     ) -> io::Result<Ready> {
-        use std::os::unix::io::AsRawFd;
-        let mut ev = libc::POLLIN;
-        if want_write {
-            ev |= libc::POLLOUT;
-        }
-        let mut fds = [
-            libc::pollfd {
-                fd: tcp.as_raw_fd(),
-                events: ev,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: `fds` is a valid array of two pollfd for the duration of the call.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis(timeout)) };
+        #[cfg(windows)]
+        use std::os::windows::io::AsRawSocket as _;
+        #[cfg(windows)]
+        use windows_sys::Win32::Networking::WinSock::{
+            WSAPoll as poll, POLLIN, POLLOUT, WSAPOLLFD as pollfd,
+        };
+        #[cfg(unix)]
+        use {
+            libc::{poll, pollfd, POLLIN, POLLOUT},
+            std::os::fd::AsRawFd as _,
+        };
+        #[cfg(unix)]
+        let (tcp, wake) = (tcp.as_raw_fd(), wake.as_raw_fd());
+        #[cfg(windows)]
+        let (tcp, wake) = (tcp.as_raw_socket() as usize, wake.as_raw_socket() as usize);
+        let entry = |fd, events| pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let write = if want_write { POLLOUT } else { 0 };
+        let mut fds = [entry(tcp, POLLIN | write), entry(wake, POLLIN)];
+        // SAFETY: `fds` is a valid array of two entries for the duration of the call.
+        let n = unsafe { poll(fds.as_mut_ptr(), 2, millis(timeout)) };
         if n < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {

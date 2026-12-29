@@ -168,8 +168,10 @@ pub(crate) fn known_project(ctx: &HostCtx, cwd: &str) -> bool {
     if cwd.is_empty() {
         return false;
     }
-    let want = fs::canonicalize(cwd).ok();
-    let same = |p: &String| *p == cwd || want.is_some() && fs::canonicalize(p).ok() == want;
+    let want = ottiri_platform::files::canonical(cwd).ok();
+    let same = |p: &String| {
+        *p == cwd || want.is_some() && ottiri_platform::files::canonical(p).ok() == want
+    };
     let paths = |v: Vec<CodexProjectInfo>| v.into_iter().map(|p| p.path).collect::<Vec<_>>();
     // Claude first, and each agent's history only read if the ones before it missed.
     let agents: [&dyn Fn() -> Vec<String>; 5] = [
@@ -932,7 +934,7 @@ pub(crate) mod tests {
     #[test]
     fn open_rules_refuse_shells_and_other_agents() {
         let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().canonicalize().unwrap();
+        let cwd = ottiri_platform::files::canonical(dir.path()).unwrap();
         let (_h, ctx) = history(&cwd, Path::new("/nowhere"));
         let ok = agent(&cwd.to_string_lossy());
         assert_eq!(check_open(&ctx, &ok), Ok(()));
@@ -996,7 +998,7 @@ pub(crate) mod tests {
     #[test]
     fn known_project_canonical_match() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
+        let real = ottiri_platform::files::canonical(dir.path()).unwrap();
         let (a, b) = (real.join("a"), real.join("b"));
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
@@ -1020,7 +1022,7 @@ pub(crate) mod tests {
     #[test]
     fn session_storage_containment() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ottiri_platform::files::canonical(dir.path()).unwrap();
         let cwd = root.join("proj");
         fs::create_dir_all(&cwd).unwrap();
         let (_h, ctx) = history(&cwd, Path::new("/nowhere"));
@@ -1147,7 +1149,7 @@ pub(crate) mod tests {
     #[test]
     fn project_sessions_rule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ottiri_platform::files::canonical(dir.path()).unwrap();
         let (cwd, codex_cwd) = (root.join("proj"), root.join("codex-only"));
         let (_h, ctx) = history(&cwd, &codex_cwd);
         let m = "get_project_sessions";

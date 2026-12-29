@@ -14,6 +14,7 @@
 //! that is a symlink or another user's is refused; one with a broader mode is tightened.
 
 use crate::paths::ensure_private_dir;
+use ottiri_platform::files::{self, Open as _};
 use ottiri_protocol::ring::relay::sessions::SessionPair;
 use ottiri_protocol::ring::relay::wire::{ErrorCode, MemberPresence};
 use ottiri_protocol::ring::relay::{
@@ -27,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -118,45 +118,47 @@ impl PrivateRingFile {
     }
 }
 
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|it| it.is_symlink())
+}
+
+fn link_refused(path: &Path) -> io::Error {
+    io::Error::other(format!("{} is a symlink; refusing it", path.display()))
+}
+
 pub(crate) fn read_private(
     path: &Path,
     kind: PrivateRingFile,
 ) -> io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-    let f = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let f = match fs::OpenOptions::new().read(true).no_follow().open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(io::Error::other(format!(
-                "{} is a symlink; refusing it",
-                path.display()
-            )))
+        Err(e) => {
+            return Err(match is_link(path) {
+                true => link_refused(path),
+                false => e,
+            })
         }
-        Err(e) => return Err(e),
     };
     let meta = f.metadata()?;
+    if meta.is_symlink() {
+        return Err(link_refused(path));
+    }
     if !meta.is_file() {
         return Err(io::Error::other(format!(
             "{} is not a regular file",
             path.display()
         )));
     }
-    let uid = unsafe { libc::getuid() };
-    if meta.uid() != uid {
+    let access = files::access_of(&f)?;
+    if !access.ours {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "{} is owned by uid {}, not by us",
-                path.display(),
-                meta.uid()
-            ),
+            format!("{} belongs to another user", path.display()),
         ));
     }
-    if meta.mode() & 0o077 != 0 {
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    if !access.private {
+        files::make_private(path)?;
     }
     let maximum = kind.maximum();
     if meta.len() > maximum as u64 {
@@ -201,8 +203,8 @@ fn write_private_inner(
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .private()
+            .no_follow()
             .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -242,9 +244,7 @@ struct ResetObligation {
 static RESET_STOP_AFTER: Mutex<Option<usize>> = Mutex::new(None);
 
 pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
-    fs::File::open(dir)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
+    ottiri_platform::files::sync_dir(dir).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -298,15 +298,7 @@ pub(crate) fn host_name() -> String {
 }
 
 fn system_host_name() -> String {
-    let mut buf = [0u8; 256];
-    let r = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    let raw = if r == 0 {
-        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..end]).into_owned()
-    } else {
-        String::new()
-    };
-    member_name(&raw, FALLBACK_NAME)
+    member_name(&ottiri_platform::computer_name(), FALLBACK_NAME)
 }
 
 /// A stopped or unreadable registration is still a binding, never headless permission.
@@ -358,17 +350,19 @@ impl Store {
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .private()
+            .no_follow()
             .open(&path);
         let f = f.map_err(|e| format!("cannot open {name}: {e}"))?;
         {
             let metadata = f.metadata().map_err(|e| e.to_string())?;
-            if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+            let access = files::access_of(&f).map_err(|e| e.to_string())?;
+            if !metadata.is_file() || !access.ours {
                 return Err("foreign or nonregular Ring lock".into());
             }
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
+            if !access.private {
+                files::make_private(&path).map_err(|e| e.to_string())?;
+            }
         }
         Ok(f)
     }
@@ -2115,7 +2109,7 @@ mod tests {
             assert!(!complete_pending_reset(&store).unwrap(), "idempotent");
         }
     }
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     /// A Ring of another computer (version 1) that takes `daemon` in (version 2), then a phone
     /// per version, `count` versions in all.

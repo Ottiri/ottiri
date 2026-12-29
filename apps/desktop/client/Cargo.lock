@@ -279,11 +279,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "ottiri-platform",
  "ottiri-protocol",
  "proptest",
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "ottiri-platform"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]

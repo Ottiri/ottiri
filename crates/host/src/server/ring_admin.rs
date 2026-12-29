@@ -80,8 +80,7 @@ pub(crate) fn eligible(reg: &Registry, ingress: Ingress, pid: Option<u32>, sock:
 
 /// The peer process runs as this Daemon's user.
 fn same_user(sock: &Stream, ingress: Ingress) -> bool {
-    ingress == Ingress::InProcess
-        || super::peer::peer_cred(sock).is_some_and(|(_, uid)| uid == unsafe { libc::geteuid() })
+    ingress == Ingress::InProcess || super::peer::peer(sock).is_some_and(|peer| peer.is_us())
 }
 
 /// The Desktops to ask, the newest first.

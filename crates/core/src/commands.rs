@@ -109,7 +109,7 @@ impl Found {
 
     /// What is in `dir`, unless it was read before.
     fn entries(&mut self, dir: &Path, start: &str) -> Vec<PathBuf> {
-        let Ok(real) = dir.canonicalize() else {
+        let Ok(real) = ottiri_platform::files::canonical(dir) else {
             return Vec::new();
         };
         if self.over() || !self.seen.insert((start.into(), real)) {

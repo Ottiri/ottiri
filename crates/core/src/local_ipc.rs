@@ -48,6 +48,7 @@ impl RequestBudget {
 
 mod native {
     use super::RequestBudget;
+    use ottiri_platform::{files, local};
     use serde::{de::DeserializeOwned, Serialize};
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
@@ -99,31 +100,30 @@ mod native {
             Ok(reply)
         }
     }
+    /// An accepted or opened connection with its deadline.
     struct Bounded {
         stream: Stream,
         until: Instant,
     }
     impl Bounded {
-        fn left(&self) -> io::Result<Duration> {
-            self.until
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "IPC deadline"))
+        fn io(&self) -> local::Bounded<'_> {
+            local::Bounded {
+                stream: &self.stream,
+                until: self.until,
+            }
         }
     }
     impl Read for Bounded {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-            self.stream.set_read_timeout(Some(self.left()?))?;
-            self.stream.read(bytes)
+            self.io().read(bytes)
         }
     }
     impl Write for Bounded {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.stream.set_write_timeout(Some(self.left()?))?;
-            self.stream.write(bytes)
+            self.io().write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.stream.flush()
+            Ok(())
         }
     }
     fn read<T: DeserializeOwned>(stream: &mut Bounded) -> io::Result<T> {
@@ -267,11 +267,9 @@ mod native {
 
     mod platform {
         use super::*;
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-        use std::os::unix::net::{UnixListener, UnixStream};
-        pub type Stream = UnixStream;
+        pub type Stream = local::Stream;
+        /// What tells one endpoint at a path from a later one there. Where it is no file, the
+        /// connection itself tells that it goes to our own user.
         pub(super) type Identity = (u64, u64);
         pub(super) fn endpoint_identity(path: &Path) -> io::Result<Identity> {
             socket_identity(path)
@@ -293,10 +291,8 @@ mod native {
         }
         pub fn private_dir(path: &Path) -> io::Result<()> {
             let meta = std::fs::symlink_metadata(path)?;
-            if !meta.is_dir()
-                || meta.uid() != unsafe { libc::geteuid() }
-                || meta.mode() & 0o077 != 0
-                || path.canonicalize()? != path
+            let access = files::access(path)?;
+            if !meta.is_dir() || !access.ours || !access.private || files::canonical(path)? != path
             {
                 return Err(denied("non-private or ambiguous IPC directory"));
             }
@@ -304,124 +300,31 @@ mod native {
         }
         fn socket_identity(path: &Path) -> io::Result<(u64, u64)> {
             private_dir(path.parent().ok_or_else(|| denied("socket parent"))?)?;
-            let meta = std::fs::symlink_metadata(path)?;
-            if !meta.file_type().is_socket()
-                || meta.uid() != unsafe { libc::geteuid() }
-                || meta.mode() & 0o077 != 0
+            #[cfg(windows)]
+            return Ok((0, 0));
+            #[cfg(unix)]
             {
-                return Err(denied("foreign, symlink or non-private IPC socket"));
-            }
-            Ok((meta.dev(), meta.ino()))
-        }
-        pub(super) fn peer(stream: &UnixStream) -> io::Result<()> {
-            {
-                let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-                let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
-                if unsafe {
-                    libc::getsockopt(
-                        stream.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        libc::SO_PEERCRED,
-                        (&mut cred as *mut libc::ucred).cast(),
-                        &mut len,
-                    )
-                } != 0
-                    || len as usize != std::mem::size_of_val(&cred)
-                    || cred.uid != unsafe { libc::geteuid() }
-                {
-                    return Err(denied("IPC peer uid mismatch"));
+                use std::os::unix::fs::{FileTypeExt, MetadataExt};
+                let meta = std::fs::symlink_metadata(path)?;
+                let access = files::access(path)?;
+                if !meta.file_type().is_socket() || !access.ours || !access.private {
+                    return Err(denied("foreign, symlink or non-private IPC socket"));
                 }
-                Ok(())
+                Ok((meta.dev(), meta.ino()))
             }
         }
-        pub fn check_path(path: &Path) -> io::Result<()> {
-            let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-            let bytes = path.as_os_str().as_bytes();
-            if bytes.len() >= address.sun_path.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "companion Unix socket path exceeds platform limit",
-                ));
+        pub(super) fn peer(stream: &Stream) -> io::Result<()> {
+            match local::peer(stream) {
+                Ok(peer) if peer.is_us() => Ok(()),
+                _ => Err(denied("IPC peer uid mismatch")),
             }
-            if bytes.is_empty() || bytes.contains(&0) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid IPC path",
-                ));
-            }
-            Ok(())
         }
-        pub(super) fn dial(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
-            check_path(path)?;
-            let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-            let bytes = path.as_os_str().as_bytes();
-            address.sun_family = libc::AF_UNIX as _;
-            for (to, from) in address.sun_path.iter_mut().zip(bytes) {
-                *to = *from as _;
-            }
-            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0
-                || unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if unsafe {
-                libc::connect(
-                    fd,
-                    (&address as *const libc::sockaddr_un).cast(),
-                    std::mem::size_of_val(&address) as _,
-                )
-            } != 0
-            {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::EINPROGRESS) {
-                    return Err(error);
-                }
-                let mut event = libc::pollfd {
-                    fd,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero()
-                    || unsafe {
-                        libc::poll(&mut event, 1, left.as_millis().min(i32::MAX as u128) as i32)
-                    } <= 0
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "IPC connect deadline",
-                    ));
-                }
-                let (mut error, mut len) = (0_i32, std::mem::size_of::<i32>() as libc::socklen_t);
-                if unsafe {
-                    libc::getsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_ERROR,
-                        (&mut error as *mut i32).cast(),
-                        &mut len,
-                    )
-                } != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if error != 0 {
-                    return Err(io::Error::from_raw_os_error(error));
-                }
-            }
-            let stream = UnixStream::from(owned);
-            stream.set_nonblocking(false)?;
-            Ok(stream)
-        }
+        pub use local::check_path;
+        pub(super) use local::connect as dial;
         /// A persistent user-private endpoint. The caller must hold its process-owner lock.
         /// This shares only protection with companion IPC, not its five-second request budget.
         pub struct ProtectedListener {
-            listener: UnixListener,
+            listener: local::Listener,
             path: PathBuf,
             identity: (u64, u64),
         }
@@ -445,9 +348,9 @@ mod native {
                     }
                     std::fs::remove_file(&path)?;
                 }
-                let listener = UnixListener::bind(&path)?;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                let listener = local::bind(&path)?;
                 let identity = socket_identity(&path)?;
+                #[cfg(unix)]
                 listener.set_nonblocking(true)?;
                 Ok(Self {
                     listener,
@@ -455,10 +358,20 @@ mod native {
                     identity,
                 })
             }
-            pub fn accept(&self) -> io::Result<UnixStream> {
-                let (stream, _) = self.listener.accept()?;
+            /// The next connection, or `WouldBlock` when none waits.
+            pub fn accept(&self) -> io::Result<Stream> {
+                #[cfg(windows)]
+                let stream = self.listener.accept_until(Instant::now(), &|| false);
+                #[cfg(windows)]
+                let stream = stream.map_err(|error| match error.kind() {
+                    io::ErrorKind::TimedOut => io::ErrorKind::WouldBlock.into(),
+                    _ => error,
+                })?;
+                #[cfg(unix)]
+                let stream = local::accept(&self.listener)?;
                 peer(&stream)?;
                 // A non-blocking stream ignores the read/write timeouts and fails with WouldBlock.
+                #[cfg(unix)]
                 stream.set_nonblocking(false)?;
                 Ok(stream)
             }
@@ -466,11 +379,11 @@ mod native {
         impl Drop for ProtectedListener {
             fn drop(&mut self) {
                 if socket_identity(&self.path).ok() == Some(self.identity) {
-                    let _ = std::fs::remove_file(&self.path);
+                    let _ = local::remove(&self.path);
                 }
             }
         }
-        pub fn protected_connect(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+        pub fn protected_connect(path: &Path, timeout: Duration) -> io::Result<Stream> {
             let before = socket_identity(path)?;
             let stream = dial(path, Instant::now() + timeout)?;
             peer(&stream)?;
@@ -493,7 +406,9 @@ mod native {
         #[test]
         fn private_round_trip_live_endpoint_refusal_and_owner_stale_cleanup() {
             let dir = directory();
-            let path = dir.path().canonicalize().unwrap().join("ipc.sock");
+            let path = ottiri_platform::files::canonical(dir.path())
+                .unwrap()
+                .join("ipc.sock");
             let server = serve(path.clone(), |value: String, _| value).unwrap();
             assert_eq!(exchange::<_, String>(&path, &"hello").unwrap(), "hello");
             assert!(serve(path.clone(), |value: String, _| value).is_err());
@@ -517,7 +432,9 @@ mod native {
         #[test]
         fn symlink_and_nonprivate_endpoint_are_denied_without_unlink() {
             let dir = directory();
-            let path = dir.path().canonicalize().unwrap().join("ipc.sock");
+            let path = ottiri_platform::files::canonical(dir.path())
+                .unwrap()
+                .join("ipc.sock");
             let target = dir.path().join("target");
             std::fs::write(&target, b"untouched").unwrap();
             std::os::unix::fs::symlink(&target, &path).unwrap();
@@ -534,7 +451,9 @@ mod native {
         #[test]
         fn pinned_protected_endpoint_refuses_replacement_between_exchanges() {
             let dir = directory();
-            let path = dir.path().canonicalize().unwrap().join("ipc.sock");
+            let path = ottiri_platform::files::canonical(dir.path())
+                .unwrap()
+                .join("ipc.sock");
             let server = serve(path.clone(), |value: String, _| value).unwrap();
             let endpoint = ProtectedEndpoint::pin(path.clone()).unwrap();
             let budget =
@@ -562,7 +481,9 @@ mod native {
         fn pinned_protected_endpoint_refuses_successor_mutation_after_initial_check() {
             use std::sync::atomic::AtomicUsize;
             let dir = directory();
-            let path = dir.path().canonicalize().unwrap().join("ipc.sock");
+            let path = ottiri_platform::files::canonical(dir.path())
+                .unwrap()
+                .join("ipc.sock");
             let server = serve(path.clone(), |value: String, _| value).unwrap();
             let endpoint = ProtectedEndpoint::pin(path.clone()).unwrap();
             let requests = Arc::new(AtomicUsize::new(0));
@@ -604,7 +525,9 @@ mod native {
         #[test]
         fn oversized_frame_is_closed_before_handler_and_next_request_still_works() {
             let dir = directory();
-            let path = dir.path().canonicalize().unwrap().join("ipc.sock");
+            let path = ottiri_platform::files::canonical(dir.path())
+                .unwrap()
+                .join("ipc.sock");
             let server = serve(path.clone(), |value: String, _| value).unwrap();
             let mut stream = UnixStream::connect(&path).unwrap();
             stream.set_read_timeout(Some(IO)).unwrap();
@@ -624,7 +547,7 @@ pub use native::{
 
 /// The canonical path of a protected store, whose directory must be private.
 pub fn canonical_store(path: &std::path::Path) -> io::Result<std::path::PathBuf> {
-    let canonical = path.canonicalize()?;
+    let canonical = ottiri_platform::files::canonical(path)?;
     private_dir(&canonical)?;
     Ok(canonical)
 }

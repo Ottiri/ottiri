@@ -14,6 +14,7 @@ use ottiri_protocol::ring::{b64, testing, SignedRoster};
 use proptest::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::OnceLock;
 
 /// Nothing listens there; the Relay plays no part.

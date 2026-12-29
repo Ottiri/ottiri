@@ -31,7 +31,7 @@ proptest! {
             None => prop_assert!(result.is_ok(), "{result:?}"),
             Some(n) => {
                 let error = result.unwrap_err().to_string();
-                prop_assert!(error.contains(&format!("{} (mode", dirs[n].display())), "{error}");
+                prop_assert!(error.contains(&format!("{} must", dirs[n].display())), "{error}");
             }
         }
     }

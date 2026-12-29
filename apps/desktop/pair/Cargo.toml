@@ -16,6 +16,7 @@ uuid = { version = "1", features = ["v4"] }
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 ottiri-client = { path = "../client" }
+ottiri-platform = { path = "../../../crates/platform" }
 ottiri-profile = { path = "../profile" }
 ottiri-protocol = { path = "../../../crates/protocol", features = ["ring"], default-features = false }
 ottiri-release = { path = "../../../crates/release" }

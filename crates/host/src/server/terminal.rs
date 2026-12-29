@@ -4,8 +4,10 @@
 mod stop;
 
 use super::background;
+use super::orphans::Group;
 use super::outbox::Outbox;
 use super::prompt_cell::{Outcome, PromptCell, Read as PromptRead};
+use super::pty;
 use super::registry::{frame, now_ms, Daemon, Registry};
 use super::replies::{Evidence, Expect, Readiness};
 use super::rights_fence::WriteCheck;
@@ -26,7 +28,6 @@ use ottiri_protocol::msg::{
     TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
     SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
-use portable_pty::{native_pty_system, MasterPty, PtySize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -39,6 +40,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const READ_BUF: usize = 16 * 1024;
+/// How long the output of a Terminal may go on after its program ended and its console closed.
+const DRAIN_WAIT: Duration = Duration::from_secs(5);
 /// A reply cannot be typed yet: the agent's chat composer is not what its settled screen
 /// shows (starting up, busy, another dialog or menu open, a draft in another mode), the agent
 /// has not turned bracketed paste on, or the Terminal is relaunching. Internal: a reply
@@ -90,7 +93,7 @@ struct Record {
 
 struct TermIo {
     /// `None` for a Terminal restored without a process (see [`unresolved`]).
-    master: Option<Box<dyn MasterPty + Send>>,
+    master: Option<pty::Master>,
     arb: SizeArbiter,
 }
 
@@ -779,7 +782,7 @@ pub(crate) trait PtyIn: Write {
 /// file, retries a read that would block meanwhile).
 struct PtyWriter {
     w: Box<dyn Write + Send>,
-    fd: Option<std::os::fd::OwnedFd>,
+    now: Option<pty::Direct>,
 }
 
 impl Write for PtyWriter {
@@ -793,31 +796,11 @@ impl Write for PtyWriter {
 
 impl PtyIn for PtyWriter {
     fn write_now(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if let Some(fd) = &self.fd {
-            use std::os::fd::AsRawFd;
-            return nonblocking_write(fd.as_raw_fd(), data);
+        if let Some(now) = &self.now {
+            return pty::write_now(now, data);
         }
         // Never a blocking write in its place: it could block holding the agent's state.
         Err(std::io::ErrorKind::Unsupported.into())
-    }
-}
-
-/// One `write(2)` to `fd` with `O_NONBLOCK` set for it.
-fn nonblocking_write(fd: std::os::fd::RawFd, data: &[u8]) -> std::io::Result<usize> {
-    // SAFETY: `fd` is a descriptor this Terminal owns; `data` is valid for its length.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let n = libc::write(fd, data.as_ptr().cast(), data.len());
-        let err = std::io::Error::last_os_error();
-        libc::fcntl(fd, libc::F_SETFL, flags);
-        if n < 0 {
-            Err(err)
-        } else {
-            Ok(n as usize)
-        }
     }
 }
 
@@ -1063,8 +1046,10 @@ pub(crate) struct Terminal {
     io: Mutex<TermIo>,
     out: Mutex<TermOutput>,
     input: Mutex<Option<SyncSender<Input>>>,
-    /// The session leader; portable-pty runs it under `setsid`, so it is also the pgid.
+    /// The first program. Unix: it leads a session of its own.
     pid: Option<u32>,
+    /// What ends it with everything that it started.
+    group: Option<Group>,
     /// The secret of this run in its environment (`OTTIRI_TERMINAL_KEY`, ADR-0012): proves a
     /// caller of the agent surface is this run. Memory only.
     caller_key: String,
@@ -1518,14 +1503,6 @@ pub(crate) fn spawn_with(
         .agent()
         .filter(|a| *a != HookAgent::Pi && spec.is_direct_agent());
     let replay = TerminalState::new(cols, rows, d.cfg.replay_capacity)?;
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("failed to open PTY: {e}"))?;
     // Only the user environment mode restores the caller's HOME/XDG, for shells and agents
     // alike; the Daemon keeps its own environment. What this launch itself sets (its Terminal identity and event socket) stays.
     let cmd = {
@@ -1541,9 +1518,12 @@ pub(crate) fn spawn_with(
         }
         cmd
     };
-    let spawned_child = pair.slave.spawn_command(cmd);
-    let mut child = spawned_child.map_err(|e| format!("failed to start {}: {e}", plan.program))?;
-    let pid = child.process_id();
+    let pty::Running {
+        mut child,
+        mut master,
+        group,
+    } = pty::start(cmd, (cols, rows))?;
+    let pid = child.id();
     let start_time = pid.and_then(|p| super::orphans::start_time(p as i32));
     if let Some(pid) = pid {
         spawned(&Leader {
@@ -1555,33 +1535,16 @@ pub(crate) fn spawn_with(
             }],
         });
     }
-    drop(pair.slave);
-    let pty_master = &pair.master;
-    let pty = pty_master
-        .try_clone_reader()
-        .map_err(|e| format!("failed to clone PTY reader: {e}"))
-        .and_then(|r| {
-            pty_master
-                .take_writer()
-                .map(|w| (r, w))
-                .map_err(|e| format!("failed to take PTY writer: {e}"))
-        });
-    let (reader, writer) = pty?;
+    let ends = master.ends()?;
+    let reader = ends.reader;
     let writer = PtyWriter {
-        w: writer,
-        // A descriptor of the master's open file, for replies' writes that must not block.
-        fd: pty_master
-            .as_raw_fd()
-            .filter(|_| !d.test_point(id, TestPoint::ReplyDescriptor))
-            .and_then(|fd| {
-                // SAFETY: the master is open for as long as this borrow; the clone is owned.
-                unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }
-                    .try_clone_to_owned()
-                    .ok()
-            }),
+        w: ends.writer,
+        // For replies' writes that must not block.
+        now: ends
+            .direct
+            .filter(|_| !d.test_point(id, TestPoint::ReplyDescriptor)),
     };
-    let reply_writes = writer.fd.is_some();
-    let master = pair.master;
+    let reply_writes = writer.now.is_some();
     let (tx, rx) = sync_channel::<Input>(INPUT_BACKLOG);
     let t = Arc::new(Terminal {
         id,
@@ -1610,6 +1573,7 @@ pub(crate) fn spawn_with(
         }),
         input: Mutex::new(Some(tx)),
         pid,
+        group,
         caller_key,
         start_time,
         life: Mutex::new(Life::default()),
@@ -1666,13 +1630,20 @@ pub(crate) fn spawn_with(
         .name(format!("pty-wait-{tag}"))
         .spawn(move || {
             let code = match child.wait() {
-                Ok(st) => st.exit_code() as i32,
+                Ok(code) => code,
                 Err(e) => {
                     crate::log!("WARN", "wait for terminal {} failed: {e}", tw.id);
                     -1
                 }
             };
-            let drained_by: Option<Instant> = None;
+            // The output of a console ends only when that closes, which waits for the reader.
+            // Whatever the program left behind ends after the grace.
+            let drained_by = pty::CLOSING_HANGS_UP.then(|| {
+                tw.kill_after(tw.groups(), dw.cfg.kill_grace);
+                let master = tw.io.lock().unwrap().master.take();
+                drop(master);
+                Instant::now() + DRAIN_WAIT
+            });
             let mut l = tw.life.lock().unwrap();
             while !l.reader_done {
                 match drained_by {
@@ -3711,12 +3682,7 @@ impl Terminal {
     ) -> Result<QueryReplies, String> {
         if let Some(master) = &io.master {
             master
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
+                .resize(cols, rows)
                 .map_err(|e| format!("resize failed: {e}"))?;
             // Once the PTY changed, live clients and recognition must follow it
             // even if the observer cannot allocate the new grid. In that case
@@ -3865,18 +3831,13 @@ impl Terminal {
         self.hang_up(grace, false);
     }
 
-    /// The process groups ending the Terminal signals: the session leader's and the
-    /// foreground job's.
-    fn groups(&self) -> Vec<i32> {
-        let mut groups: Vec<i32> = self.pid.map(|p| p as i32).into_iter().collect();
-        let fg = self
-            .io
-            .lock()
-            .unwrap()
-            .master
-            .as_ref()
-            .and_then(|m| m.process_group_leader());
-        if let Some(g) = fg {
+    /// What ending the Terminal ends: the program with its group, and the foreground job's.
+    fn groups(&self) -> Vec<Group> {
+        let mut groups: Vec<Group> = self.group.iter().cloned().collect();
+        let io = self.io.lock().unwrap();
+        let foreground = io.master.as_ref().and_then(pty::Master::foreground);
+        drop(io);
+        if let Some(g) = foreground {
             if !groups.contains(&g) {
                 groups.push(g);
             }
@@ -3884,15 +3845,10 @@ impl Terminal {
         groups
     }
 
-    /// What ending the Terminal kills after the grace: its process groups.
-    fn kill_groups(&self) -> Vec<super::orphans::Group> {
-        self.groups()
-    }
-
     /// [`Terminal::kill`], then wait until the process has exited and every group it
     /// signalled is gone, or until `deadline`. Answers whether they are gone.
     pub fn end_and_wait(self: &Arc<Self>, grace: Duration, deadline: Instant) -> bool {
-        let groups = self.kill_groups();
+        let groups = self.groups();
         self.kill(grace);
         if !self.wait_exited(deadline) {
             return false;
@@ -3918,16 +3874,30 @@ impl Terminal {
                 return;
             }
             l.closing |= closing;
-            for &g in &groups {
-                unsafe { libc::killpg(g, libc::SIGHUP) };
-            }
+            groups.iter().for_each(super::orphans::hang_up_group);
+        }
+        if pty::CLOSING_HANGS_UP {
+            self.close_console();
         }
         self.kill_after(groups, grace);
     }
 
+    /// Close the pseudo terminal, on a thread of its own: that can take until somebody has read
+    /// the rest of its output.
+    fn close_console(&self) {
+        let Some(master) = self.io.lock().unwrap().master.take() else {
+            return;
+        };
+        let name = format!("pty-close-{}", short(&self.id));
+        let closing = std::thread::Builder::new().name(name);
+        if let Err(e) = closing.spawn(move || drop(master)) {
+            crate::log!("ERROR", "cannot close the console of {}: {e}", self.id);
+        }
+    }
+
     /// Kill what is left of `groups` after `grace`. Recorded until the timer ran, so an exit
     /// in between, or the Daemon's own exit, still kills them.
-    fn kill_after(&self, groups: Vec<super::orphans::Group>, grace: Duration) {
+    fn kill_after(&self, groups: Vec<Group>, grace: Duration) {
         let esc = self.escalations.clone();
         let entry = esc.add(groups.clone(), Instant::now() + grace);
         let r = std::thread::Builder::new()
@@ -4139,13 +4109,21 @@ impl Terminal {
     }
 
     /// The session leader's pid, while its process runs.
+    #[cfg(unix)]
     pub fn leader_pid(&self) -> Option<u32> {
         self.pid.filter(|_| !self.is_exited())
+    }
+
+    /// The Job that holds all its processes.
+    #[cfg(windows)]
+    pub fn group(&self) -> Option<&Group> {
+        self.group.as_ref()
     }
 
     /// The id of the session its leader started (Unix: the leader's pid), also after the
     /// leader ended: the session lives on while any of its processes runs, and the kernel
     /// does not hand out its id meanwhile.
+    #[cfg(unix)]
     pub fn session_leader(&self) -> Option<u32> {
         self.pid
     }
@@ -4220,11 +4198,13 @@ impl Terminal {
         // An exited Terminal has no process left to end; its pid may already be reused.
         let pid = self.pid.filter(|_| !self.is_exited());
         let leader = pid.map(|pid| {
+            #[cfg_attr(windows, allow(unused_mut))]
             let mut groups = vec![ProcIdentity {
                 pid: pid as i32,
                 start_time: self.start_time,
             }];
-            if let Some(g) = io.master.as_ref().and_then(|m| m.process_group_leader()) {
+            #[cfg(unix)]
+            if let Some(g) = io.master.as_ref().and_then(pty::Master::foreground) {
                 if g != pid as i32 {
                     groups.push(super::orphans::identity(g));
                 }
@@ -4316,6 +4296,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         }),
         input: Mutex::new(None),
         pid: None,
+        group: None,
         caller_key: new_caller_key(),
         start_time: None,
         life: Mutex::new(Life {
@@ -4989,8 +4970,7 @@ mod status_tests {
         let next = spawn(&d, id, spec, Map::new(), 80, 24, 0).unwrap();
         let pty_size = |t: &Terminal| {
             let io = t.io.lock().unwrap();
-            let s = io.master.as_ref().unwrap().get_size().unwrap();
-            (s.cols, s.rows)
+            io.master.as_ref().unwrap().size()
         };
         assert_eq!(pty_size(&next), (80, 24));
         let desk = Outbox::with_pace(1 << 20, 1 << 21, None, None, false);
@@ -5820,7 +5800,7 @@ mod status_tests {
         let rops = rec.ops.clone();
         let mut pw = PtyWriter {
             w: Box::new(rec),
-            fd: None,
+            now: None,
         };
         let e = pw.write_now(b"x").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);

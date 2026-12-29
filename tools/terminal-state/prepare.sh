@@ -9,6 +9,9 @@ case $target in
   aarch64-unknown-linux-musl) zig_target=aarch64-linux-musl ;;
   x86_64-unknown-linux-gnu) zig_target=x86_64-linux-gnu ;;
   aarch64-unknown-linux-gnu) zig_target=aarch64-linux-gnu ;;
+  aarch64-apple-darwin) zig_target=aarch64-macos ;;
+  x86_64-apple-darwin) zig_target=x86_64-macos ;;
+  x86_64-pc-windows-msvc) zig_target=x86_64-windows-msvc ;;
   *) echo "Unsupported Rust target: $target" >&2; exit 1 ;;
 esac
 [[ $(zig version) == 0.17.0 ]] || { echo 'Install Zig 0.17.0 first.' >&2; exit 1; }

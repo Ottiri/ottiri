@@ -9,15 +9,15 @@
 //! The Desktop keeps its own runtime environment; [`DaemonEnvironment`] is for `ottirid`. It
 //! neither contains nor changes display-server variables.
 
+use ottiri_platform::files::{self, Open};
+use ottiri_platform::local;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
-
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::time::{Duration, Instant};
 
 const MARKER_NAME: &str = ".ottiri-profile-v2";
 const MARKER: &[u8] = b"ottiri-profile-v2\n";
@@ -29,7 +29,6 @@ const ENROLLMENT_RECEIPT: &str = "host.enrollment";
 const RING_LOCK: &str = ".host.ring.lock";
 const ENROLLMENT_HEADER: &str = "ottiri-enrollment-v1\n";
 const SHELL_MODE_HEADER: &[u8] = b"ottiri-shell-mode-v1\n";
-const O_NOFOLLOW_LINUX: i32 = 0o400000;
 const SHELL_PATH_VARIABLES: [&str; 6] = [
     "HOME",
     "XDG_RUNTIME_DIR",
@@ -226,10 +225,10 @@ impl DaemonEnvironment {
 
 /// The name of this computer in a Ring.
 pub fn machine_name() -> String {
-    let name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let name = ottiri_platform::computer_name();
     match name.trim() {
         "" => "Ottiri".into(),
-        // A Ring allows 64 bytes. Linux hostnames are ASCII.
+        // A Ring allows 64 bytes.
         name if !name.is_ascii() => "Ottiri".into(),
         name => format!("{} (Ottiri)", &name[..name.len().min(55)]),
     }
@@ -254,7 +253,25 @@ pub fn activate_shell_mode(
     user: bool,
     original: &[(OsString, Option<OsString>)],
 ) -> Result<(), ProfileError> {
-    activate_shell_mode_linux(paths, user, original)
+    let values = original_shell_values(original)?;
+    ensure_shell_mode_compatible(paths, user, &values)?;
+    if user {
+        validate_user_home(paths, values[0].as_deref())?;
+        let mut overrides: Vec<_> = SHELL_RESTORED_VARIABLES
+            .iter()
+            .zip(values.iter())
+            .map(|(name, value)| (OsString::from(name), value.clone()))
+            .collect();
+        for (name, _) in std::env::vars_os().filter(|(name, _)| should_remove(name)) {
+            overrides.push((name, None));
+        }
+        overrides.sort_by(|left, right| left.0.cmp(&right.0));
+        overrides.dedup_by(|left, right| left.0 == right.0);
+        SHELL_OVERRIDES
+            .set(overrides.into_boxed_slice())
+            .map_err(|_| ProfileError::new("shell environment already initialized"))?;
+    }
+    write_shell_mode_receipt(paths, user, &values)
 }
 
 /// Let this profile hold Ring membership from now on. Only the explicit pairing command
@@ -319,33 +336,31 @@ pub fn shell_overrides() -> Option<&'static [(OsString, Option<OsString>)]> {
 /// A missing receipt is accepted only for isolated mode, preserving compatibility with
 /// Hosts started before the opt-in mode existed.
 pub fn verify_shell_mode(paths: &ProfilePaths, user: bool) -> Result<(), ProfileError> {
-    verify_shell_mode_linux(paths, user)
-}
-
-fn activate_shell_mode_linux(
-    paths: &ProfilePaths,
-    user: bool,
-    original: &[(OsString, Option<OsString>)],
-) -> Result<(), ProfileError> {
-    let values = original_shell_values(original)?;
-    ensure_shell_mode_compatible(paths, user, &values)?;
-    if user {
-        validate_user_home(paths, values[0].as_deref())?;
-        let mut overrides: Vec<_> = SHELL_RESTORED_VARIABLES
-            .iter()
-            .zip(values.iter())
-            .map(|(name, value)| (OsString::from(name), value.clone()))
-            .collect();
-        for (name, _) in std::env::vars_os().filter(|(name, _)| should_remove(name)) {
-            overrides.push((name, None));
+    let Some(recorded) = read_shell_mode_receipt(paths)? else {
+        if user {
+            return Err(ProfileError::new(
+                "live Host uses isolated shell environment; omit --user-shell-env or choose a separate profile",
+            ));
         }
-        overrides.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
-        overrides.dedup_by(|left, right| left.0 == right.0);
-        SHELL_OVERRIDES
-            .set(overrides.into_boxed_slice())
-            .map_err(|_| ProfileError::new("shell environment already initialized"))?;
+        return Ok(());
+    };
+    if recorded.0 != user {
+        return Err(ProfileError::new(if user {
+            "live Host uses isolated shell environment; omit --user-shell-env or choose a separate profile"
+        } else {
+            "live Host uses --user-shell-env; pass --user-shell-env or choose a separate profile"
+        }));
     }
-    write_shell_mode_receipt(paths, user, &values)
+    if user {
+        for (name, recorded) in SHELL_PATH_VARIABLES.iter().zip(recorded.1.iter()) {
+            if std::env::var_os(name) != *recorded {
+                return Err(ProfileError::new(format!(
+                    "live Host {name} differs from this Desktop; use the original login environment or a separate profile"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn original_shell_values(
@@ -422,15 +437,13 @@ fn validate_user_home(paths: &ProfilePaths, home: Option<&OsStr>) -> Result<(), 
             home.display()
         )));
     }
-    let uid = unsafe { geteuid() };
-    if metadata.uid() != uid {
+    if !access(home)?.ours {
         return Err(ProfileError::new(format!(
-            "user HOME must be owned by uid {uid}: {}",
+            "user HOME must belong to this user: {}",
             home.display()
         )));
     }
-    let canonical = home
-        .canonicalize()
+    let canonical = ottiri_platform::files::canonical(home)
         .map_err(|e| error(home, "canonicalize user HOME", e))?;
     if canonical.starts_with(&paths.root)
         || canonical
@@ -477,15 +490,15 @@ fn write_receipt(paths: &ProfilePaths, name: &str, body: &[u8]) -> Result<(), Pr
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .private()
+        .no_follow()
         .open(&temporary)
         .map_err(|e| error(&temporary, "create profile receipt", e))?;
     let result = (|| {
         file.write_all(body)?;
         file.sync_all()?;
         fs::rename(&temporary, &receipt)?;
-        File::open(&paths.xdg_state)?.sync_all()
+        files::sync_dir(&paths.xdg_state)
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&temporary);
@@ -499,7 +512,7 @@ fn encode_optional(value: Option<&OsStr>, output: &mut Vec<u8>) {
         None => output.push(b'-'),
         Some(value) => {
             output.push(b'+');
-            for byte in value.as_bytes() {
+            for byte in value.as_encoded_bytes() {
                 output.extend_from_slice(format!("{byte:02x}").as_bytes());
             }
         }
@@ -508,11 +521,7 @@ fn encode_optional(value: Option<&OsStr>, output: &mut Vec<u8>) {
 
 fn read_shell_mode_receipt(paths: &ProfilePaths) -> Result<Option<ShellMode>, ProfileError> {
     let receipt = paths.xdg_state.join(SHELL_MODE_RECEIPT);
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW_LINUX)
-        .open(&receipt)
-    {
+    let mut file = match OpenOptions::new().read(true).no_follow().open(&receipt) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(error(&receipt, "open shell mode receipt", source)),
@@ -529,34 +538,6 @@ fn read_shell_mode_receipt(paths: &ProfilePaths) -> Result<Option<ShellMode>, Pr
         .read_to_end(&mut body)
         .map_err(|e| error(&receipt, "read shell mode receipt", e))?;
     parse_shell_mode_receipt(&body).map(Some)
-}
-
-fn verify_shell_mode_linux(paths: &ProfilePaths, user: bool) -> Result<(), ProfileError> {
-    let Some(recorded) = read_shell_mode_receipt(paths)? else {
-        if user {
-            return Err(ProfileError::new(
-                "live Host uses isolated shell environment; omit --user-shell-env or choose a separate profile",
-            ));
-        }
-        return Ok(());
-    };
-    if recorded.0 != user {
-        return Err(ProfileError::new(if user {
-            "live Host uses isolated shell environment; omit --user-shell-env or choose a separate profile"
-        } else {
-            "live Host uses --user-shell-env; pass --user-shell-env or choose a separate profile"
-        }));
-    }
-    if user {
-        for (name, recorded) in SHELL_PATH_VARIABLES.iter().zip(recorded.1.iter()) {
-            if std::env::var_os(name) != *recorded {
-                return Err(ProfileError::new(format!(
-                    "live Host {name} differs from this Desktop; use the original login environment or a separate profile"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn parse_shell_mode_receipt(body: &[u8]) -> Result<(bool, [Option<OsString>; 6]), ProfileError> {
@@ -601,7 +582,9 @@ fn decode_optional(encoded: &[u8]) -> Result<Option<OsString>, ProfileError> {
                         .map_err(|_| ProfileError::new("invalid shell mode receipt encoding"))?,
                 );
             }
-            Ok(Some(OsString::from_vec(bytes)))
+            let name = files::name_from(bytes);
+            name.map(Some)
+                .ok_or_else(|| ProfileError::new("invalid shell mode receipt encoding"))
         }
         _ => Err(ProfileError::new("invalid shell mode receipt encoding")),
     }
@@ -615,49 +598,9 @@ fn decode_optional(encoded: &[u8]) -> Result<Option<OsString>, ProfileError> {
 /// entry, or when retained Ring state exists. The returned environment is fixed to profile-local
 /// HOME, XDG directories and socket, plus closed loopback Relay and update URLs.
 pub fn prepare(root: &Path) -> Result<PreparedProfile, ProfileError> {
-    prepare_linux(root)
-}
-
-/// Inspect an existing profile for a Desktop connection without taking its daemon lifetime lock.
-///
-/// This is read-only: it requires the marker and all managed profile directories to exist and be
-/// private, but does not create, repair, reject a live daemon, or read mutable daemon state.
-pub fn inspect(root: &Path) -> Result<ProfilePaths, ProfileError> {
-    inspect_linux(root)
-}
-
-fn inspect_linux(root: &Path) -> Result<ProfilePaths, ProfileError> {
-    validate_root_spelling(root)?;
-    let metadata =
-        fs::symlink_metadata(root).map_err(|e| error(root, "inspect profile root", e))?;
-    check_private_directory_metadata(root, &metadata)?;
-    let canonical = root
-        .canonicalize()
-        .map_err(|e| error(root, "canonicalize profile root", e))?;
-    if canonical != root {
-        return Err(ProfileError::new(format!(
-            "profile root must not use symlinks or aliases: {} resolves to {}",
-            root.display(),
-            canonical.display()
-        )));
-    }
-    read_marker(&root.join(MARKER_NAME))?;
-    reject_unmanaged_root_entries(root)?;
-    let paths = ProfilePaths::new(root.to_path_buf());
-    for directory in managed_directories(&paths) {
-        let metadata = fs::symlink_metadata(&directory)
-            .map_err(|e| error(&directory, "inspect profile directory", e))?;
-        check_private_directory_metadata(&directory, &metadata)?;
-    }
-    check_socket_lengths(&paths)?;
-    Ok(paths)
-}
-
-fn prepare_linux(root: &Path) -> Result<PreparedProfile, ProfileError> {
     validate_root_spelling(root)?;
     let created = create_or_check_root(root)?;
-    let canonical = root
-        .canonicalize()
+    let canonical = ottiri_platform::files::canonical(root)
         .map_err(|e| error(root, "canonicalize profile root", e))?;
     if canonical != root {
         return Err(ProfileError::new(format!(
@@ -687,6 +630,36 @@ fn prepare_linux(root: &Path) -> Result<PreparedProfile, ProfileError> {
         paths,
         _launch_lock: launch_lock,
     })
+}
+
+/// Inspect an existing profile for a Desktop connection without taking its daemon lifetime lock.
+///
+/// This is read-only: it requires the marker and all managed profile directories to exist and be
+/// private, but does not create, repair, reject a live daemon, or read mutable daemon state.
+pub fn inspect(root: &Path) -> Result<ProfilePaths, ProfileError> {
+    validate_root_spelling(root)?;
+    let metadata =
+        fs::symlink_metadata(root).map_err(|e| error(root, "inspect profile root", e))?;
+    check_private_directory_metadata(root, &metadata)?;
+    let canonical = ottiri_platform::files::canonical(root)
+        .map_err(|e| error(root, "canonicalize profile root", e))?;
+    if canonical != root {
+        return Err(ProfileError::new(format!(
+            "profile root must not use symlinks or aliases: {} resolves to {}",
+            root.display(),
+            canonical.display()
+        )));
+    }
+    read_marker(&root.join(MARKER_NAME))?;
+    reject_unmanaged_root_entries(root)?;
+    let paths = ProfilePaths::new(root.to_path_buf());
+    for directory in managed_directories(&paths) {
+        let metadata = fs::symlink_metadata(&directory)
+            .map_err(|e| error(&directory, "inspect profile directory", e))?;
+        check_private_directory_metadata(&directory, &metadata)?;
+    }
+    check_socket_lengths(&paths)?;
+    Ok(paths)
 }
 
 fn managed_directories(paths: &ProfilePaths) -> [PathBuf; 7] {
@@ -737,17 +710,14 @@ fn create_or_check_root(root: &Path) -> Result<bool, ProfileError> {
             let parent = root
                 .parent()
                 .ok_or_else(|| ProfileError::new("profile has no parent"))?;
-            let parent = parent
-                .canonicalize()
+            let parent = ottiri_platform::files::canonical(parent)
                 .map_err(|e| error(parent, "canonicalize profile parent", e))?;
             if parent != root.parent().unwrap() {
                 return Err(ProfileError::new(
                     "profile parent must not use symlinks or aliases",
                 ));
             }
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(root)
+            files::create_private_dir(root)
                 .map_err(|e| error(root, "create private profile root", e))?;
             Ok(true)
         }
@@ -764,8 +734,8 @@ fn write_private(path: &Path, body: &[u8]) -> Result<(), ProfileError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .private()
+        .no_follow()
         .open(path)
         .map_err(|e| error(path, "create profile marker", e))?;
     file.write_all(body)
@@ -778,7 +748,7 @@ fn read_marker(path: &Path) -> Result<(), ProfileError> {
     let mut bytes = Vec::new();
     OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .no_follow()
         .open(path)
         .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|e| error(path, "read profile marker", e))?;
@@ -821,8 +791,8 @@ fn try_lock_file(path: &Path) -> Result<Option<File>, ProfileError> {
         .read(true)
         .write(true)
         .create(true)
-        .mode(0o600)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .private()
+        .no_follow()
         .open(path)
         .map_err(|e| error(path, "open profile launch lock", e))?;
     check_private_file_metadata(
@@ -831,31 +801,21 @@ fn try_lock_file(path: &Path) -> Result<Option<File>, ProfileError> {
             .metadata()
             .map_err(|e| error(path, "inspect profile launch lock", e))?,
     )?;
-    let result = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-    if result != 0 {
-        let e = io::Error::last_os_error();
-        if matches!(e.raw_os_error(), Some(11) | Some(35)) {
-            return Ok(None);
-        }
-        return Err(error(path, "lock profile", e));
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(error(path, "lock profile", e)),
     }
-    Ok(Some(file))
 }
 
-use std::os::fd::AsRawFd;
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
-extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-    fn geteuid() -> u32;
+fn access(path: &Path) -> Result<files::Access, ProfileError> {
+    files::access(path).map_err(|e| error(path, "inspect the access to", e))
 }
 
 fn ensure_private_directory(path: &Path) -> Result<(), ProfileError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => check_private_directory_metadata(path, &metadata),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
-            .mode(0o700)
-            .create(path)
+        Err(e) if e.kind() == io::ErrorKind::NotFound => files::create_private_dir(path)
             .map_err(|e| error(path, "create private profile directory", e)),
         Err(e) => Err(error(path, "inspect profile directory", e)),
     }
@@ -871,7 +831,7 @@ fn check_private_directory_metadata(
             path.display()
         )));
     }
-    check_owner_and_mode(path, metadata, true)
+    check_access(path)
 }
 
 fn check_private_file(path: &Path) -> Result<(), ProfileError> {
@@ -887,22 +847,15 @@ fn check_private_file_metadata(path: &Path, metadata: &fs::Metadata) -> Result<(
             path.display()
         )));
     }
-    check_owner_and_mode(path, metadata, false)
+    check_access(path)
 }
 
-fn check_owner_and_mode(
-    path: &Path,
-    metadata: &fs::Metadata,
-    directory: bool,
-) -> Result<(), ProfileError> {
-    let uid = unsafe { geteuid() };
-    let mode = metadata.mode() & 0o777;
-    let wanted = if directory { 0o700 } else { 0o600 };
-    if metadata.uid() != uid || mode != wanted {
+fn check_access(path: &Path) -> Result<(), ProfileError> {
+    let access = access(path)?;
+    if !access.ours || !access.private {
         return Err(ProfileError::new(format!(
-            "profile path must be owned by uid {uid} with mode {wanted:o}: {} has uid {} mode {mode:o}",
-            path.display(),
-            metadata.uid()
+            "profile path must belong to this user, and nobody else may reach it: {}",
+            path.display()
         )));
     }
     Ok(())
@@ -951,8 +904,9 @@ fn validate_private_tree(path: &Path, companion_socket: &Path) -> Result<(), Pro
             path.display()
         )));
     }
+    let access = access(path)?;
     if metadata.is_dir() {
-        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+        if !access.ours || !access.private {
             return Err(ProfileError::new(format!(
                 "daemon state directory is not owner-only: {}",
                 path.display()
@@ -967,20 +921,20 @@ fn validate_private_tree(path: &Path, companion_socket: &Path) -> Result<(), Pro
             )?;
         }
     } else if metadata.is_file() {
-        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+        if !access.ours || !access.private {
             return Err(ProfileError::new(format!(
                 "daemon state file is not owner-only: {}",
                 path.display()
             )));
         }
-    } else if path == companion_socket && metadata.file_type().is_socket() {
-        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+    } else if path == companion_socket && is_socket(&metadata) {
+        if !access.ours || !access.private {
             return Err(ProfileError::new(format!(
                 "daemon companion socket is not owner-only: {}",
                 path.display()
             )));
         }
-        match std::os::unix::net::UnixStream::connect(path) {
+        match local::connect(path, Instant::now() + Duration::from_secs(2)) {
             Ok(_) => {
                 return Err(ProfileError::new(format!(
                     "profile has a live companion owner: {}",
@@ -1005,6 +959,17 @@ fn validate_private_tree(path: &Path, companion_socket: &Path) -> Result<(), Pro
     Ok(())
 }
 
+#[cfg(unix)]
+fn is_socket(metadata: &fs::Metadata) -> bool {
+    std::os::unix::fs::FileTypeExt::is_socket(&metadata.file_type())
+}
+
+/// An endpoint is no file there.
+#[cfg(windows)]
+fn is_socket(_: &fs::Metadata) -> bool {
+    false
+}
+
 fn check_socket_lengths(paths: &ProfilePaths) -> Result<(), ProfileError> {
     check_socket_length(&paths.daemon_socket)?;
     // Without this one the Host would start, but could never be paired from the Desktop.
@@ -1012,15 +977,8 @@ fn check_socket_lengths(paths: &ProfilePaths) -> Result<(), ProfileError> {
 }
 
 fn check_socket_length(path: &Path) -> Result<(), ProfileError> {
-    let length = path.as_os_str().as_bytes().len();
-    if length >= 104 {
-        return Err(ProfileError::new(format!(
-            "profile path is too long for the daemon socket ({} bytes): {}",
-            length,
-            path.display()
-        )));
-    }
-    Ok(())
+    local::check_path(path)
+        .map_err(|e| ProfileError::new(format!("profile path is too long for the Host: {e}")))
 }
 
 fn error(path: &Path, action: &str, error: io::Error) -> ProfileError {

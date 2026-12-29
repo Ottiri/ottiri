@@ -2,19 +2,7 @@
 use std::time::{Duration, Instant};
 const MAX: Duration = Duration::from_secs(600);
 pub(super) fn now_ns() -> Result<u64, String> {
-    let mut value: libc::timespec = unsafe { std::mem::zeroed() };
-    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut value) } != 0 {
-        return Err("Unix monotonic clock unavailable".into());
-    }
-    let seconds = u64::try_from(value.tv_sec).map_err(|_| "invalid monotonic seconds")?;
-    let nanos = u64::try_from(value.tv_nsec).map_err(|_| "invalid monotonic nanoseconds")?;
-    if nanos >= 1_000_000_000 {
-        return Err("invalid monotonic nanoseconds".into());
-    }
-    seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|s| s.checked_add(nanos))
-        .ok_or_else(|| "monotonic clock overflow".into())
+    ottiri_platform::process::shared_clock().map_err(|e| format!("no shared clock: {e}"))
 }
 fn capture_from_samples(tick: u64, remaining: Duration) -> Result<u64, String> {
     if remaining.is_zero() || remaining > MAX {

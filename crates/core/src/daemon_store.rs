@@ -1,7 +1,7 @@
 //! Whether the path to a Host's Ring store can be trusted.
+use ottiri_platform::files;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 fn denied(message: &str) -> io::Error {
@@ -9,16 +9,19 @@ fn denied(message: &str) -> io::Error {
 }
 fn owned_directory(path: &Path, private: bool) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || path.canonicalize()? != path {
+    let access = files::access(path)?;
+    if !meta.is_dir() || !access.ours || files::canonical(path)? != path {
         return Err(denied("ambiguous or foreign counterpart directory"));
     }
-    let forbidden = if private { 0o077 } else { 0o022 };
-    if meta.mode() & forbidden != 0 {
+    let safe = match private {
+        true => access.private,
+        false => access.guarded,
+    };
+    if !safe {
         // Name the directory: its owner has to fix it by hand.
         return Err(denied(&format!(
-            "unsafe counterpart directory permissions: {} (mode {:03o}) must {}",
+            "unsafe counterpart directory permissions: {} must {}",
             path.display(),
-            meta.mode() & 0o777,
             if private {
                 "be private to this user (0700)"
             } else {
@@ -40,8 +43,8 @@ pub fn validate_daemon_store(directory: &Path) -> io::Result<()> {
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
-        .ok_or_else(|| denied("invalid local Daemon store association"))?
-        .canonicalize()?;
+        .ok_or_else(|| denied("invalid local Daemon store association"))?;
+    let home = files::canonical(home)?;
     validate_shared_ancestor(&home)?;
     let folder = crate::STATE_FOLDER;
     let mut path = home;
@@ -64,7 +67,7 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::path::PathBuf;
 
     fn store(home: &Path) -> PathBuf {

@@ -255,30 +255,28 @@ pub(crate) mod native {
         pub until: Instant,
     }
     impl DeadlineStream<'_> {
-        fn left(&self) -> io::Result<std::time::Duration> {
-            self.until
-                .checked_duration_since(Instant::now())
-                .filter(|d| !d.is_zero())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "broker control deadline"))
+        fn io(&self) -> ottiri_platform::local::Bounded<'_> {
+            ottiri_platform::local::Bounded {
+                stream: self.stream,
+                until: self.until,
+            }
         }
     }
     impl Read for DeadlineStream<'_> {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-            self.stream.set_read_timeout(Some(self.left()?))?;
-            self.stream.read(bytes)
+            self.io().read(bytes)
         }
     }
     impl Write for DeadlineStream<'_> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.stream.set_write_timeout(Some(self.left()?))?;
-            self.stream.write(bytes)
+            self.io().write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.stream.flush()
+            Ok(())
         }
     }
     pub fn pair() -> std::io::Result<(Stream, Stream)> {
-        Stream::pair()
+        ottiri_platform::local::pair()
     }
     pub use ottiri_core::local_ipc::{protected_connect as connect, ProtectedListener as Listener};
 }

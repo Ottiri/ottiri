@@ -111,7 +111,12 @@ impl RingAdminCall {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(u64::MAX);
-        Instant::now() + Duration::from_millis(self.auth.expires_at_ms.saturating_sub(now))
+        // `now` is rounded down, so up to one millisecond of it has passed already.
+        let left = self
+            .auth
+            .expires_at_ms
+            .saturating_sub(now.saturating_add(1));
+        Instant::now() + Duration::from_millis(left)
     }
 
     /// Right before publishing a removal, ask the Daemon whether it still stands. `Ok`:
@@ -998,7 +1003,7 @@ mod properties;
 pub(crate) mod tests {
     use super::*;
     use crate::config::test_host;
-    use crate::dial::{CommandDialer, Dialer, UnixSocketDialer};
+    use crate::dial::{CommandDialer, Dialer, LocalDialer};
     use crate::status::StatusKind;
     use crate::transport::{CommandSpec, LocalShellTransport, Transport};
     use std::sync::Condvar;
@@ -1243,7 +1248,7 @@ pub(crate) mod tests {
     struct Socket(std::path::PathBuf);
     impl Routes for Socket {
         fn dialer(&self, _: &HostConfig) -> Box<dyn Dialer> {
-            Box::new(UnixSocketDialer {
+            Box::new(LocalDialer {
                 path: self.0.clone(),
             })
         }

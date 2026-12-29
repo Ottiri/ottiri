@@ -36,6 +36,7 @@ mod peer_forward;
 mod peer_ops;
 mod peer_rights;
 mod peer_serve;
+mod pty;
 mod session_link;
 mod session_settings;
 pub(crate) mod standalone_journal;

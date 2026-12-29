@@ -3,6 +3,7 @@
 
 use crate::cancel::{CancelHook, CancelToken};
 use crate::transport::{CommandSpec, Transport};
+use ottiri_platform::process::Tree;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -84,8 +85,7 @@ pub fn strip_ansi(s: &str) -> String {
 struct Cell {
     child: Child,
     reaped: Option<ExitStatus>,
-    /// The process group was seen empty: its id may be reused now, never signal it again.
-    group_gone: bool,
+    tree: Tree,
 }
 
 /// A shared, killable child.
@@ -100,30 +100,13 @@ impl ChildCell {
         self.pid
     }
 
-    /// SIGKILL the child's process group (unix), or the child. The group outlives a reaped
-    /// leader while any member lives (a pgid is not reused while a member exists), so it
-    /// is signalled until it is seen empty, and never after that.
+    /// End the child and everything it started. What it started can outlive it, so that is
+    /// ended until nothing is left, and never after that.
     pub fn kill(&self) {
         let mut c = self.inner.lock().unwrap();
-        Self::kill_group_locked(&mut c, self.pid);
+        c.tree.kill();
         if c.reaped.is_none() {
             let _ = c.child.kill();
-        }
-    }
-
-    /// Signal the group once; `true` while it still has members.
-    #[allow(unused_variables)]
-    fn kill_group_locked(c: &mut Cell, pid: u32) -> bool {
-        if c.group_gone {
-            return false;
-        }
-        {
-            let r = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-            if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                c.group_gone = true;
-                return false;
-            }
-            true
         }
     }
 
@@ -131,7 +114,7 @@ impl ChildCell {
     pub fn kill_group(&self, d: Duration) {
         let deadline = Instant::now() + d;
         loop {
-            if !Self::kill_group_locked(&mut self.inner.lock().unwrap(), self.pid) {
+            if !self.inner.lock().unwrap().tree.kill() {
                 return;
             }
             if Instant::now() >= deadline {
@@ -218,12 +201,8 @@ fn build(spec: &CommandSpec) -> Command {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own group: a stop kills ssh and anything a test shell started, and a Ctrl-C in
-        // the terminal that launched the Desktop does not reach it.
-        cmd.process_group(0);
-    }
+    // A stop kills ssh and anything a test shell started.
+    Tree::prepare(&mut cmd);
     cmd
 }
 
@@ -233,6 +212,10 @@ pub fn spawn(spec: &CommandSpec, cancel: &CancelToken) -> io::Result<Proc> {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
     let mut child = build(spec).spawn()?;
+    let tree = Tree::of(&child).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -241,7 +224,7 @@ pub fn spawn(spec: &CommandSpec, cancel: &CancelToken) -> io::Result<Proc> {
         inner: Arc::new(Mutex::new(Cell {
             child,
             reaped: None,
-            group_gone: false,
+            tree,
         })),
         pid,
     };

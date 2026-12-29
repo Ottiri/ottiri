@@ -69,7 +69,7 @@ impl Routes for NoSsh {
 pub(super) struct SocketRoutes(pub(super) std::path::PathBuf);
 impl Routes for SocketRoutes {
     fn dialer(&self, cfg: &HostConfig) -> Box<dyn Dialer> {
-        Box::new(ottiri_hostlink::UnixSocketDialer {
+        Box::new(ottiri_hostlink::LocalDialer {
             path: if cfg.id == ottiri_hostlink::LOCAL_HOST_ID {
                 self.0.clone()
             } else {

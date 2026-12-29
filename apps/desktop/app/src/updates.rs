@@ -121,7 +121,7 @@ fn here(newest: &Newest, say: &dyn Fn(String)) -> Result<PathBuf> {
     let release = newest.release.as_ref().context("the new build is gone")?;
     let feed = Feed::new().map_err(anyhow::Error::msg)?;
     let feed = feed.context("this build has no address for updates")?;
-    let own = startup::sibling()?.canonicalize()?;
+    let own = ottiri_platform::files::canonical(startup::sibling()?)?;
     let own = own.parent().context("this program has no folder")?;
     let mut place =
         Place::begin(own, &newest.build, &release.programs).map_err(anyhow::Error::msg)?;

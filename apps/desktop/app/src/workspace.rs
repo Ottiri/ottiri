@@ -1804,7 +1804,8 @@ impl App {
         let mut project = project.to_owned();
         if host == LOCAL_HOST_ID {
             project = at_home(&project);
-            project = match std::fs::canonicalize(&project).map(PathBuf::into_os_string) {
+            project = match ottiri_platform::files::canonical(&project).map(PathBuf::into_os_string)
+            {
                 Ok(path) if Path::new(&path).is_dir() => match path.into_string() {
                     Ok(path) => path,
                     Err(_) => return refuse("The project folder name is not UTF-8"),
@@ -2101,7 +2102,7 @@ impl App {
     /// that Enter does not send a prompt without its picture. Escape and Ctrl+C give up.
     fn key(&self, event: KeyEvent) {
         let stops = event.text == slint::SharedString::from(slint::platform::Key::Escape)
-            || (event.modifiers.control && event.text.eq_ignore_ascii_case("c"));
+            || (ottiri_terminal::ctrl_and_system(&event).0 && event.text.eq_ignore_ascii_case("c"));
         if self.pastes_here() {
             if !stops {
                 if let Some(paste) = &mut *self.pasting.borrow_mut() {

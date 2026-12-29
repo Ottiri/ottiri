@@ -11,13 +11,14 @@
 //! no credential for the user's own machine: the Daemon observes the caller too, and what
 //! it observes wins over the claim.
 
+use ottiri_platform::local;
 use ottiri_protocol::agent_control::{AgentError, AgentOp, CallerClaim};
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{decode_server, encode_msg, ClientMsg, Hello, ServerMsg};
 use ottiri_protocol::{cap, PROTOCOL};
 use serde_json::Value;
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -105,13 +106,17 @@ pub fn call(
     timeout: Duration,
 ) -> Result<Value, CallError> {
     let deadline = Instant::now() + timeout;
-    let mut s = connect(socket, deadline).map_err(|e| {
+    let s = local::connect(socket, deadline).map_err(|e| {
         CallError::Unreachable(format!(
             "cannot reach the Ottiri Daemon at {}: {e}",
             socket.display()
         ))
     })?;
-    exchange(&mut s, claim, op, deadline)
+    let mut bounded = local::Bounded {
+        stream: &s,
+        until: deadline,
+    };
+    exchange(&mut bounded, claim, op, deadline)
 }
 
 fn unreachable(e: impl std::fmt::Display) -> CallError {
@@ -185,62 +190,5 @@ fn exchange(
             },
             Some(_) => {}
         }
-    }
-}
-
-/// A stream whose every read and write is bounded by one deadline.
-struct Bound {
-    s: std::os::unix::net::UnixStream,
-    deadline: Instant,
-}
-
-impl Bound {
-    fn left(&self) -> io::Result<Duration> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            Err(io::Error::from(io::ErrorKind::TimedOut))
-        } else {
-            Ok(left)
-        }
-    }
-}
-
-impl Read for Bound {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.s.set_read_timeout(Some(self.left()?))?;
-        self.s.read(buf).map_err(timed_out)
-    }
-}
-
-impl Write for Bound {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.s.set_write_timeout(Some(self.left()?))?;
-        self.s.write(buf).map_err(timed_out)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn timed_out(e: io::Error) -> io::Error {
-    if e.kind() == io::ErrorKind::WouldBlock {
-        io::Error::new(io::ErrorKind::TimedOut, "no answer in time")
-    } else {
-        e
-    }
-}
-
-fn connect(socket: &Path, deadline: Instant) -> io::Result<Bound> {
-    // A listener whose backlog is full blocks a connect: do it on a thread the deadline
-    // can abandon.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let path = socket.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = tx.send(std::os::unix::net::UnixStream::connect(path));
-    });
-    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(r) => Ok(Bound { s: r?, deadline }),
-        Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
     }
 }

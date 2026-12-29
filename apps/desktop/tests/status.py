@@ -628,7 +628,7 @@ def replies(host, size):
 
     def sent(reply, text, what):
         wait_for(lambda: state(reply) == 'sent', what, host.process, seconds=10)
-        wait_for(lambda: text in Model.prompts[-1], f'{what}: at the model', host.process)
+        wait_for(lambda: any(text in said for said in Model.prompts[-1:]), f'{what}: at the model', host.process)
         host.until(id, 'finished', what)
 
     def kept(reply, what):

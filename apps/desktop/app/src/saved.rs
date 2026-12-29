@@ -2,12 +2,12 @@
 //! may hold nothing else: the Host refuses to start on one that does.
 use anyhow::{Context, Result, ensure};
 use ottiri_hostlink::HostConfig;
+use ottiri_platform::files::{self, Open as _};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 use uuid::Uuid;
@@ -93,7 +93,7 @@ pub fn lock(root: &Path, name: &str) -> std::io::Result<fs::File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
+        .private()
         .open(root.join(FOLDER).join(format!(".{name}.lock")))?;
     // Each holds it for one read and one write. One that is stopped meanwhile must not stop
     // the others too.
@@ -142,12 +142,12 @@ pub fn replace(root: &Path, name: &str, content: &[u8]) -> std::io::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .private()
             .open(&temporary)?;
         file.write_all(content)?;
         file.sync_all()?;
         fs::rename(&temporary, folder.join(name))?;
-        fs::File::open(folder)?.sync_all()
+        files::sync_dir(&folder)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);

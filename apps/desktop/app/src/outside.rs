@@ -2,25 +2,23 @@
 //! selection and images from the clipboard.
 use crate::clipboard::{self, Found};
 use anyhow::{Context, Result, ensure};
-use arboard::{Clipboard, GetExtLinux, ImageData, LinuxClipboardKind, SetExtLinux};
+use arboard::{Clipboard, ImageData};
+#[cfg(target_os = "linux")]
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use ottiri_protocol::link::checked_url;
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::{
-    collections::HashMap,
     ffi::OsStr,
     path::Path,
-    process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{Sender, channel},
     },
     thread,
     time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::Value,
-};
 
 /// The Host's own limit for a dropped file.
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
@@ -54,7 +52,19 @@ pub struct Surroundings {
     way: String,
 }
 
+/// The way out of this computer: the address that it would send from. Nothing is sent.
+#[cfg(not(target_os = "linux"))]
+fn ways() -> String {
+    let way = || {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    };
+    way().map_or_else(|_| String::new(), |it| it.ip().to_string())
+}
+
 /// The ways out of this computer: interface and gateway of each default route.
+#[cfg(target_os = "linux")]
 fn ways() -> String {
     let table = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
     let fields = table
@@ -91,14 +101,90 @@ impl Surroundings {
 }
 
 /// A file that says how to start a program. The desktop may start it instead of showing it.
+#[cfg(target_os = "linux")]
 pub fn is_starter(path: &Path) -> bool {
     path.extension()
         .is_some_and(|end| end.eq_ignore_ascii_case("desktop"))
 }
 
+/// A file that `open` would start, or that says what to start.
+#[cfg(target_os = "macos")]
+pub fn is_starter(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    const ENDS: [&str; 13] = [
+        "app",
+        "command",
+        "tool",
+        "terminal",
+        "workflow",
+        "action",
+        "scpt",
+        "applescript",
+        "pkg",
+        "mpkg",
+        "fileloc",
+        "inetloc",
+        "prefpane",
+    ];
+    let end = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    ENDS.iter().any(|it| it.eq_ignore_ascii_case(end))
+        || path
+            .metadata()
+            .is_ok_and(|it| it.is_file() && it.permissions().mode() & 0o111 != 0)
+}
+
+/// A file that Windows would start, or that says what to start.
+#[cfg(windows)]
+pub fn is_starter(path: &Path) -> bool {
+    const ENDS: [&str; 40] = [
+        "appinstaller",
+        "application",
+        "appref-ms",
+        "appx",
+        "appxbundle",
+        "bat",
+        "chm",
+        "cmd",
+        "com",
+        "cpl",
+        "diagcab",
+        "exe",
+        "gadget",
+        "hta",
+        "inf",
+        "iso",
+        "jar",
+        "js",
+        "jse",
+        "library-ms",
+        "lnk",
+        "msc",
+        "msi",
+        "msix",
+        "msixbundle",
+        "msp",
+        "pif",
+        "ps1",
+        "py",
+        "pyw",
+        "reg",
+        "scf",
+        "scr",
+        "search-ms",
+        "settingcontent-ms",
+        "url",
+        "vbe",
+        "vbs",
+        "wsf",
+        "wsh",
+    ];
+    let end = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    ENDS.iter().any(|it| it.eq_ignore_ascii_case(end))
+}
+
 /// Open a file of this computer in the program the desktop has for it.
 pub fn open_file(path: &Path) -> Result<()> {
-    let path = path.canonicalize()?;
+    let path = ottiri_platform::files::canonical(path)?;
     ensure!(
         !is_starter(&path),
         "this file starts a program; look at its text here"
@@ -106,8 +192,18 @@ pub fn open_file(path: &Path) -> Result<()> {
     desktop_open(path.as_os_str())
 }
 
+#[cfg(windows)]
 fn desktop_open(what: &OsStr) -> Result<()> {
-    let mut command = Command::new("xdg-open");
+    ottiri_platform::process::open_in_desktop(what).context("Windows does not open it")
+}
+
+#[cfg(unix)]
+fn desktop_open(what: &OsStr) -> Result<()> {
+    let opener = match cfg!(target_os = "macos") {
+        true => "/usr/bin/open",
+        false => "xdg-open",
+    };
+    let mut command = Command::new(opener);
     command.arg(what).stdin(Stdio::null()).stdout(Stdio::null());
     if std::env::var_os("OTTIRI_BROWSER_ID").is_some() {
         // This window was started inside a session. That BROWSER would ask this window again.
@@ -115,7 +211,9 @@ fn desktop_open(what: &OsStr) -> Result<()> {
             .env_remove("BROWSER")
             .env_remove("OTTIRI_BROWSER_ID");
     }
-    let mut child = command.spawn().context("Cannot start xdg-open")?;
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("Cannot start {opener}"))?;
     thread::spawn(move || child.wait());
     Ok(())
 }
@@ -124,130 +222,16 @@ fn desktop_open(what: &OsStr) -> Result<()> {
 type Job = Box<dyn FnOnce(Option<&mut Clipboard>) + Send>;
 
 type Clicked = Arc<dyn Fn((String, Uuid)) + Send + Sync>;
-/// The notifications on the screen, by the number the desktop gave them.
-type Shown = Arc<Mutex<HashMap<u32, (String, Uuid)>>>;
-
-const SERVICE: &str = "org.freedesktop.Notifications";
-const OBJECT: &str = "/org/freedesktop/Notifications";
-
-enum Notice {
-    Show((String, Uuid), String, String),
-    Close((String, Uuid)),
-}
-
-/// Desktop notifications, on their own thread: the desktop may answer late or never.
-pub struct Notices(Sender<Notice>);
-
-impl Notices {
-    /// `clicked` runs on another thread.
-    pub fn new(clicked: Clicked) -> Self {
-        let (sender, notices) = channel();
-        thread::spawn(move || {
-            let shown = Shown::default();
-            let mut bus = None;
-            for notice in notices {
-                if bus.is_none() {
-                    bus = connect(&shown, &clicked).ok();
-                }
-                let Some(connection) = &bus else { continue };
-                if let Err(error) = deliver(connection, &shown, notice) {
-                    eprintln!("Desktop notification not shown: {error}");
-                    // The next one gets a new connection when this one is gone.
-                    if !matches!(error, zbus::Error::MethodError(..)) {
-                        bus = None;
-                    }
-                }
-            }
-        });
-        Self(sender)
-    }
-
-    /// `body` may hold any text.
-    pub fn show(&self, key: (String, Uuid), title: String, body: &str) {
-        let escaped = body
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let _ = self.0.send(Notice::Show(key, title, escaped));
-    }
-
-    pub fn close(&self, key: (String, Uuid)) {
-        let _ = self.0.send(Notice::Close(key));
-    }
-}
-
-fn connect(shown: &Shown, clicked: &Clicked) -> zbus::Result<Connection> {
-    let connection = zbus::blocking::connection::Builder::session()?
-        .method_timeout(Duration::from_secs(5))
-        .build()?;
-    let proxy = Proxy::new(&connection, SERVICE, OBJECT, SERVICE)?;
-    let actions = proxy.receive_signal("ActionInvoked")?;
-    let (shown, clicked) = (shown.clone(), clicked.clone());
-    thread::spawn(move || {
-        for action in actions {
-            let Ok((number, _)) = action.body().deserialize::<(u32, String)>() else {
-                continue;
-            };
-            // Other programs' notifications are reported here too.
-            let key = shown.lock().unwrap().remove(&number);
-            if let Some(key) = key {
-                clicked(key);
-            }
-        }
-    });
-    Ok(connection)
-}
-
-fn deliver(connection: &Connection, shown: &Shown, notice: Notice) -> zbus::Result<()> {
-    let mut shown = shown.lock().unwrap();
-    let key = match &notice {
-        Notice::Show(key, ..) | Notice::Close(key) => key.clone(),
-    };
-    let before = shown
-        .iter()
-        .find(|(_, other)| **other == key)
-        .map(|(number, _)| *number);
-    match notice {
-        Notice::Show(_, title, body) => {
-            let hints = HashMap::from([
-                ("desktop-entry", Value::from("ottiri")),
-                ("sound-name", Value::from("message-new-instant")),
-            ]);
-            let reply = connection.call_method(
-                Some(SERVICE),
-                OBJECT,
-                Some(SERVICE),
-                "Notify",
-                &(
-                    "Ottiri",
-                    before.unwrap_or(0),
-                    "",
-                    &title,
-                    &body,
-                    &["default", "Open"][..],
-                    &hints,
-                    -1i32,
-                ),
-            )?;
-            let number = reply.body().deserialize()?;
-            shown.retain(|_, other| *other != key);
-            shown.insert(number, key);
-        }
-        Notice::Close(_) => {
-            if let Some(number) = before {
-                shown.remove(&number);
-                connection.call_method(
-                    Some(SERVICE),
-                    OBJECT,
-                    Some(SERVICE),
-                    "CloseNotification",
-                    &number,
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
+#[cfg(target_os = "linux")]
+#[path = "notices.rs"]
+mod notices;
+#[cfg(target_os = "macos")]
+#[path = "notices_macos.rs"]
+mod notices;
+#[cfg(windows)]
+#[path = "notices_windows.rs"]
+mod notices;
+pub use notices::Notices;
 
 /// The clipboard on its own thread. Reading waits for the program that owns the content, and
 /// that can be this one.
@@ -268,7 +252,15 @@ impl Outside {
         Self(sender)
     }
 
+    /// Offer `text` as the mouse selection. Only Linux has one.
+    #[cfg(not(target_os = "linux"))]
+    pub fn select(&self, _: String) {}
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn selected(&self, _: impl FnOnce(String) + Send + 'static) {}
+
     /// Offer `text` as the mouse selection.
+    #[cfg(target_os = "linux")]
     pub fn select(&self, text: String) {
         let _ = self.0.send(Box::new(move |clipboard| {
             if let Some(clipboard) = clipboard {
@@ -287,6 +279,7 @@ impl Outside {
         }));
     }
 
+    #[cfg(target_os = "linux")]
     pub fn selected(&self, done: impl FnOnce(String) + Send + 'static) {
         let _ = self.0.send(Box::new(move |clipboard| {
             let primary = clipboard.map(|c| c.get().clipboard(LinuxClipboardKind::Primary));
@@ -314,7 +307,7 @@ impl Outside {
     }
 }
 
-fn png(image: &ImageData) -> Result<Vec<u8>> {
+pub fn png(image: &ImageData) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(
         &mut bytes,

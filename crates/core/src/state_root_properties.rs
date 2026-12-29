@@ -3,6 +3,7 @@
 use super::*;
 use proptest::prelude::*;
 use std::fs::{metadata, set_permissions, Permissions};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 proptest! {
     /// Bug: a `~/.ottiri` that others could write was made private and used, although someone may

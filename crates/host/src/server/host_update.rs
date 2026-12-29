@@ -140,7 +140,7 @@ fn own_folder() -> Result<PathBuf, String> {
     if !program.is_file() {
         return Err("the program of this Host is gone; start it again there first".into());
     }
-    let folder = program.canonicalize().map_err(|e| e.to_string())?;
+    let folder = ottiri_platform::files::canonical(&program).map_err(|e| e.to_string())?;
     Ok(folder.parent().ok_or("this Host has no folder")?.to_owned())
 }
 

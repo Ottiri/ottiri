@@ -316,8 +316,15 @@ fn identity(top: &Path) -> Result<Stamp, String> {
 }
 
 fn path_of(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    #[cfg(unix)]
+    let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes);
+    // Git writes names in UTF-8 there.
+    #[cfg(windows)]
+    let text = String::from_utf8_lossy(bytes);
+    #[cfg(windows)]
+    let name = std::ffi::OsStr::new(&*text);
+    let name: &std::ffi::OsStr = name;
+    PathBuf::from(name)
 }
 
 /// An untracked entry as the digest sees it: a tag byte, then the data. `F` + contents for a

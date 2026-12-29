@@ -8,13 +8,26 @@ pub mod feed;
 pub mod place;
 pub mod startup;
 
-/// The programs of a build. The Host comes first: a build is nothing without it.
-pub const PROGRAMS: [&str; 2] = ["ottirid", "ottiri"];
-/// The kind of computer this program was built for, as the feed names it.
-pub const PLATFORM: &str = if cfg!(target_arch = "x86_64") {
-    "linux-x86_64"
-} else if cfg!(target_arch = "aarch64") {
-    "linux-aarch64"
+/// The program names of the Host and the window.
+pub const HOST: &str = if cfg!(windows) {
+    "ottirid.exe"
 } else {
-    "unknown"
+    "ottirid"
+};
+pub const WINDOW: &str = if cfg!(windows) {
+    "ottiri.exe"
+} else {
+    "ottiri"
+};
+/// The programs of a build. The Host comes first: a build is nothing without it.
+pub const PROGRAMS: [&str; 2] = [HOST, WINDOW];
+/// The kind of computer this program was built for, as the feed names it.
+pub const PLATFORM: &str = match (cfg!(target_arch = "x86_64"), cfg!(target_arch = "aarch64")) {
+    (true, _) if cfg!(target_os = "linux") => "linux-x86_64",
+    (_, true) if cfg!(target_os = "linux") => "linux-aarch64",
+    (true, _) if cfg!(target_os = "macos") => "macos-x86_64",
+    (_, true) if cfg!(target_os = "macos") => "macos-aarch64",
+    (true, _) if cfg!(windows) => "windows-x86_64",
+    (_, true) if cfg!(windows) => "windows-aarch64",
+    _ => "unknown",
 };

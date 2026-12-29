@@ -31,8 +31,8 @@ def build(name):
     def install(folder):
         run(folder, 'npm', 'ci', '--no-audit', '--no-fund')
     if name in ('ottiri', 'ottirid'):
-        if sys.platform != 'linux' or os.environ.get('CARGO_BUILD_TARGET'):
-            raise SystemExit('The desktop pair requires a Linux build host and native target')
+        if sys.platform not in ('linux', 'darwin', 'win32') or os.environ.get('CARGO_BUILD_TARGET'):
+            raise SystemExit('The desktop pair builds on Linux, macOS and Windows, each for itself')
         # Both programs land in one target folder.
         os.environ.setdefault('CARGO_TARGET_DIR', str(ROOT / 'target'))
         if name == 'ottiri':

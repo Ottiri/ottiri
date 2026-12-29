@@ -1,4 +1,4 @@
-//! Blocking local-Linux client for the Host terminal protocol.
+//! Blocking client on the same computer for the Host terminal protocol.
 //!
 //! [`Client`] owns one verified Unix-socket connection. [`Client::attach`] consumes it so the
 //! resulting [`Reader`] and [`Writer`] are dedicated to exactly one terminal. The library never
@@ -7,9 +7,8 @@
 //! Writer request IDs must be in `1..=u64::MAX`; zero is reserved for the attach handshake. A
 //! request ID must not be reused until its [`Event::Ack`] or [`Event::Rejected`] arrives.
 
-#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
-
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use ottiri_platform::local::{self, Stream};
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{decode_server, encode_msg, ClientMsg, Hello, OpenSpec, ServerMsg};
 use ottiri_protocol::{cap, negotiate::negotiate, LaunchSpec, PROTOCOL};
@@ -17,9 +16,6 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -60,7 +56,7 @@ pub enum Event {
 pub struct Client {
     socket: PathBuf,
     expected_pid: u32,
-    stream: UnixStream,
+    stream: Stream,
     listed: Vec<ottiri_protocol::msg::TerminalInfo>,
     next_request: u64,
     operation_timeout: Duration,
@@ -77,7 +73,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 impl Client {
-    /// Connect to `socket`, then verify its Linux `SO_PEERCRED` UID and PID before sending hello.
+    /// Connect to `socket`, then verify the UID and PID of the process that serves it before sending hello.
     ///
     /// The UID must equal this process's effective UID and the PID must equal `expected_pid`.
     /// No endpoint file is read and no Host is started.
@@ -144,8 +140,7 @@ impl Client {
     /// caller chooses the durable terminal UUID. A returned error after transmission may describe
     /// an uncertain outcome; this library never retries it.
     pub fn open_shell(&mut self, id: Uuid, cwd: &Path, shell: &Path) -> Result<()> {
-        let cwd = cwd
-            .canonicalize()
+        let cwd = ottiri_platform::files::canonical(cwd)
             .with_context(|| format!("canonicalizing working directory {}", cwd.display()))?;
         ensure!(
             cwd.is_dir(),
@@ -317,7 +312,7 @@ impl Client {
 
 /// Blocking event reader for one attached terminal.
 pub struct Reader {
-    stream: UnixStream,
+    stream: Stream,
     terminal: Uuid,
     pending: VecDeque<Event>,
     shutdown: Arc<AtomicBool>,
@@ -389,7 +384,7 @@ impl Reader {
 
 /// Request writer for one attached terminal.
 pub struct Writer {
-    stream: UnixStream,
+    stream: Stream,
     terminal: Uuid,
     shutdown: Arc<AtomicBool>,
     operation_timeout: Duration,
@@ -458,9 +453,9 @@ fn connect_verified(
     socket: &Path,
     expected_pid: u32,
     deadline: Instant,
-) -> Result<(UnixStream, Vec<ottiri_protocol::msg::TerminalInfo>)> {
+) -> Result<(Stream, Vec<ottiri_protocol::msg::TerminalInfo>)> {
     ensure!(expected_pid != 0, "expected Host PID must be positive");
-    let mut stream = connect_unix_before(socket, deadline)
+    let mut stream = local::connect(socket, deadline)
         .with_context(|| format!("connecting local Host socket {}", socket.display()))?;
     verify_peer(&stream, expected_pid)?;
 
@@ -529,178 +524,19 @@ fn remaining(deadline: Instant, operation: &str) -> io::Result<Duration> {
         .ok_or_else(|| timeout_error(operation))
 }
 
-fn connect_unix_before(socket: &Path, deadline: Instant) -> io::Result<UnixStream> {
-    let path = socket.as_os_str().as_bytes();
-    if path.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Unix socket path contains NUL",
-        ));
-    }
-    let path_capacity = std::mem::size_of::<libc::sockaddr_un>()
-        - std::mem::offset_of!(libc::sockaddr_un, sun_path);
-    if path.len() + 1 > path_capacity {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Unix socket path is too long",
-        ));
-    }
-
-    'retry: loop {
-        remaining(deadline, "Unix socket connect")?;
-        // Linux reports EAGAIN rather than EINPROGRESS when an AF_UNIX listen
-        // backlog is full. A fresh socket may connect once the listener drains it.
-        // SAFETY: socket returns a new descriptor or -1 and takes no pointers.
-        let raw = unsafe {
-            libc::socket(
-                libc::AF_UNIX,
-                libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-                0,
-            )
-        };
-        if raw == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: raw is a newly-owned descriptor after the successful socket call.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        // SAFETY: zero is a valid initial representation for sockaddr_un.
-        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-        // SAFETY: capacity was checked and both ranges are valid and non-overlapping.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                path.as_ptr().cast::<libc::c_char>(),
-                address.sun_path.as_mut_ptr(),
-                path.len(),
-            );
-        }
-        let address_len =
-            (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t;
-        // SAFETY: address and its exact initialized length remain valid for the call.
-        let connected = unsafe {
-            libc::connect(
-                fd.as_raw_fd(),
-                (&address as *const libc::sockaddr_un).cast(),
-                address_len,
-            )
-        };
-        if connected == -1 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EAGAIN) {
-                drop(fd);
-                let wait = remaining(deadline, "Unix socket connect")?;
-                std::thread::sleep(wait.min(Duration::from_millis(10)));
-                continue 'retry;
-            }
-            let pending = matches!(
-                error.raw_os_error(),
-                Some(libc::EINPROGRESS | libc::EALREADY)
-            );
-            if !pending {
-                return Err(error);
-            }
-            loop {
-                let wait = remaining(deadline, "Unix socket connect")?;
-                let millis = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
-                let mut poll_fd = libc::pollfd {
-                    fd: fd.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: poll_fd points to one initialized pollfd for the call.
-                let result = unsafe { libc::poll(&mut poll_fd, 1, millis) };
-                if result == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Unix socket connect timed out",
-                    ));
-                }
-                if result == -1 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(error);
-                }
-                let mut socket_error: libc::c_int = 0;
-                let mut error_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-                // SAFETY: socket_error and error_len are valid writable output arguments.
-                let result = unsafe {
-                    libc::getsockopt(
-                        fd.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        libc::SO_ERROR,
-                        (&mut socket_error as *mut libc::c_int).cast(),
-                        &mut error_len,
-                    )
-                };
-                if result == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                if socket_error != 0 {
-                    return Err(io::Error::from_raw_os_error(socket_error));
-                }
-                break;
-            }
-        }
-        remaining(deadline, "Unix socket connect")?;
-
-        // SAFETY: F_GETFL and F_SETFL operate on this valid descriptor.
-        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-        if flags == -1
-            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }
-                == -1
-        {
-            return Err(io::Error::last_os_error());
-        }
-        return Ok(UnixStream::from(fd));
-    }
-}
-
-fn verify_peer(stream: &UnixStream, expected_pid: u32) -> Result<()> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error()).context("reading Host SO_PEERCRED");
-    }
+fn verify_peer(stream: &Stream, expected_pid: u32) -> Result<()> {
+    let peer = local::peer(stream).context("reading who serves the Host socket")?;
+    ensure!(peer.is_us(), "the Host socket belongs to another user");
     ensure!(
-        len as usize == std::mem::size_of::<libc::ucred>(),
-        "Host SO_PEERCRED had unexpected length {len}"
-    );
-    ensure!(
-        cred.pid > 0,
-        "Host SO_PEERCRED had invalid PID {}",
-        cred.pid
-    );
-    let actual_pid = u32::try_from(cred.pid).context("Host PID does not fit u32")?;
-    let effective_uid = unsafe { libc::geteuid() };
-    ensure!(
-        cred.uid == effective_uid,
-        "Host UID {} does not match effective UID {effective_uid}",
-        cred.uid
-    );
-    ensure!(
-        actual_pid == expected_pid,
-        "Host PID {actual_pid} does not match expected PID {expected_pid}"
+        peer.pid == expected_pid,
+        "Host PID {} does not match expected PID {expected_pid}",
+        peer.pid
     );
     Ok(())
 }
 
 fn send_message_before(
-    stream: &mut UnixStream,
+    stream: &mut Stream,
     msg: &ClientMsg,
     id: Option<u64>,
     deadline: Instant,
@@ -717,54 +553,39 @@ fn send_message_before(
 }
 
 struct DeadlineIo<'a> {
-    stream: &'a mut UnixStream,
+    stream: &'a mut Stream,
     deadline: Instant,
     operation: &'a str,
 }
 
+impl DeadlineIo<'_> {
+    fn within<T>(&self, call: impl FnOnce(local::Bounded) -> io::Result<T>) -> io::Result<T> {
+        let bounded = local::Bounded {
+            stream: self.stream,
+            until: self.deadline,
+        };
+        let done = call(bounded).map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut => timeout_error(self.operation),
+            _ => error,
+        })?;
+        remaining(self.deadline, self.operation)?;
+        Ok(done)
+    }
+}
+
 impl Read for DeadlineIo<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream
-            .set_read_timeout(Some(remaining(self.deadline, self.operation)?))?;
-        let count = match self.stream.read(buffer) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(timeout_error(self.operation));
-            }
-            result => result?,
-        };
-        remaining(self.deadline, self.operation)?;
-        Ok(count)
+        self.within(|mut stream| stream.read(buffer))
     }
 }
 
 impl Write for DeadlineIo<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.stream
-            .set_write_timeout(Some(remaining(self.deadline, self.operation)?))?;
-        let count = match self.stream.write(buffer) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(timeout_error(self.operation));
-            }
-            result => result?,
-        };
-        remaining(self.deadline, self.operation)?;
-        Ok(count)
+        self.within(|mut stream| stream.write(buffer))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        remaining(self.deadline, self.operation)?;
-        self.stream.flush()?;
-        remaining(self.deadline, self.operation).map(|_| ())
+        Ok(())
     }
 }
 
@@ -774,12 +595,12 @@ enum Incoming {
     Unknown,
 }
 
-fn read_message(stream: &mut UnixStream) -> Result<Incoming> {
+fn read_message(stream: &mut Stream) -> Result<Incoming> {
     decode_frame(read_frame(stream, MAX_FRAME_LEN)?.context("Host disconnected")?)
 }
 
 fn read_message_before(
-    stream: &mut UnixStream,
+    stream: &mut Stream,
     deadline: Instant,
     operation: &str,
 ) -> Result<Incoming> {
@@ -1012,7 +833,7 @@ mod tests {
         let mut queued = Vec::new();
         let started = loop {
             let attempt = Instant::now();
-            match connect_unix_before(&socket, attempt + Duration::from_millis(100)) {
+            match local::connect(&socket, attempt + Duration::from_millis(100)) {
                 Ok(stream) => queued.push(stream),
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => break attempt,
                 Err(error) => panic!("filling Unix backlog failed: {error}"),

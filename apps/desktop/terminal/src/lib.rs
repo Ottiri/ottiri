@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 pub mod accessibility;
 pub mod link;
 mod pointer;
@@ -152,17 +153,29 @@ fn selection(
     text
 }
 
+/// Whether the Ctrl key is held, and the key of the system (Cmd, Windows). On a Mac Slint calls
+/// Cmd `control` and Ctrl `meta`, so that a shortcut is one with Cmd there.
+pub fn ctrl_and_system(event: &KeyEvent) -> (bool, bool) {
+    let held = &event.modifiers;
+    if cfg!(target_os = "macos") {
+        (held.meta, held.control)
+    } else {
+        (held.control, held.meta)
+    }
+}
+
 fn key_bytes(event: &KeyEvent, application_cursor: bool) -> Vec<u8> {
     let text = event.text.as_str();
     let m = &event.modifiers;
-    if m.meta {
+    let (ctrl, system) = ctrl_and_system(event);
+    if system {
         return vec![];
     }
     let Some(c) = text.chars().next() else {
         return vec![];
     };
     let is = |k: Key| c == char::from(k);
-    let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control);
+    let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(ctrl);
     for (key, suffix) in [
         (Key::UpArrow, "A"),
         (Key::DownArrow, "B"),
@@ -212,14 +225,14 @@ fn key_bytes(event: &KeyEvent, application_cursor: bool) -> Vec<u8> {
     if is(Key::Return) {
         bytes.push(b'\r');
     } else if is(Key::Backspace) {
-        bytes.push(if m.control { 8 } else { 127 });
+        bytes.push(if ctrl { 8 } else { 127 });
     } else if is(Key::Backtab) || (is(Key::Tab) && m.shift) {
         bytes.extend(b"\x1b[Z");
     } else if is(Key::Tab) || is(Key::Escape) {
         bytes.push(c as u8);
     } else if c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c) {
         return vec![];
-    } else if m.control && text.len() == 1 {
+    } else if ctrl && text.len() == 1 {
         bytes.push(match c.to_ascii_uppercase() {
             ' ' => 0,
             '@'..='_' => c as u8 & 31,
@@ -1081,8 +1094,12 @@ mod tests {
         assert_eq!(key_bytes(&event, true), b"\x1bOA");
         event.text = "ö".into();
         assert_eq!(key_bytes(&event, false), "ö".as_bytes());
-        event.modifiers.control = true;
+        // Ctrl is the key with that name, also on a Mac. Cmd belongs to the window.
+        let mac = cfg!(target_os = "macos");
+        (event.modifiers.control, event.modifiers.meta) = (mac, !mac);
         event.text = "c".into();
+        assert_eq!(key_bytes(&event, false), b"");
+        (event.modifiers.control, event.modifiers.meta) = (!mac, mac);
         assert_eq!(key_bytes(&event, false), b"\x03");
         event.text = Key::LeftArrow.into();
         assert_eq!(key_bytes(&event, false), b"\x1b[1;5D");
@@ -1091,7 +1108,7 @@ mod tests {
         assert_eq!(key_bytes(&event, false), b"\x1b[3;6~");
 
         // With Alt a key is another one: in an agent Alt+Enter is a new line and does not send.
-        event.modifiers.control = false;
+        (event.modifiers.control, event.modifiers.meta) = (false, false);
         event.modifiers.alt = true;
         for (shift, text, bytes) in [
             (false, SharedString::from(Key::Return), "\x1b\r"),

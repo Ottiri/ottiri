@@ -1,3 +1,4 @@
+use ottiri_platform::files;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ pub fn stays_inside(root: &Path, path: &Path) -> bool {
         p.symlink_metadata()
             .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     };
-    let real_root = match fs::canonicalize(root) {
+    let real_root = match ottiri_platform::files::canonical(root) {
         Ok(r) => r,
         // No storage at all: nothing below it to read.
         Err(_) => return absent(root),
@@ -40,25 +41,21 @@ pub fn stays_inside(root: &Path, path: &Path) -> bool {
             _ => return false,
         }
     }
-    fs::canonicalize(p).is_ok_and(|r| r.starts_with(&real_root))
+    ottiri_platform::files::canonical(p).is_ok_and(|r| r.starts_with(&real_root))
 }
 
 /// `o` creating files readable by us only (0600).
 pub fn private_file(o: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600)
-    }
+    files::Open::private(o)
 }
 
 /// Create `dir` and every missing ancestor with mode 0700 whatever the umask;
 /// existing directories are left as they are.
 pub fn create_private_dirs(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
     for d in missing.into_iter().rev() {
-        match fs::DirBuilder::new().mode(0o700).create(d) {
-            Ok(()) => fs::set_permissions(d, fs::Permissions::from_mode(0o700))?,
+        match files::create_private_dir(d) {
+            Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
@@ -77,22 +74,15 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
             dir.display()
         )));
     }
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let uid = unsafe { libc::getuid() };
-        if meta.uid() != uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} is owned by uid {}, not by us (uid {uid})",
-                    dir.display(),
-                    meta.uid()
-                ),
-            ));
-        }
-        if meta.mode() & 0o077 != 0 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
+    let access = files::access(dir)?;
+    if !access.ours {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user", dir.display()),
+        ));
+    }
+    if !access.private {
+        files::make_private(dir)?;
     }
     Ok(())
 }

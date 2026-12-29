@@ -1,8 +1,8 @@
 //! Lifetime exclusion for one canonical Store, separate from short `ring.lock` writes.
 use super::Store;
+use ottiri_platform::files::{self, Open as _};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -26,15 +26,38 @@ pub(crate) fn canonical_store(directory: &Path) -> io::Result<PathBuf> {
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("invalid Daemon Store association"))?
-        .canonicalize()?;
-    prepare_store(&home)
+        .ok_or_else(|| io::Error::other("invalid Daemon Store association"))?;
+    prepare_store(&files::canonical(home)?)
 }
 
+/// No other user can put a folder in the place of one that is checked here, so each step needs
+/// no hold on the one before.
+#[cfg(windows)]
+fn prepare_store(home: &Path) -> io::Result<PathBuf> {
+    use ottiri_core::daemon_store::validate_shared_ancestor;
+    validate_shared_ancestor(home)?;
+    let mut dir = home.to_path_buf();
+    for component in [ottiri_core::STATE_FOLDER, "daemon", "ring"] {
+        dir.push(component);
+        match files::create_private_dir(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => validate_shared_ancestor(&dir)?,
+        }
+    }
+    for dir in [dir.parent().unwrap_or(&dir), &dir] {
+        if !files::access(dir)?.private {
+            files::make_private(dir)?;
+        }
+    }
+    validate_store(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(unix)]
 fn prepare_store(home: &Path) -> io::Result<PathBuf> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
     let first = fs::OpenOptions::new()
         .read(true)
@@ -82,7 +105,9 @@ fn prepare_store(home: &Path) -> io::Result<PathBuf> {
     Ok(dir.clone())
 }
 
+#[cfg(unix)]
 fn validate_setup_chain(chain: &[(PathBuf, fs::File)]) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     for (path, file) in chain {
         let opened = file.metadata()?;
         let named = fs::symlink_metadata(path)?;
@@ -93,7 +118,7 @@ fn validate_setup_chain(chain: &[(PathBuf, fs::File)]) -> io::Result<()> {
             || named.uid() != unsafe { libc::geteuid() }
             || named.mode() & 0o022 != 0
             || (opened.dev(), opened.ino()) != (named.dev(), named.ino())
-            || path.canonicalize()? != *path
+            || files::canonical(path)? != *path
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -121,7 +146,7 @@ impl StoreOwnershipLease {
         let ancestry = ancestry_identity(&dir).map_err(|e| e.to_string())?;
         let store = Store::new(dir.clone());
         let file = store.open_lock("runtime-owner.lock")?;
-        let before = file.metadata().map_err(|e| e.to_string())?;
+        let before = files::identity(&file).map_err(|e| e.to_string())?;
         let acquired = match file.try_lock() {
             Ok(()) => true,
             Err(fs::TryLockError::WouldBlock) => false,
@@ -132,12 +157,13 @@ impl StoreOwnershipLease {
             if ancestry_identity(&dir).map_err(|e| e.to_string())? != ancestry {
                 return Err("Daemon Store ancestry changed during acquisition".into());
             }
-            let after =
-                fs::symlink_metadata(dir.join("runtime-owner.lock")).map_err(|e| e.to_string())?;
-            if !after.is_file()
-                || after.uid() != unsafe { libc::geteuid() }
-                || before.dev() != after.dev()
-                || before.ino() != after.ino()
+            let path = dir.join("runtime-owner.lock");
+            let after = fs::OpenOptions::new().read(true).no_follow().open(path);
+            let after = after.map_err(|e| e.to_string())?;
+            let is_file = after.metadata().is_ok_and(|it| it.is_file());
+            if !is_file
+                || !files::access_of(&after).is_ok_and(|it| it.ours)
+                || files::identity(&after).ok() != Some(before)
             {
                 return Err("Daemon ownership lock changed during acquisition".into());
             }
@@ -150,14 +176,8 @@ impl StoreOwnershipLease {
     }
 }
 
-fn ancestry_identity(dir: &Path) -> io::Result<Vec<(u64, u64)>> {
-    dir.ancestors()
-        .take(4)
-        .map(|path| {
-            let meta = fs::symlink_metadata(path)?;
-            Ok((meta.dev(), meta.ino()))
-        })
-        .collect()
+fn ancestry_identity(dir: &Path) -> io::Result<Vec<[u64; 6]>> {
+    dir.ancestors().take(4).map(files::fingerprint).collect()
 }
 
 struct Slot {
@@ -255,6 +275,7 @@ mod tests {
     use super::*;
     use crate::server::{Config, Server, StartError, TestHook, TestPoint};
     use std::os::unix::fs::symlink;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::mpsc;
     use std::time::Duration;
 

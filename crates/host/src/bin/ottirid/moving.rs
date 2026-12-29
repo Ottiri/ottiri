@@ -6,9 +6,9 @@
 //! that the new one comes up, and goes back to itself otherwise.
 use super::build_pin;
 use ottiri_pair::{change, startup};
+use ottiri_platform::process::{detach, replace};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -30,14 +30,14 @@ fn command(program: &Path, root: &Path, user: bool) -> Command {
 
 /// Become the Host of `program`. Returns only when that fails.
 pub(super) fn become_host(program: &Path, root: &Path, user: bool) -> i32 {
-    let error = command(program, root, user).arg("serve").exec();
+    let error = replace(command(program, root, user).arg("serve"));
     eprintln!("ottirid: cannot start {}: {error}", program.display());
     1
 }
 
 /// The Host served its last request: let the build in `folder` take over.
 pub(super) fn go_on(folder: &Path, ring: bool, root: &Path, user: bool) -> i32 {
-    let new = folder.join("ottirid");
+    let new = folder.join(ottiri_pair::HOST);
     let own = match std::env::current_exe() {
         Ok(own) => own,
         Err(error) => {
@@ -67,7 +67,7 @@ pub(super) fn go_on(folder: &Path, ring: bool, root: &Path, user: bool) -> i32 {
         change::end_trial(root);
         return become_host(&own, root, user);
     }
-    let error = command(&new, root, user).arg(TAKE_OVER).arg(&own).exec();
+    let error = replace(command(&new, root, user).arg(TAKE_OVER).arg(&own));
     change::note_failure(
         root,
         Some(&format!("The new build does not start: {error}")),
@@ -125,16 +125,6 @@ pub(super) fn watch(root: &Path, user: bool, pid: &OsStr) -> i32 {
             eprintln!("ottirid: {error:#}");
             1
         }
-    }
-}
-
-fn detach(command: &mut Command) {
-    // SAFETY: setsid is async-signal-safe and touches no memory of this process.
-    unsafe {
-        command.pre_exec(|| match libc::setsid() {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        });
     }
 }
 

@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -268,8 +267,9 @@ impl Attention {
 /// Which file it is now. Each change replaces it; the time alone is too coarse for two changes
 /// right after each other.
 fn version(file: &Path) -> Option<Version> {
-    let data = fs::metadata(file).ok()?;
-    Some((data.modified().ok()?, data.ino()))
+    let file = fs::File::open(file).ok()?;
+    let number = ottiri_platform::files::identity(&file).ok()?.1;
+    Some((file.metadata().ok()?.modified().ok()?, number))
 }
 
 #[cfg(test)]

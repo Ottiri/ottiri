@@ -23,6 +23,7 @@
 //! The directory is 0700 and the files 0600, owned by this user; a directory or file
 //! that is a symlink or another user's is refused, and broader modes are tightened.
 
+use ottiri_platform::files::{self, Open};
 use ottiri_protocol::ring::{DeviceKeys, RosterChain, SecretSeed, SignKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -511,8 +512,8 @@ pub struct StoreSignature {
     modified: Option<std::time::SystemTime>,
     len: u64,
     note: Vec<u8>,
-    /// `ring.json`'s inode, ctime (s, ns), mode, uid, gid; its directory's mode, uid, gid.
-    unix: (Option<[u64; 6]>, Option<[u64; 3]>),
+    /// What `ring.json` and its directory are, and who can reach them.
+    place: [Option<[u64; 6]>; 2],
 }
 
 /// What loading found besides the state.
@@ -812,28 +813,12 @@ impl Store {
     pub fn signature(&self) -> StoreSignature {
         let m = fs::symlink_metadata(self.file()).ok();
         let note = fs::read(self.dir.join("ring.notify")).unwrap_or_default();
-        let unix = {
-            use std::os::unix::fs::MetadataExt;
-            let file = m.as_ref().map(|m| {
-                [
-                    m.ino(),
-                    m.ctime() as u64,
-                    m.ctime_nsec() as u64,
-                    m.mode() as u64,
-                    m.uid() as u64,
-                    m.gid() as u64,
-                ]
-            });
-            let dir = fs::symlink_metadata(&self.dir)
-                .ok()
-                .map(|d| [d.mode() as u64, d.uid() as u64, d.gid() as u64]);
-            (file, dir)
-        };
+        let place = [self.file(), self.dir.clone()].map(|it| files::fingerprint(&it).ok());
         StoreSignature {
             modified: m.as_ref().and_then(|m| m.modified().ok()),
             len: m.map(|m| m.len()).unwrap_or(0),
             note,
-            unix,
+            place,
         }
     }
 
@@ -962,7 +947,7 @@ impl Store {
         if let Some(companion) = &profile.companion {
             companion.validate()?;
             if Path::new(&companion.desktop_store)
-                != self.dir.canonicalize().map_err(|e| e.to_string())?
+                != ottiri_platform::files::canonical(&self.dir).map_err(|e| e.to_string())?
                 || companion.desktop.sign_key != profile.keys.sign_key()
                 || companion.desktop.noise_key != profile.keys.noise_key()
             {
@@ -1139,10 +1124,6 @@ fn parse(bytes: &[u8]) -> Result<ProfileState, String> {
     })
 }
 
-fn uid() -> u32 {
-    unsafe { libc::getuid() }
-}
-
 /// A shared directory above private Stores/IPC (`~/.ottiri`): see
 /// [`ottiri_core::state_root::prepare_shared_dir`]. A group/world-writable one is refused
 /// unchanged, never repaired.
@@ -1152,55 +1133,18 @@ pub fn prepare_shared_dir(dir: &Path) -> io::Result<()> {
 
 /// Creates `dir` (and parents) private: 0700, owned by this user, not a symlink.
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() {
-            return Err(io::Error::other(format!(
-                "{} is not a directory (a symlink?); refusing it",
-                dir.display()
-            )));
-        }
-        if meta.uid() != uid() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} is owned by uid {}, not by us",
-                    dir.display(),
-                    meta.uid()
-                ),
-            ));
-        }
-        if meta.mode() & 0o077 != 0 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
-    }
+    ottiri_core::paths::ensure_private_dir(dir)
 }
 
 pub(crate) fn open_lock(p: &Path) -> io::Result<fs::File> {
-    {
-        let mut o = fs::OpenOptions::new();
-        o.read(true).write(true).create(true).truncate(false);
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        o.open(p)
-    }
+    let mut o = fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    o.private().no_follow().open(p)
 }
 
 /// `path` read if it is a regular file of ours (not a symlink), a broader mode tightened.
 /// `None`: it does not exist.
 pub fn read_private(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    read_private_unix(path)
-}
-
-fn read_private_unix(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -1212,29 +1156,16 @@ fn read_private_unix(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
         }
         Ok(_) => {}
     }
-    let mut o = fs::OpenOptions::new();
-    o.read(true);
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+    let f = fs::OpenOptions::new().read(true).no_follow().open(path)?;
+    let access = files::access_of(&f)?;
+    if !access.ours {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user", path.display()),
+        ));
     }
-    let f = o.open(path)?;
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = f.metadata()?;
-        if meta.uid() != uid() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} is owned by uid {}, not by us",
-                    path.display(),
-                    meta.uid()
-                ),
-            ));
-        }
-        if meta.mode() & 0o077 != 0 {
-            f.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
+    if !access.private {
+        files::make_private(path)?;
     }
     // Sized up front, so no reallocation leaves a copy of a secret behind.
     let len = f.metadata()?.len() as usize;
@@ -1261,11 +1192,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut f = {
             let mut o = fs::OpenOptions::new();
             o.write(true).create_new(true);
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            }
-            o.open(&tmp)?
+            o.private().no_follow().open(&tmp)?
         };
         f.write_all(bytes)?;
         f.sync_all()?;

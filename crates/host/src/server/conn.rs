@@ -121,7 +121,7 @@ fn client_pid(sock: &Stream, ingress: Ingress) -> Option<u32> {
     if ingress != Ingress::Local {
         return None;
     }
-    super::peer::peer_cred(sock).and_then(|(p, _)| u32::try_from(p).ok())
+    super::peer::peer_pid(sock)
 }
 
 pub(crate) fn handle_from(

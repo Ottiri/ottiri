@@ -29,6 +29,7 @@ relay-client = [
     "dep:rustls",
     "dep:webpki-roots",
     "dep:libc",
+    "dep:windows-sys",
 ]
 # An in-process test Relay and the Relay contract scenarios (test support only).
 test-relay = ["relay-client"]
@@ -56,9 +57,14 @@ webpki-roots = { version = "=1.0.9", optional = true }
 # ML-KEM-768 for the sessions: the version and features rustls already links (no second
 # copy, no feature change in the graph).
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
-libc = { version = "=0.2.185", optional = true }
 # One Artifact is sent and kept as one compressed file.
 flate2 = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "=0.2.185", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"], optional = true }
 
 [dev-dependencies]
 # Properties that fixed bugs left behind, checked on generated input (see CONTRIBUTING.md).

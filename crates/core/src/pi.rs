@@ -259,7 +259,7 @@ pub fn lookup_session(ctx: &HostCtx, cwd: &str, sid: &str, budget: &mut LookupBu
         return PiLookup::Unknown("no plain Pi session storage in the home".into());
     }
     let mut names = Vec::new();
-    if let Ok(real) = fs::canonicalize(cwd) {
+    if let Ok(real) = ottiri_platform::files::canonical(cwd) {
         names.push(session_dir_name(&real.to_string_lossy()));
     }
     let written = session_dir_name(cwd);
@@ -470,7 +470,10 @@ fn same_dir(a: &str, b: &str) -> bool {
     if a == b || project_key(a) == project_key(b) {
         return true;
     }
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
+    match (
+        ottiri_platform::files::canonical(a),
+        ottiri_platform::files::canonical(b),
+    ) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }

@@ -1,7 +1,13 @@
-//! The Ottiri desktop app for Linux.
+//! The Ottiri desktop app.
+// Else Windows opens a console beside the window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod access;
 mod attended;
 mod attention;
+#[cfg(target_os = "linux")]
+mod clipboard;
+#[cfg(not(target_os = "linux"))]
+#[path = "clipboard_other.rs"]
 mod clipboard;
 mod conversation;
 mod hosts;
@@ -45,7 +51,7 @@ fn open_intent(root: &Path, id: Uuid) -> Result<PathBuf> {
     let mut f = fs::File::create_new(&path)?;
     writeln!(f, "{id}")?;
     f.sync_all()?;
-    fs::File::open(root)?.sync_all()?;
+    ottiri_platform::files::sync_dir(root)?;
     Ok(path)
 }
 
@@ -72,9 +78,8 @@ fn connect(root: &Path) -> Result<Client> {
 }
 
 fn checked_shell(path: PathBuf) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     ensure!(
-        path.is_absolute() && path.is_file() && path.metadata()?.permissions().mode() & 0o111 != 0,
+        path.is_absolute() && ottiri_platform::files::is_program(&path),
         "Specify an absolute executable shell path"
     );
     Ok(path)
@@ -84,11 +89,20 @@ fn shell() -> Result<PathBuf> {
     checked_shell(
         env::var_os("SHELL")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/bin/sh")),
+            .unwrap_or_else(ottiri_platform::process::usual_shell),
     )
 }
 
 fn main() -> Result<()> {
+    let done = run();
+    #[cfg(windows)]
+    if let Err(error) = &done {
+        ottiri_platform::process::tell("Ottiri", &format!("{error:#}"));
+    }
+    done
+}
+
+fn run() -> Result<()> {
     let args: Vec<_> = env::args_os()
         .skip(if user_shell_env() { 2 } else { 1 })
         .map(|arg| {
@@ -132,7 +146,10 @@ fn main() -> Result<()> {
              not beside this one",
         )?;
         change::change(root, user, &pair, change::Way::Back)?;
-        println!("Now open {}", pair.folder.join("ottiri").display());
+        println!(
+            "Now open {}",
+            pair.folder.join(ottiri_pair::WINDOW).display()
+        );
         return Ok(());
     }
     let mut client = connect(root)?;
@@ -178,7 +195,8 @@ fn main() -> Result<()> {
         }
         ("attach", [id]) => Uuid::parse_str(id)?,
         ("new", [dir] | [dir, _]) => {
-            let cwd = fs::canonicalize(dir).context("Project directory not found")?;
+            let cwd =
+                ottiri_platform::files::canonical(dir).context("Project directory not found")?;
             ensure!(cwd.is_dir(), "Project is not a directory");
             let shell = match rest.get(1) {
                 Some(path) => checked_shell(PathBuf::from(path))?,
