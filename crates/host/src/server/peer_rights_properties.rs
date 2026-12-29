@@ -76,6 +76,9 @@ proptest! {
                 Ok(Wrote::Applied) => {
                     prop_assert_eq!(at.rev, w.expect, "applied at another revision");
                     prop_assert_eq!(now, Revision { rev: at.rev + 1, write: Some(w.id) });
+                    let places = r.inbound.iter().filter(|l| l.holder == h).count()
+                        + r.removed.iter().filter(|t| t.holder == h).count();
+                    prop_assert_eq!(places, 1, "a holder takes one place");
                     match op {
                         Op::Add(on) | Op::Answer(on) => {
                             prop_assert_eq!(r.inbound_from(&h).map(|l| l.answer_prompts), Some(on));
@@ -83,8 +86,14 @@ proptest! {
                         Op::Remove { .. } => prop_assert!(r.inbound_from(&h).is_none()),
                     }
                 }
-                Ok(Wrote::Unchanged) => prop_assert_eq!(&r, &before),
+                Ok(Wrote::Unchanged) => {
+                    // Its own repeat, or a Peer's removal of what is not there now; never one that came late.
+                    let nothing = matches!(op, Op::Remove { person: false }) && at.rev == w.expect;
+                    prop_assert!(at.write == Some(w.id) || nothing, "said to be done: {:?}", op);
+                    prop_assert_eq!(&r, &before);
+                }
                 Err(e) => {
+                    prop_assert!(at.rev == 0 || at.write != Some(w.id), "the repeat of what counts now is no conflict");
                     prop_assert_eq!(e.code, ErrorCode::Conflict);
                     prop_assert_eq!(&r, &before);
                 }
@@ -147,6 +156,15 @@ proptest! {
         let late = inbound_add(&mut r, &there(0, probe), true, Grantor::Desktop, None, &w(90_000, 0));
         prop_assert_eq!(late.unwrap_err().code, ErrorCode::Conflict);
         prop_assert_eq!(&r, &full);
+        // Who has a place keeps it: the next write there goes through.
+        let h = there(0, probe);
+        let next = w(90_001, slot(&r, &h).rev);
+        let done = if removed[probe] {
+            inbound_add(&mut r, &h, true, Grantor::Desktop, None, &next)
+        } else {
+            inbound_remove(&mut r, &h, &next, true)
+        };
+        prop_assert_eq!(done.unwrap(), Wrote::Applied);
     }
 }
 

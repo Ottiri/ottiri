@@ -309,6 +309,27 @@ mod tests {
             [Event::Status(_), Event::Output(_)]
         ));
     }
+
+    /// What a person types after a refused input does not go out: an Enter could run half a command.
+    #[test]
+    fn nothing_is_typed_after_a_refused_input() {
+        let (sender, rx) = sync_channel(IN_FLIGHT);
+        let mut connection = Connection {
+            shared: Arc::new(shared()),
+            sender: Some(sender),
+            next_id: 1024,
+        };
+        connection.input(b"rm -r build");
+        let Ok((id, Write::Input(_))) = rx.try_recv() else {
+            panic!("the first input goes out");
+        };
+        connection
+            .shared
+            .receive(Wire::Rejected(id, "no room".into()));
+        assert!(matches!(&connection.drain()[..], [Event::Closed(why)] if why.contains("no room")));
+        connection.input(b"\r");
+        assert!(rx.try_recv().is_err());
+    }
     #[test]
     fn small_frames_coalesce_without_crossing_resize() {
         let q = shared();

@@ -43,7 +43,8 @@ describe("POST /v1/push", () => {
     const [hdr, claims] = decodeJwt(req!.headers.authorization!.replace(/^bearer /, ""));
     expect(hdr).toEqual({ alg: "ES256", kid: "APNSKEY123" });
     expect(claims.iss).toBe("TEAM123456");
-    expect(req!.json).toMatchObject({ p: payload(100), aps: { "mutable-content": 1 } });
+    // iOS wakes the app's extension, which opens `p`, only for a push that shows an alert by itself.
+    expect(req!.json).toEqual({ p: payload(100), aps: { "mutable-content": 1, alert: { title: expect.stringMatching(/\S/), body: expect.stringMatching(/\S/) } } });
   });
 
   it("ios development tokens go to the APNs development base", async () => {
@@ -62,7 +63,11 @@ describe("POST /v1/push", () => {
     const sent = h.fakes.of("/fcm/v1/projects/ottiri-test/messages:send").filter((r) => (r.json as any).message.token === deviceToken);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.json).toEqual({ message: { token: deviceToken, data: { p: payload(10) }, android: { priority: "HIGH" } } });
-    expect(sent[0]!.headers.authorization).toMatch(/^Bearer ya29\.fake-/);
+    // The access token it carries was asked for sending messages: Google refuses every other one.
+    const [, n] = sent[0]!.headers.authorization!.match(/^Bearer ya29\.fake-(\d+)$/)!;
+    const asked = h.fakes.requests[Number(n) - 1]!;
+    expect(asked.path).toBe("/oauth/token");
+    expect(decodeJwt(new URLSearchParams(asked.body).get("assertion")!)[1].scope).toBe("https://www.googleapis.com/auth/firebase.messaging");
   });
 
   it("collapseId passed through as apns-collapse-id / android.collapse_key; absent when omitted", async () => {
@@ -114,13 +119,15 @@ describe("POST /v1/push", () => {
     expect(h.fakes.of(`/apns/3/device/${deviceToken}`)).toHaveLength(5);
   });
 
-  it("device_gone (APNs 410, FCM UNREGISTERED) → 410 and quota refunded", async () => {
+  it("device_gone (APNs 410 or BadDeviceToken, FCM UNREGISTERED) → 410 and quota refunded", async () => {
     const h = H();
     const ios = await iosBlob(h);
     h.fakes.apns.set(ios.deviceToken, { status: 410, body: { reason: "Unregistered", timestamp: T0 } });
     const gone = await h.push({ blob: ios.blob, sealedPayload: payload() }, T0);
     expect(gone.status).toBe(410);
     expect(gone.json.error.code).toBe("device_gone");
+    h.fakes.apns.set(ios.deviceToken, { status: 400, body: { reason: "BadDeviceToken" } });
+    expect((await h.push({ blob: ios.blob, sealedPayload: payload() }, T0)).status).toBe(410);
     h.fakes.apns.delete(ios.deviceToken);
     expect(await pushN(h, ios.blob, 6, T0)).toEqual([200, 200, 200, 200, 200, 429]);
 
@@ -151,18 +158,6 @@ describe("POST /v1/push", () => {
     }
     h.fakes.apns.delete(ios.deviceToken);
     expect(await pushN(h, ios.blob, 6, T0)).toEqual([200, 200, 200, 200, 200, 429]);
-  });
-
-  it("repeated invalid-token pushes hit the attempt budget → 429 attempts_exceeded", async () => {
-    const h = H();
-    const ios = await iosBlob(h);
-    h.fakes.apns.set(ios.deviceToken, { status: 400, body: { reason: "BadDeviceToken" } });
-    const codes = await pushN(h, ios.blob, 41, T0);
-    expect(codes.slice(0, 40).every((c) => c === 410)).toBe(true);
-    expect(codes[40]).toBe(429);
-    const r = await h.push({ blob: ios.blob, sealedPayload: payload() }, T0);
-    expect(r.json.error).toMatchObject({ code: "attempts_exceeded", resetAt: Date.UTC(2026, 9, 6) / 1000 });
-    expect(h.fakes.of(`/apns/3/device/${ios.deviceToken}`)).toHaveLength(40);
   });
 
   it("tampered blob → 400 blob_invalid; expired blob → 403 blob_expired; subscription lapsed → 402", async () => {

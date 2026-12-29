@@ -18,16 +18,6 @@ async function until(cond: () => boolean, ms = 10_000) {
 }
 
 describe("App Store notifications", () => {
-  it("an old EXPIRED replayed after DID_RENEW leaves the purchase entitled", async () => {
-    const h = H();
-    const a = await appleRegister(h, newRing(), T0, { sub: SUB });
-    expect((await notify(h, a.otid, "DID_RENEW", T0 + 120_000, { expiresDate: SUB.expiresDate })).status).toBe(200);
-    // Signed before the renewal was processed, delivered after it.
-    const old = await notify(h, a.otid, "EXPIRED", T0 + 180_000, { expiresDate: SUB.expiresDate, signedDate: T0 + 60_000, subtype: "VOLUNTARY" });
-    expect(old.status).toBe(200);
-    expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 240_000)).status).toBe(200);
-  });
-
   it("a duplicate notification (same notificationUUID) is applied once", async () => {
     const h = H();
     const a = await appleRegister(h, newRing(), T0, { sub: SUB });
@@ -46,21 +36,6 @@ describe("App Store notifications", () => {
     // The refunded transaction ended before the current period: Apple still reports the purchase active.
     expect((await notify(h, a.otid, "REFUND", T0 + 60_000, { expiresDate: T0 - DAY })).status).toBe(200);
     expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 120_000)).status).toBe(200);
-  });
-
-  it("registration vs ASSN REFUND (barrier): the refund wins and nothing is issued", async () => {
-    const h = H();
-    const ring = newRing();
-    const a = await appleRegister(h, ring, T0, { sub: SUB });
-    const barrier = h.fakes.hold((r) => r.path.endsWith(`/inApps/v1/subscriptions/${a.otid}`));
-    const registering = h.register({ ringId: ring, platform: "ios", deviceToken: "dev", proof: { type: "appstore", signedTransaction: a.signedTransaction } }, T0 + 10_000);
-    await barrier.reached; // the registration has read "active" from Apple's point of view, not yet stored
-    expect((await notify(h, a.otid, "REFUND", T0 + 20_000, { expiresDate: SUB.expiresDate })).status).toBe(200);
-    barrier.release();
-    const r = await registering;
-    expect(r.status).toBe(402);
-    expect(r.json.pushBlob).toBeUndefined();
-    expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 30_000)).status).toBe(402);
   });
 });
 
@@ -115,6 +90,8 @@ describe("single-flight reconcile", () => {
     for (let i = 0; i < 41; i++) codes.push((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, a.at)).status);
     expect(codes.slice(0, 40).every((c) => c === 502)).toBe(true);
     expect(codes[40]).toBe(429);
+    const over = await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, a.at);
+    expect(over.json.error).toMatchObject({ code: "attempts_exceeded", resetAt: Date.UTC(2026, 9, 7) / 1000 });
   });
 });
 

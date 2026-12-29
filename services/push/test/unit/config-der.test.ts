@@ -8,16 +8,21 @@ describe("config", () => {
   it("loads the core keys with defaults and leaves unconfigured sections off", async () => {
     const jwk = await ed25519Jwk();
     const old = await ed25519Jwk();
-    const cfg = await loadConfig({
+    const env = {
       ENTITLEMENT_SIGNING_JWK: JSON.stringify(jwk),
       ENTITLEMENT_PREVIOUS_PUBLIC_KEYS: JSON.stringify([old.x]),
       PUSH_BLOB_KEYS: JSON.stringify({ a: aesKeyB64() }),
       PUSH_BLOB_ACTIVE_KID: "a",
       PRODUCT_TIERS: '{"p":"push"}',
-    });
+    };
+    const cfg = await loadConfig(env);
     expect(cfg.quotaPerRefDay).toBe(1000);
     expect(cfg.attemptsPerRefDay).toBe(3000);
     expect(cfg.reconcileIntervalMs).toBe(86400_000);
+    expect(cfg.ackRetryBaseMs).toBe(60_000);
+    // An empty setting is an absent one.
+    const empty = await loadConfig({ ...env, QUOTA_PER_REF_DAY: "", ATTEMPTS_PER_REF_DAY: "" });
+    expect([empty.quotaPerRefDay, empty.attemptsPerRefDay]).toEqual([1000, 3000]);
     expect(cfg.publicKeys.map((k) => k.x)).toEqual([jwk.x, old.x]);
     expect(Object.keys(cfg.verifyKeys)).toHaveLength(2);
     expect(cfg.apple ?? cfg.apns ?? cfg.play ?? cfg.fcm).toBeUndefined();

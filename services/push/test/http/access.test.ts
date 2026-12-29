@@ -2,7 +2,7 @@
 // for life, the owner's list, and what a grant from the book does for phones on /v2/register and
 // /v1/push. Each test has its own owner: the owner code moves to the Ring of the test that runs.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { canonicalCode, codeHash, displayCode, MAX_LENGTH_S, randomCode } from "../../core/access.ts";
+import { canonicalCode, codeHash, displayCode, MAX_END_S, MAX_LENGTH_S, randomCode } from "../../core/access.ts";
 import { DAY, type Harness, newRing, newToken, type Reply, startHarness, T0, targetFromEnv } from "../harness.ts";
 import { randomId } from "../fakes/keys.ts";
 import { accessBody, registerBody, type Signer, TestKey, TestRing } from "../ring.ts";
@@ -13,6 +13,8 @@ const DAY_S = 86400;
 const OWNER_CODE = randomCode();
 /** A phone with a Hosted phone grant for 10 days. */
 const SOLO = new TestKey();
+/** Another one, for a Ring whose own grant is in the book. */
+const LONGER = new TestKey();
 const CONFIGURED = newRing();
 const PUSH_ONLY = newRing();
 
@@ -23,7 +25,7 @@ beforeAll(async () => {
       OWNER_CODE_HASH: codeHash(OWNER_CODE),
       GRANTS: JSON.stringify({
         rings: { [CONFIGURED.id]: { tier: "hosted", expiresAt: sec(T0 + 20 * DAY) }, [PUSH_ONLY.id]: { tier: "push", expiresAt: sec(T0 + 3000 * DAY) } },
-        phones: { [SOLO.signKey]: { tier: "hosted", expiresAt: sec(T0 + 10 * DAY) } },
+        phones: Object.fromEntries([SOLO, LONGER].map((k) => [k.signKey, { tier: "hosted", expiresAt: sec(T0 + 10 * DAY) }])),
       }),
     },
   });
@@ -80,7 +82,9 @@ describe("a pass by access code", () => {
     // Repeated later: nothing changes, and it is a fresh pass.
     const again = await redeem(ring, g.code, T0 + DAY);
     expect(again.json).toMatchObject({ access: { endsAt: sec(T0 + 30 * DAY) }, pass: { expiresAt: sec(T0 + 8 * DAY) } });
-    expect(code(await redeem(newRing(), g.code))).toEqual([409, "code_used"]);
+    const taken = await redeem(newRing(), g.code);
+    expect(code(taken)).toEqual([409, "code_used"]);
+    expect(JSON.stringify(taken.json)).not.toContain(canonicalCode(g.code)!.slice(3, 7));
     // The pass never outlives the grant, and with the grant it ends.
     expect((await pass(ring, T0 + 28 * DAY)).json.pass.expiresAt).toBe(sec(T0 + 30 * DAY));
     expect((await pass(ring, T0 + 30 * DAY - 1)).status).toBe(200);
@@ -136,7 +140,9 @@ describe("a pass by access code", () => {
   it("codes nobody made, half codes, revoked and deleted ones are unknown", async () => {
     const o = await owner();
     const [revoked, deleted] = [await grant(o, null), await grant(o, null)];
-    await h.access(o, { type: "revoke", id: revoked.id }, T0);
+    const r = await h.access(o, { type: "revoke", id: revoked.id }, T0);
+    // The list no longer shows the code.
+    expect(line(r, revoked.id)).toEqual({ id: revoked.id, label: "Jonas", state: "revoked", length: null, createdAt: sec(T0) });
     await h.access(o, { type: "delete", id: deleted.id }, T0);
     for (const typed of [displayCode(randomCode()), "OTT-1234", "hello", revoked.code, deleted.code]) expect(code(await redeem(newRing(), typed)), typed).toEqual([404, "code_unknown"]);
   });
@@ -201,14 +207,6 @@ describe("the owner", () => {
     expect(code(await redeem(ring, op.code))).toEqual([404, "code_unknown"]);
   });
 
-  it("a revoked unused code is gone from the list, and from the code's holder", async () => {
-    const o = await owner();
-    const g = await grant(o, null);
-    const r = line(await h.access(o, { type: "revoke", id: g.id }, T0), g.id)!;
-    expect(r).toEqual({ id: g.id, label: "Jonas", state: "revoked", length: null, createdAt: sec(T0) });
-    expect(code(await redeem(newRing(), g.code))).toEqual([404, "code_unknown"]);
-  });
-
   it("without OWNER_CODE_HASH no Ring becomes the owner", async () => {
     const plain = await startHarness({ env: {} });
     try {
@@ -268,6 +266,13 @@ describe("a Ring's grant from the book counts for its phones", () => {
     expect((await grantRegister(h, PUSH_ONLY, T0)).json).toMatchObject({ tier: "hosted", entitledUntil: sec(T0 + 5 * DAY) });
     // When the book's has ended, the configured one is still there.
     expect((await grantRegister(h, PUSH_ONLY, T0 + 6 * DAY)).json).toMatchObject({ tier: "push", hosted: null });
+    // A phone whose own Hosted grant ends later than the book's: the phone's counts, but it is not
+    // spent on this Ring, and the phone brings it to another one.
+    const [has, needs] = [new TestRing({ phoneKeys: [LONGER] }), new TestRing({ phoneKeys: [LONGER] })];
+    await redeem(has, (await grant(o, 5 * DAY_S)).code);
+    for (const r of [has, needs]) {
+      expect((await grantRegister(h, r, T0, { by: LONGER })).json).toMatchObject({ ref: `grant:phone:${LONGER.signKey}`, entitledUntil: sec(T0 + 10 * DAY), hosted: { ringId: r.id } });
+    }
     // A phone with its own grant in a Ring whose book grant ends later: the Ring's. Revoked: the phone's.
     const ring = new TestRing({ phoneKeys: [SOLO] });
     const g = await grant(o, 40 * DAY_S);
@@ -283,16 +288,21 @@ describe("ownership moves only forward", () => {
     const [lost, found] = [newRing(), newRing()];
     const enter = (ring: TestRing, at: number, now = T0) => h.access(ring, { type: "redeem", code: OWNER_CODE }, now, { at });
     const at = sec(T0) - 200 + owners;
-    owners += 12;
+    owners += 16;
     expect((await enter(lost, at)).json.access.owner).toBe(true);
     // The owner Ring repeats it: nothing changes.
     expect((await enter(lost, at)).json.access.owner).toBe(true);
     expect((await enter(found, at + 10)).json.access.owner).toBe(true);
+    // Its own older request changes nothing either: the moment it took ownership stays.
+    expect((await enter(found, at + 2)).json.access.owner).toBe(true);
     for (const late of [at, at + 5, at + 10]) expect(code(await enter(lost, late, T0 + MIN))).toEqual([409, "owner_changed"]);
     expect((await h.access(found, { type: "list" }, T0)).status).toBe(200);
     expect(code(await h.access(lost, { type: "list" }, T0))).toEqual([403, "not_owner"]);
+    // The owner Ring enters it once more: that is the last word now, and what was signed before it is late.
+    expect((await enter(found, at + 14)).json.access.owner).toBe(true);
+    expect(code(await enter(lost, at + 12))).toEqual([409, "owner_changed"]);
     // Entered again by a person: a new request.
-    expect((await enter(lost, at + 11)).json.access.owner).toBe(true);
+    expect((await enter(lost, at + 15)).json.access.owner).toBe(true);
     expect(code(await h.access(found, { type: "list" }, T0))).toEqual([403, "not_owner"]);
   });
 });
@@ -517,11 +527,71 @@ describe("who may ask", () => {
     const good = accessBody({ ringId: o, at: sec(T0), op: { type: "pass" } }, o.desktop, o.tokens);
     const post = (b: unknown) => h.call("POST", "/v2/access", b, T0);
     for (const b of ["{", "[]", { ...good, extra: 1 }, { ...good, rosters: [] }, { ...good, request: "e30" }, { ...good, request: "A".repeat(32 * 1024 + 4) }]) expect(code(await post(b))).toEqual([400, "bad_request"]);
-    for (const op of [{ type: "nope" }, { type: "redeem", code: "A".repeat(65) }, { type: "create", id: newId(), label: "x".repeat(61), length: null, code: randomCode() }, { type: "create", id: newId(), label: "x", length: MAX_LENGTH_S + 1, code: randomCode() }]) {
-      expect(code(await h.access(o, op, T0))).toEqual([400, "bad_request"]);
-    }
     expect(code(await post({ ...good, rosters: ["x".repeat(4 * 1024 * 1024)] }))).toEqual([413, "payload_too_large"]);
     expect((await h.call("GET", "/v2/access", undefined, T0)).status).toBe(404);
+  });
+
+  it("an operation at its limits is read; anything else in it, or around it, is a bad request", async () => {
+    const o = await owner();
+    const [id, typed] = [newId(), displayCode(randomCode())];
+    const create = { type: "create", id, label: "J", length: null, code: typed };
+    const read = [
+      { type: "redeem", code: "not a code" },
+      create,
+      { ...create, label: "\u{1F600}".repeat(60), length: DAY_S },
+      { ...create, length: MAX_LENGTH_S, code: typed.toLowerCase() },
+      { type: "set", id, label: "x" },
+      { type: "set", id, length: null },
+      { type: "set", id, endsAt: null },
+      { type: "set", id, label: "x", endsAt: MAX_END_S },
+    ];
+    for (const op of read) expect((await h.access(o, op, T0)).status, JSON.stringify(op)).not.toBe(400);
+    const refused: unknown[] = [
+      undefined,
+      null,
+      [],
+      "pass",
+      {},
+      { type: "grant" },
+      { type: "pass", extra: 1 },
+      { type: "redeem" },
+      { type: "redeem", code: 5 },
+      { type: "redeem", code: "" },
+      { type: "redeem", code: "A".repeat(65) },
+      { ...create, extra: 1 },
+      { ...create, id: Buffer.alloc(15).toString("base64url") },
+      { ...create, id: `${id}==` },
+      { ...create, id: `${id.slice(0, -1)}x` },
+      { ...create, label: "" },
+      { ...create, label: "x".repeat(61) },
+      { ...create, label: "a\nb" },
+      { ...create, label: "a\u0085b" },
+      { ...create, label: null },
+      { ...create, length: undefined },
+      { ...create, length: 0 },
+      { ...create, length: DAY_S - 1 },
+      { ...create, length: MAX_LENGTH_S + 1 },
+      { ...create, length: -DAY_S },
+      { ...create, length: DAY_S + 0.5 },
+      { ...create, length: String(DAY_S) },
+      { ...create, code: "OTT-0123" },
+      { type: "set", id },
+      { type: "set", label: "x" },
+      { type: "set", id, code: typed },
+      { type: "set", id, endsAt: 0 },
+      { type: "set", id, endsAt: -1 },
+      { type: "set", id, endsAt: MAX_END_S + 1 },
+      { type: "set", id, endsAt: 1e300 },
+      { type: "revoke" },
+      { type: "revoke", id, label: "x" },
+      { type: "delete", id: 7 },
+    ];
+    for (const op of refused) expect(code(await h.access(o, op, T0)), JSON.stringify(op)).toEqual([400, "bad_request"]);
+    const post = (request: Record<string, unknown>) => h.call("POST", "/v2/access", accessBody({ ringId: o, at: sec(T0), op: { type: "pass" }, ...request }, o.desktop, o.tokens), T0);
+    for (const f of [{ v: 2 }, { v: "1" }, { at: String(sec(T0)) }, { at: sec(T0) + 0.5 }, { ringId: "short" }, { platform: "ios" }]) expect(code(await post(f)), JSON.stringify(f)).toEqual([400, "bad_request"]);
+    // A repeated field, which JSON.parse would accept.
+    const request = Buffer.from(`{"v":1,"ringId":"${o.id}","at":${sec(T0)},"op":{"type":"pass","type":"list"}}`).toString("base64url");
+    expect(code(await h.call("POST", "/v2/access", { ...accessBody({ ringId: o, at: sec(T0), op: { type: "pass" } }, o.desktop, o.tokens), request }, T0))).toEqual([400, "bad_request"]);
   });
 
   it("who only knows a Ring's id learns nothing about it, on either endpoint", async () => {
@@ -579,12 +649,4 @@ describe("who may ask", () => {
     for (let i = 0; i < 125; i++) expect((await from("192.0.2.7", "/v1/push", JSON.stringify({ blob: "x", sealedPayload: "abc" }))).status).toBe(400);
     expect((await pass(o)).status).toBe(200);
   }, 60_000);
-
-  it("no answer to a refusal repeats a code", async () => {
-    const o = await owner();
-    const g = await grant(o, DAY_S);
-    await redeem(newRing(), g.code);
-    const r = await redeem(newRing(), g.code);
-    expect(JSON.stringify(r.json)).not.toContain(canonicalCode(g.code)!.slice(3, 7));
-  });
 });

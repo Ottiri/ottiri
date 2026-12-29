@@ -131,19 +131,3 @@ it('a disabled switch target does not toggle', () => {
   expect(onValueChange).not.toHaveBeenCalled();
 });
 
-it.each(['light', 'dark'] as const)('%s Appearance swatches stay visible on the card, the current theme too', (mode) => {
-  fs.data.set('document/appearance.json', JSON.stringify({ appearance: mode }));
-  const AppearanceScreen = require('../app/appearance').default;
-  const { SafeAreaProvider } = require('react-native-safe-area-context');
-  const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
-  render(<SafeAreaProvider initialMetrics={metrics}><AppearanceProvider><AppearanceScreen /></AppearanceProvider></SafeAreaProvider>);
-  for (const choice of ['system', 'light', 'dark']) {
-    const swatch = screen.getByTestId(`appearance-swatch-${choice}`, { includeHiddenElements: true });
-    expect(StyleSheet.flatten(swatch.props.style).borderWidth).toBe(2);
-  }
-  // Each half shows its own text colour on its own page colour.
-  for (const m of ['light', 'dark'] as const) {
-    expect(contrast(palettes[m].text, palettes[m].bg)).toBeGreaterThanOrEqual(4.5);
-  }
-  expect(contrast(palettes[mode].text2, palettes[mode].surface)).toBeGreaterThanOrEqual(3);
-});

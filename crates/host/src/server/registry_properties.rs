@@ -4,6 +4,7 @@ use super::super::outbox::Outbox;
 use super::super::property_kit::{agent, bench, few, id, list, record, shell};
 use super::super::terminal::{ended, UNRESOLVED_EXIT};
 use super::*;
+use crate::server::TestHook;
 use ottiri_core::terminal::state::{Leader, PersistedTerminal};
 use proptest::prelude::*;
 use serde_json::json;
@@ -173,6 +174,114 @@ proptest! {
             // The one that ran goes before one that did not, then the newer one.
             let first = records.iter().find(|o| starts.contains(&o.terminal) && session_key(&o.spec) == Some(k.clone())).unwrap();
             prop_assert!((first.leader.is_some(), first.created_at_ms) >= (p.leader.is_some(), p.created_at_ms));
+        }
+    }
+}
+
+/// A Daemon that is stopped while it starts loses nothing: every Terminal is still saved, also
+/// one that was back already and ended meanwhile.
+#[test]
+fn a_stop_during_the_start_keeps_every_terminal() {
+    for before in 0..3 {
+        let mut b = bench();
+        let records: Vec<_> = (0..3)
+            .map(|n| {
+                let mut s = shell();
+                s.cwd = "/".into();
+                record(id(n), s, Map::new())
+            })
+            .collect();
+        state::save_atomic_with(&b.d.cfg.paths.state, &records, &[]).unwrap();
+        let stop = Arc::new(crate::server::StopLatch::default());
+        b.cfg().abort = Some(stop.clone());
+        let (ended, end) = std::sync::mpsc::channel();
+        let ended = Mutex::new(ended);
+        b.cfg().test_hook = Some(TestHook(Arc::new(move |terminal, point| {
+            if point == TestPoint::Restore && terminal == id(before) {
+                stop.trigger();
+            }
+            if matches!(point, TestPoint::ExitHandled { .. }) {
+                let _ = ended.lock().unwrap().send(());
+            }
+            false
+        })));
+        assert!(!b.d.restore());
+        let back: Vec<_> =
+            b.d.reg
+                .lock()
+                .unwrap()
+                .terminals
+                .values()
+                .cloned()
+                .collect();
+        assert_eq!(back.len(), before);
+        for t in &back {
+            t.kill(Duration::from_millis(1));
+        }
+        for _ in &back {
+            end.recv_timeout(Duration::from_secs(30)).expect("it ends");
+        }
+        let saved = state::load(&b.d.cfg.paths.state).unwrap().terminals;
+        let saved: Vec<_> = saved.iter().map(|p| p.terminal).collect();
+        assert_eq!(saved, [id(0), id(1), id(2)], "stopped before {before}");
+    }
+}
+
+/// One session in one Terminal only, also when an older list names it twice: a Terminal that was
+/// closed holds its session while something of it may still run, and a Project is the same with
+/// and without a slash at its end.
+#[test]
+fn a_restart_never_starts_a_second_agent_on_a_session() {
+    let odd = Some(Leader {
+        pid: 101,
+        start_time: None,
+        groups: vec![],
+    });
+    // What the first record is: closed, and what may still run of it holds the session; or open
+    // too, in the same Project written in another way.
+    for (closing, slash) in [(true, false), (false, true)] {
+        for closed_first in [true, false] {
+            let mut b = bench();
+            b.cfg().cleanup_override = Some(cleaned);
+            let of = |n: usize, cwd: &str| {
+                let mut s = agent("pi", Some("s"));
+                s.cwd = cwd.into();
+                record(id(n), s, Map::new())
+            };
+            let cwd = b.dir.path().to_str().unwrap().to_string();
+            let mut one = of(0, &cwd);
+            one.leader = odd.clone();
+            one.closing = closing;
+            one.created_at_ms = 2;
+            let two = of(
+                1,
+                &if slash {
+                    format!("{cwd}/")
+                } else {
+                    cwd.clone()
+                },
+            );
+            let mut records = vec![one, two];
+            if !closed_first {
+                records.reverse();
+            }
+            state::save_atomic_with(&b.d.cfg.paths.state, &records, &[]).unwrap();
+            assert!(b.d.restore());
+            let reg = b.d.reg.lock().unwrap();
+            // Both are listed, and neither runs: started, the second one would run or be gone.
+            let listed: Vec<_> = reg
+                .terminals
+                .iter()
+                .map(|(id, t)| (*id, t.info().exit_code))
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    (id(0), Some(UNRESOLVED_EXIT)),
+                    (id(1), Some(UNRESOLVED_EXIT))
+                ],
+                "closing {closing}, slash {slash}, that one first {closed_first}"
+            );
         }
     }
 }

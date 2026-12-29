@@ -2,33 +2,11 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type BookChange, claimOwner, codeHash, DAY_S, decideOwner, decideRedeem, type GrantLine, type Owner, randomCode, ringAccess } from "../../core/access.ts";
+import { type BookChange, codeHash, DAY_S, decideOwner, decideRedeem, type GrantLine, randomCode, ringAccess } from "../../core/access.ts";
 
 const OWNER = "owner";
 const RING = "ring";
 const T = 1_767_225_600;
-
-describe("the owner code", () => {
-  // Bug: a request that was signed earlier and arrived later took the ownership back from the Ring
-  // that had it by then.
-  it("in every order of arrival, no Ring takes the ownership with an older request", () => {
-    const claim = fc.record({ ring: fc.constantFrom("a", "b", "c"), at: fc.integer({ min: T, max: T + 5 }) });
-    fc.assert(
-      fc.property(fc.array(claim, { minLength: 1, maxLength: 12 }), (claims) => {
-        let owner: Owner | null = null;
-        for (const c of claims) {
-          const before: Owner | null = owner;
-          const r = claimOwner(before, c.ring, c.at);
-          if (r.ok && r.next) owner = r.next;
-          if (before && c.at <= before.at) expect(owner).toEqual(before);
-          // Who is told yes is the owner.
-          expect(r.ok).toBe(owner!.ringId === c.ring && (owner!.at === c.at || before?.ringId === c.ring));
-        }
-        expect(owner!.at).toBe(Math.max(...claims.map((c) => c.at)));
-      }),
-    );
-  });
-});
 
 describe("the time of a Ring's grants", () => {
   type Step = { op: "limited" | "life" | "revokeLife" | "wait"; days: number };

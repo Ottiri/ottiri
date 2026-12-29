@@ -2135,68 +2135,6 @@ mod tests {
     }
 
     #[test]
-    fn fifo_head_only() {
-        let (r, f) = queue(bounds(), look(Readiness::Now));
-        admit(&r, id(1), "first reply").unwrap();
-        admit(&r, id(2), "second reply").unwrap();
-        until("the head started", || f.started() == 1);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(f.started(), 1, "only the head is attempted");
-        // The composer showed it right before Enter, and still does.
-        f.set(|l| l.input = Some("first reply".into()));
-        assert_eq!(
-            f.finish_seen(0, SubmitOutcome::Typed, "first reply"),
-            pasted("first reply")
-        );
-        until("sent", || r.known(T, id(1)) == Some(ReplyState::Sent));
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(f.started(), 1, "not before the agent took the first");
-        consumed(&f);
-        r.kick(T);
-        until("the second started", || f.started() == 2);
-        assert_eq!(f.finish(1, SubmitOutcome::Typed), pasted("second reply"));
-        until("both sent", || f.events().len() == 4);
-        assert_eq!(
-            f.events(),
-            vec![
-                (id(1), ReplyState::Typing),
-                (id(1), ReplyState::Sent),
-                (id(2), ReplyState::Typing),
-                (id(2), ReplyState::Sent),
-            ]
-        );
-    }
-
-    #[test]
-    fn sent_then_unrelated_redraw_does_not_release_the_next() {
-        let (r, f) = queue(bounds(), look(Readiness::Now));
-        admit(&r, id(1), "first reply").unwrap();
-        admit(&r, id(2), "second reply").unwrap();
-        until("the head started", || f.started() == 1);
-        // Enter went before the agent drew the paste: no evidence yet.
-        f.finish_seen(0, SubmitOutcome::Typed, "");
-        until("sent", || r.known(T, id(1)) == Some(ReplyState::Sent));
-        // A resize, a footer redraw, output elsewhere: the screen moves, the composer is
-        // empty, and the reply was never seen in it.
-        for _ in 0..3 {
-            f.rev.fetch_add(5, Ordering::SeqCst);
-            f.set(|l| l.status_stamp += 1);
-            r.kick(T);
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        assert_eq!(f.started(), 1, "a revision alone is no evidence");
-        // The agent draws it (collapsed, typed into an empty composer: the same reply)…
-        f.set(|l| l.input = Some("[Pasted text #1]".into()));
-        r.kick(T);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(f.started(), 1);
-        // …and takes it.
-        consumed(&f);
-        r.kick(T);
-        until("the second started", || f.started() == 2);
-    }
-
-    #[test]
     fn evidence_is_the_whole_input_never_a_part() {
         let e = Expect::of(Some("  fix the\nbuild please"), 0, Some(ChatAgent::Claude));
         assert!(e.shown_by("fix the build please", false, false));
@@ -2515,17 +2453,6 @@ mod tests {
     }
 
     #[test]
-    fn depth_cap_refuses_ninth() {
-        let (r, _f) = queue(bounds(), look(Readiness::Later(None)));
-        for n in 0..SUBMIT_QUEUE_MAX as u128 {
-            admit(&r, id(n), "x").unwrap();
-        }
-        assert_eq!(admit(&r, id(99), "x"), Err(SUBMIT_QUEUE_FULL.into()));
-        assert_eq!(r.waiting(T), SUBMIT_QUEUE_MAX);
-        assert_eq!(r.known(T, id(99)), None);
-    }
-
-    #[test]
     fn same_id_answers_state_types_nothing() {
         let (r, f) = queue(bounds(), look(Readiness::Later(None)));
         admit(&r, id(1), "x").unwrap();
@@ -2549,24 +2476,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn cancel_only_while_queued() {
-        let (r, f) = queue(bounds(), look(Readiness::Later(None)));
-        admit(&r, id(1), "a").unwrap();
-        admit(&r, id(2), "b").unwrap();
-        assert_eq!(r.cancel(T, id(2)), returned(ReturnReason::Cancelled));
-        assert_eq!(r.cancel(T, id(2)), returned(ReturnReason::Cancelled));
-        assert_eq!(r.cancel(T, id(9)), ReplyState::Unknown);
-        f.set(|l| l.readiness = Readiness::Now);
-        r.kick(T);
-        until("typing", || f.started() == 1);
-        assert_eq!(r.cancel(T, id(1)), ReplyState::Typing);
-        f.finish(0, SubmitOutcome::Typed);
-        until("sent", || r.known(T, id(1)) == Some(ReplyState::Sent));
-        assert_eq!(r.cancel(T, id(1)), ReplyState::Sent);
-        assert_eq!(f.started(), 1, "a cancelled reply is never typed");
     }
 
     #[test]

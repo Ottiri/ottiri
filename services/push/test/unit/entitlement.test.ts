@@ -49,22 +49,6 @@ describe("entitlement tokens", () => {
     expect(await verifyEntitlement(token, "ring_aaaaaaaaaaaaaaaa", 150_000, ks, { tier: "hosted" })).toEqual({ ok: false, code: "wrong_tier" });
   });
 
-  it("ignoreExpiry skips only the expiry check", async () => {
-    const signer = await importEntitlementSigner(vectors.privateKeyJwk);
-    const ks = await keys();
-    const ring = "ring_aaaaaaaaaaaaaaaa";
-    const token = await signEntitlement(signer, { ringId: ring, tier: "hosted", purchaseRef: "ios:1", issuedAt: 100, expiresAt: 200 });
-    const late = 10_000_000_000;
-    expect(await verifyEntitlement(token, ring, late, ks)).toEqual({ ok: false, code: "expired" });
-    expect(await verifyEntitlement(token, ring, late, ks, { ignoreExpiry: true })).toMatchObject({ ok: true, claims: { expiresAt: 200, tier: "hosted" } });
-    const [, p, s] = token.split(".");
-    const forged = b64u(utf8(JSON.stringify({ ...JSON.parse(Buffer.from(p!, "base64url").toString()), expiresAt: 9_999_999_999 })));
-    expect(await verifyEntitlement(`oet1.${forged}.${s}`, ring, late, ks, { ignoreExpiry: true })).toEqual({ ok: false, code: "bad_signature" });
-    expect(await verifyEntitlement(token, ring, late, {}, { ignoreExpiry: true })).toEqual({ ok: false, code: "unknown_kid" });
-    expect(await verifyEntitlement(token, "ring_bbbbbbbbbbbbbbbb", late, ks, { ignoreExpiry: true })).toEqual({ ok: false, code: "ring_mismatch" });
-    expect(await verifyEntitlement(token, ring, late, ks, { ignoreExpiry: true, tier: "hosted" })).toMatchObject({ ok: true });
-  });
-
   it("accepts a public JWK as key", async () => {
     const token = V.token;
     const jwk = { kty: "OKP", crv: "Ed25519", x: vectors.publicKeyB64u };

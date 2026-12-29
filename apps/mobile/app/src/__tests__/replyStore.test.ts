@@ -110,6 +110,22 @@ describe('the reply store', () => {
     expect(getReplies('h', 't').draftOf).toBeUndefined();
   });
 
+  it.each([', then the linter', '\n  '])('Try again on a reply keeps what was added to its text in the box: %j', async (added) => {
+    const { fake, target } = setup();
+    fake.sendReplyResult = { failure: { kind: 'busy' } };
+    setDraft('h', 't', 'run the tests');
+    sendDraft(target);
+    await settle();
+    const { key } = getReplies('h', 't').pending[0];
+    expect(getReplies('h', 't').draftOf).toBe(key);
+    setDraft('h', 't', `run the tests${added}`);
+    fake.sendReplyResult = 'ok';
+    expect(retryReply(target, key)).toBe(true);
+    await settle();
+    expect(replies(fake)).toEqual(['reply:h:t:run the tests:3', 'reply:h:t:run the tests:3']);
+    expect(getReplies('h', 't').draft).toBe(`run the tests${added}`);
+  });
+
   it('Edit puts the text into the box once and removes the reply', async () => {
     const { fake, target } = setup();
     fake.sendReplyResult = { failure: { kind: 'indeterminate', reason: 'timeout' } };

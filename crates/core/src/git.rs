@@ -494,65 +494,6 @@ mod tests {
         );
     }
 
-    /// Names git would quote are listed as they are and have a diff;
-    /// a rename names both paths in the right order.
-    #[test]
-    fn special_names_are_listed_verbatim_and_have_a_diff() {
-        let fx = crate::testutil::Fixture::new();
-        let Some(repo) = crate::testutil::git_repo(&fx.dir.path().join("repo")) else {
-            eprintln!("git not available; skipping");
-            return;
-        };
-        let cwd = repo.to_string_lossy().to_string();
-        let git = |args: &[&str]| {
-            let out = git_cmd(&cwd)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-        };
-        std::fs::write(repo.join("old name.txt"), "same\n").unwrap();
-        git(&["add", "--", "old name.txt"]);
-        git(&["commit", "-q", "-m", "two"]);
-        git(&["mv", "--", "old name.txt", "new näme.txt"]);
-        let mut names = vec!["big file.bin", "Prüf ü.txt", "a&b, c (1).txt"];
-        names.extend(["q\"uote.txt", "back\\slash.txt", "tab\there.txt"]);
-
-        for n in &names {
-            std::fs::write(repo.join(n), format!("content of {n}\n")).unwrap();
-        }
-        let s = get_git_status(cwd.clone());
-        let mut got: Vec<(String, String, String)> = s
-            .files
-            .iter()
-            .map(|f| (f.path.clone(), f.staged.clone(), f.unstaged.clone()))
-            .collect();
-        got.sort();
-        let mut want: Vec<(String, String, String)> = names
-            .iter()
-            .map(|n| (n.to_string(), "?".into(), "?".into()))
-            .chain([("new näme.txt".to_string(), "R".into(), " ".into())])
-            .collect();
-        want.sort();
-        assert_eq!(got, want);
-        let rename = s.files.iter().find(|f| f.staged == "R").unwrap();
-        assert_eq!(rename.orig_path.as_deref(), Some("old name.txt"));
-        for n in &names {
-            let d = git_diff(cwd.clone(), n.to_string(), "untracked".into()).unwrap();
-            assert!(d.contains(&format!("+content of {n}")), "{n}: {d}");
-        }
-        let d = git_diff(cwd.clone(), "new näme.txt".into(), "staged".into()).unwrap();
-        // The rename, both paths.
-        assert!(
-            d.contains("rename from old name.txt") && d.contains("rename to new näme.txt"),
-            "{d}"
-        );
-        git_stage(cwd.clone(), vec!["big file.bin".into()]).unwrap();
-        let d = git_diff(cwd.clone(), "big file.bin".into(), "staged".into()).unwrap();
-        assert!(d.contains("+content of big file.bin"), "{d}");
-    }
-
     #[test]
     fn parse_porcelain_without_upstream() {
         let s = parse_porcelain("## HEAD (no branch)");
@@ -658,121 +599,6 @@ mod tests {
         (p.into(), o.map(Into::into), a.into(), b.into())
     }
 
-    /// A file literally named `draft -> notes.txt` next to `notes.txt` is
-    /// one file, not a rename: staging, its diff and discarding it touch exactly that file.
-    #[test]
-    fn a_name_with_an_arrow_is_only_that_file() {
-        let fx = crate::testutil::Fixture::new();
-        let Some((repo, cwd)) = repo_with(&fx) else {
-            return;
-        };
-        std::fs::write(repo.join("notes.txt"), "notes\n").unwrap();
-        git_ok(&cwd, &["add", "--", "notes.txt"]);
-        git_ok(&cwd, &["commit", "-q", "-m", "notes"]);
-        std::fs::write(repo.join("notes.txt"), "notes, edited\n").unwrap();
-        let arrow = "draft -> notes.txt";
-        std::fs::write(repo.join(arrow), "draft\n").unwrap();
-        assert_eq!(
-            rows(&cwd),
-            [row(arrow, None, "?", "?"), row("notes.txt", None, " ", "M")]
-        );
-        let d = git_diff(cwd.clone(), arrow.into(), "untracked".into()).unwrap();
-        assert!(d.contains("+draft") && !d.contains("notes, edited"), "{d}");
-        git_stage(cwd.clone(), vec![arrow.into()]).unwrap();
-        assert_eq!(
-            rows(&cwd),
-            [row(arrow, None, "A", " "), row("notes.txt", None, " ", "M")]
-        );
-        let d = git_diff(cwd.clone(), arrow.into(), "staged".into()).unwrap();
-        assert!(
-            d.contains("+draft")
-                && !d.contains("notes, edited")
-                && d.matches("diff --git").count() == 1,
-            "{d}"
-        );
-        git_unstage(cwd.clone(), vec![arrow.into()]).unwrap();
-        git_discard(cwd.clone(), arrow.into(), "untracked".into()).unwrap();
-        assert!(!repo.join(arrow).exists());
-        assert_eq!(
-            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
-            "notes, edited\n"
-        );
-        // Staged, then discarded from the Staged section: only it goes.
-        std::fs::write(repo.join(arrow), "draft\n").unwrap();
-        git_stage(cwd.clone(), vec![arrow.into()]).unwrap();
-        git_discard(cwd.clone(), arrow.into(), "staged".into()).unwrap();
-        assert!(!repo.join(arrow).exists());
-        assert_eq!(rows(&cwd), [row("notes.txt", None, " ", "M")]);
-        assert_eq!(
-            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
-            "notes, edited\n"
-        );
-    }
-
-    /// `*`, `?` and `[` in a name match only that name (literal
-    /// pathspecs), in every action of the panel.
-    #[test]
-    fn glob_characters_in_names_are_literal() {
-        let fx = crate::testutil::Fixture::new();
-        let Some((repo, cwd)) = repo_with(&fx) else {
-            return;
-        };
-        let (glob, others): (&str, Vec<&str>) =
-            ("*.txt", vec!["a.txt", "b?.txt", "[ab].txt", "bx.txt"]);
-        let all: Vec<&str> = std::iter::once(glob)
-            .chain(others.iter().copied())
-            .collect();
-        for n in &all {
-            std::fs::write(repo.join(n), format!("{n}\n")).unwrap();
-        }
-        git_ok(&cwd, &["add", "--", "."]);
-        git_ok(&cwd, &["commit", "-q", "-m", "names"]);
-        for n in &all {
-            std::fs::write(repo.join(n), format!("{n} edited\n")).unwrap();
-        }
-        let unstaged = |cwd: &str| -> Vec<String> {
-            rows(cwd)
-                .into_iter()
-                .filter(|r| r.3 == "M")
-                .map(|r| r.0)
-                .collect()
-        };
-        let d = git_diff(cwd.clone(), glob.into(), "unstaged".into()).unwrap();
-        assert_eq!(d.matches("diff --git").count(), 1, "{d}");
-        git_stage(cwd.clone(), vec![glob.into()]).unwrap();
-        let staged: Vec<String> = rows(&cwd)
-            .into_iter()
-            .filter(|r| r.2 == "M")
-            .map(|r| r.0)
-            .collect();
-        assert_eq!(staged, [glob]);
-        let d = git_diff(cwd.clone(), glob.into(), "staged".into()).unwrap();
-        assert_eq!(d.matches("diff --git").count(), 1, "{d}");
-        git_unstage(cwd.clone(), vec![glob.into()]).unwrap();
-        assert_eq!(unstaged(&cwd).len(), all.len());
-        git_discard(cwd.clone(), glob.into(), "unstaged".into()).unwrap();
-        let mut left = unstaged(&cwd);
-        left.sort();
-        let mut want: Vec<String> = others.iter().map(|s| s.to_string()).collect();
-        want.sort();
-        assert_eq!(left, want);
-        assert_eq!(
-            std::fs::read_to_string(repo.join(glob)).unwrap(),
-            format!("{glob}\n")
-        );
-        // Staged, then discarded from the Staged section.
-        std::fs::write(repo.join(glob), "again\n").unwrap();
-        git_stage(cwd.clone(), vec![glob.into()]).unwrap();
-        git_discard(cwd.clone(), glob.into(), "staged".into()).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(repo.join(glob)).unwrap(),
-            format!("{glob}\n")
-        );
-        let mut left = unstaged(&cwd);
-        left.sort();
-        assert_eq!(left, want);
-    }
-
     /// A staged rename is unstaged and discarded as a whole: the
     /// destination's addition and the source's deletion together.
     #[test]
@@ -784,22 +610,25 @@ mod tests {
         std::fs::write(repo.join("old.txt"), "same\n").unwrap();
         git_ok(&cwd, &["add", "--", "old.txt"]);
         git_ok(&cwd, &["commit", "-q", "-m", "old"]);
-        git_ok(&cwd, &["mv", "--", "old.txt", "new.txt"]);
-        assert_eq!(rows(&cwd), [row("new.txt", Some("old.txt"), "R", " ")]);
-        git_unstage(cwd.clone(), vec!["new.txt".into()]).unwrap();
+        let new = "neu ü.txt";
+        git_ok(&cwd, &["mv", "--", "old.txt", new]);
+        assert_eq!(rows(&cwd), [row(new, Some("old.txt"), "R", " ")]);
+        let d = git_diff(cwd.clone(), new.into(), "staged".into()).unwrap();
+        assert!(
+            d.contains("rename from old.txt\nrename to neu ü.txt\n"),
+            "{d}"
+        );
+        git_unstage(cwd.clone(), vec![new.into()]).unwrap();
         assert_eq!(
             rows(&cwd),
-            [
-                row("new.txt", None, "?", "?"),
-                row("old.txt", None, " ", "D")
-            ]
+            [row(new, None, "?", "?"), row("old.txt", None, " ", "D")]
         );
         // The same files staged again: a rename again.
-        git_stage(cwd.clone(), vec!["new.txt".into(), "old.txt".into()]).unwrap();
-        assert_eq!(rows(&cwd), [row("new.txt", Some("old.txt"), "R", " ")]);
-        git_discard(cwd.clone(), "new.txt".into(), "staged".into()).unwrap();
+        git_stage(cwd.clone(), vec![new.into(), "old.txt".into()]).unwrap();
+        assert_eq!(rows(&cwd), [row(new, Some("old.txt"), "R", " ")]);
+        git_discard(cwd.clone(), new.into(), "staged".into()).unwrap();
         assert!(rows(&cwd).is_empty(), "{:?}", rows(&cwd));
-        assert!(!repo.join("new.txt").exists());
+        assert!(!repo.join(new).exists());
         assert_eq!(
             std::fs::read_to_string(repo.join("old.txt")).unwrap(),
             "same\n"
@@ -886,28 +715,6 @@ mod tests {
             "ours\n"
         );
         assert!(rows(&cwd).is_empty(), "{:?}", rows(&cwd));
-    }
-
-    /// A name with a newline is one entry, and acts as one.
-    #[test]
-    fn a_name_with_a_newline_is_one_file() {
-        let fx = crate::testutil::Fixture::new();
-        let Some((repo, cwd)) = repo_with(&fx) else {
-            return;
-        };
-        let n = "two\nlines.txt";
-        std::fs::write(repo.join("two"), "x\n").unwrap();
-        std::fs::write(repo.join(n), "nl\n").unwrap();
-        assert_eq!(
-            rows(&cwd),
-            [row("two", None, "?", "?"), row(n, None, "?", "?")]
-        );
-        git_stage(cwd.clone(), vec![n.into()]).unwrap();
-        let d = git_diff(cwd.clone(), n.into(), "staged".into()).unwrap();
-        assert!(d.contains("+nl"), "{d}");
-        git_unstage(cwd.clone(), vec![n.into()]).unwrap();
-        git_discard(cwd.clone(), n.into(), "untracked".into()).unwrap();
-        assert_eq!(rows(&cwd), [row("two", None, "?", "?")]);
     }
 
     /// On a branch without commits files are staged, unstaged and

@@ -19,12 +19,12 @@ Tests must never reach a hosted service. Use the variables in [Local servers onl
 
 ### Properties
 
-A fixed bug leaves a property test behind: not the one input that failed, but the rule that it broke, on generated input. Rust uses `proptest`, TypeScript uses `fast-check`.
+Tests follow guarantees, not bugs. A fixed bug shows that a guarantee needs a look: put the bug back, and add or strengthen a test only when the tests that exist stay green. Take the simplest form that catches it. A property test is one form: it fits a rule over many inputs, where different inputs find different mistakes. Rust uses `proptest`, TypeScript uses `fast-check`.
 
 - The properties of `foo.rs` are in `foo_properties.rs` beside it, included as `mod properties`. `cargo test properties::` runs all of a crate. In TypeScript they are in `foo.property.test.ts`.
-- A comment starts with `Bug:` and says what went wrong and for whom.
-- Put the bug back for a moment and see the property fail. A property that stays green proves nothing.
-- Generate what the bug needs. Input that hardly ever reaches the faulty branch proves nothing either.
+- A comment says in one sentence what is guaranteed, and for whom.
+- Break the guarantee in the code for a moment and see the property fail. A property that stays green proves nothing.
+- Generate what the fault needs. Input that hardly ever reaches the faulty branch proves nothing either.
 - No network, no sleeping and no real agent. One property takes less than two seconds in a debug build.
 - When a property fails, keep the seed that `proptest` writes to `proptest-regressions/`.
 

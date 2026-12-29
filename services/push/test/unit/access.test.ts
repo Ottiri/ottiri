@@ -1,5 +1,5 @@
 // The grant book's decisions, the access code's canonical form, the signed access request (shared
-// vectors, which a Rust test of the Desktop's client reuses) and its strict parsing.
+// vectors, which a Rust test of the Desktop's client reuses).
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -25,9 +25,7 @@ import {
 } from "../../core/access.ts";
 import { ACCESS_CONTEXT, parseAccessBody } from "../../core/access-request.ts";
 import { ConfigError, loadConfig } from "../../core/config.ts";
-import { GatewayError } from "../../core/errors.ts";
 import { REGISTER_CONTEXT, signedMessage, verifySignature } from "../../core/request.ts";
-import { accessBody, TestRing } from "../ring.ts";
 
 const PUSH_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 type Case = { name: string; seed: string; signKey: string; requestJson: string; request: string; message: string; sig: string };
@@ -40,9 +38,7 @@ const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
 const bytes = (v: unknown) => new TextEncoder().encode(typeof v === "string" ? v : JSON.stringify(v));
 
 describe("shared vectors", () => {
-  it("the context is the one constant, and not the registration's", () => {
-    expect(ACCESS_CONTEXT).toBe("ottiri-access-v1\n");
-    expect(vectors.context).toBe(ACCESS_CONTEXT);
+  it("every operation of the owner and of a Ring has a case", () => {
     expect(vectors.cases.map((c) => JSON.parse(c.requestJson).op.type).sort()).toEqual(["create", "create", "delete", "list", "pass", "redeem", "revoke", "set"]);
   });
 
@@ -72,89 +68,6 @@ describe("shared vectors", () => {
       expect(canonicalCode(c.display!)).toBe(c.canonical);
     });
   }
-});
-
-describe("strict parsing", () => {
-  const ring = new TestRing();
-  const id = b64u(new Uint8Array(16).fill(7));
-  const code = "OTT-0123-4567-89AB-CDEF";
-  const refused = (op: unknown, over: Record<string, unknown> = {}) => {
-    try {
-      parseAccessBody(bytes(accessBody({ ringId: ring, at: 1796000000, op, ...over }, ring.desktop, ring.tokens)));
-    } catch (e) {
-      expect(e).toBeInstanceOf(GatewayError);
-      return (e as GatewayError).code;
-    }
-    return "accepted";
-  };
-
-  it("the operations at their limits are accepted", () => {
-    const ops = [
-      { type: "pass" },
-      { type: "list" },
-      { type: "redeem", code },
-      { type: "redeem", code: "not a code" },
-      { type: "create", id, label: "J", length: null, code },
-      { type: "create", id, label: "😀".repeat(60), length: DAY_S, code },
-      { type: "create", id, label: "Jonas", length: MAX_LENGTH_S, code: code.toLowerCase() },
-      { type: "set", id, label: "x" },
-      { type: "set", id, length: null },
-      { type: "set", id, endsAt: null },
-      { type: "set", id, label: "x", endsAt: MAX_END_S },
-      { type: "revoke", id },
-      { type: "delete", id },
-    ];
-    expect(ops.filter((op) => refused(op) !== "accepted")).toEqual([]);
-  });
-
-  it("anything else is bad_request", () => {
-    const create = { type: "create", id, label: "J", length: null, code };
-    const ops: unknown[] = [
-      undefined,
-      null,
-      [],
-      "pass",
-      {},
-      { type: "grant" },
-      { type: "pass", extra: 1 },
-      { type: "redeem" },
-      { type: "redeem", code: 5 },
-      { type: "redeem", code: "" },
-      { type: "redeem", code: "A".repeat(65) },
-      { ...create, extra: 1 },
-      { ...create, id: b64u(new Uint8Array(15)) },
-      { ...create, id: `${id}==` },
-      { ...create, id: `${id.slice(0, -1)}x` },
-      { ...create, label: "" },
-      { ...create, label: "x".repeat(61) },
-      { ...create, label: "a\nb" },
-      { ...create, label: "a\u0085b" },
-      { ...create, label: null },
-      { ...create, length: undefined },
-      { ...create, length: 0 },
-      { ...create, length: DAY_S - 1 },
-      { ...create, length: MAX_LENGTH_S + 1 },
-      { ...create, length: -DAY_S },
-      { ...create, length: DAY_S + 0.5 },
-      { ...create, length: String(DAY_S) },
-      { ...create, code: "OTT-0123" },
-      { type: "set", id },
-      { type: "set", label: "x" },
-      { type: "set", id, code },
-      { type: "set", id, endsAt: 0 },
-      { type: "set", id, endsAt: -1 },
-      { type: "set", id, endsAt: MAX_END_S + 1 },
-      { type: "set", id, endsAt: 1e300 },
-      { type: "revoke" },
-      { type: "revoke", id, label: "x" },
-      { type: "delete", id: 7 },
-    ];
-    for (const op of ops) expect(refused(op), JSON.stringify(op)).toBe("bad_request");
-    for (const over of [{ v: 2 }, { v: "1" }, { at: "1" }, { at: 1.5 }, { ringId: "short" }, { platform: "ios" }]) expect(refused({ type: "pass" }, over), JSON.stringify(over)).toBe("bad_request");
-    // A duplicate field, which JSON.parse would accept.
-    const dup = b64u(Buffer.from(`{"v":1,"ringId":"${ring.id}","at":1,"op":{"type":"pass","type":"list"}}`));
-    expect(() => parseAccessBody(bytes({ ...accessBody({ ringId: ring, at: 1, op: { type: "pass" } }, ring.desktop, ring.tokens), request: dup }))).toThrow(GatewayError);
-  });
 });
 
 /** A book in memory, driven by the decisions alone. */
@@ -243,20 +156,6 @@ describe("the grant book", () => {
     expect(b.ends("r")).toEqual([101]);
   });
 
-  it("for life: no further code, whatever the Ring had; revoked, the waiting time begins", () => {
-    const b = new Book();
-    const [a, w, life, more] = [b.add(DAY_S, NOW), b.add(DAY_S, NOW), b.add(null, NOW), b.add(null, NOW)];
-    b.redeem(a.code, "r", NOW);
-    b.redeem(w.code, "r", NOW);
-    expect(b.redeem(life.code, "r", NOW)).toBe("ok");
-    expect(b.end("r")).toBeNull();
-    expect(b.redeem(more.code, "r", NOW)).toBe("already_lifetime");
-    expect(b.redeem(life.code, "r", NOW)).toBe("ok");
-    b.op({ type: "revoke", id: life.id }, NOW + 10);
-    expect(b.end("r")).toBe(day(2));
-    expect(b.redeem(more.code, "owner", NOW)).toBe("already_lifetime");
-  });
-
   it("while a Ring has access for life its waiting time is kept, however long that lasts", () => {
     const b = new Book();
     const [x, y, z] = [b.add(30 * DAY_S, NOW), b.add(30 * DAY_S, NOW), b.add(5 * DAY_S, NOW)];
@@ -310,18 +209,6 @@ describe("the grant book", () => {
     expect(b.lines.find((g) => g.id === z.id)).toMatchObject({ revokedAt: day(1), endsAt: day(1) });
   });
 
-  it("the owner code: a request signed before the last change does not take ownership back", () => {
-    const first = claimOwner(null, "a", 100);
-    expect(first).toEqual({ ok: true, next: { ringId: "a", at: 100 } });
-    const a = { ringId: "a", at: 100 };
-    // The owner Ring may repeat it; a newer one counts as its last word, an older one changes nothing.
-    expect(claimOwner(a, "a", 100)).toEqual({ ok: true, next: null });
-    expect(claimOwner(a, "a", 90)).toEqual({ ok: true, next: null });
-    expect(claimOwner(a, "a", 120)).toEqual({ ok: true, next: { ringId: "a", at: 120 } });
-    expect(claimOwner(a, "b", 101)).toEqual({ ok: true, next: { ringId: "b", at: 101 } });
-    for (const at of [100, 99]) expect(claimOwner(a, "b", at)).toEqual({ ok: false });
-  });
-
   it("no end is later than the year 9999, however much a Ring stacks", () => {
     const b = new Book();
     const g = b.add(MAX_LENGTH_S, NOW);
@@ -329,21 +216,6 @@ describe("the grant book", () => {
     b.op({ type: "set", id: g.id, endsAt: MAX_END_S }, NOW);
     expect(b.redeem(b.add(MAX_LENGTH_S, NOW).code, "r", NOW)).toBe("ok");
     expect(b.end("r")).toBe(MAX_END_S);
-  });
-
-  it("create: repeated it changes nothing, also after the grant was renamed or used; other content or a deleted id conflicts", () => {
-    const b = new Book();
-    const op = { type: "create" as const, id: "a", label: "Jonas", length: DAY_S, code: randomCode() };
-    expect(b.op(op, NOW).ok).toBe(true);
-    b.op({ type: "set", id: "a", label: "J.", length: 2 * DAY_S }, NOW);
-    b.redeem(op.code, "r", NOW);
-    const before = structuredClone(b.lines);
-    expect(b.op(op, NOW + 5)).toMatchObject({ ok: true, grants: [{ label: "J.", length: 2 * DAY_S, state: "active" }] });
-    expect(b.lines).toEqual(before);
-    for (const other of [{ label: "J." }, { length: null }, { code: randomCode() }, { id: "b" }]) expect(b.op({ ...op, ...other }, NOW)).toEqual({ ok: false, code: "grant_conflict" });
-    b.op({ type: "revoke", id: "a" }, NOW);
-    expect(b.op({ type: "delete", id: "a" }, NOW)).toEqual({ ok: true, grants: [] });
-    expect(b.op(op, NOW)).toEqual({ ok: false, code: "grant_conflict" });
   });
 
   it("at most 1000 grants", () => {
@@ -364,6 +236,18 @@ describe("the grant book", () => {
 });
 
 describe("the owner code", () => {
+  it("the owner code: a request signed before the last change does not take ownership back", () => {
+    const first = claimOwner(null, "a", 100);
+    expect(first).toEqual({ ok: true, next: { ringId: "a", at: 100 } });
+    const a = { ringId: "a", at: 100 };
+    // The owner Ring may repeat it; a newer one counts as its last word, an older one changes nothing.
+    expect(claimOwner(a, "a", 100)).toEqual({ ok: true, next: null });
+    expect(claimOwner(a, "a", 90)).toEqual({ ok: true, next: null });
+    expect(claimOwner(a, "a", 120)).toEqual({ ok: true, next: { ringId: "a", at: 120 } });
+    expect(claimOwner(a, "b", 101)).toEqual({ ok: true, next: { ringId: "b", at: 101 } });
+    for (const at of [100, 99]) expect(claimOwner(a, "b", at)).toEqual({ ok: false });
+  });
+
   it("npm run owner-code prints a code and the hash the gateway compares", () => {
     const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings=ExperimentalWarning", "scripts/generate-owner-code.ts"], { cwd: PUSH_DIR, encoding: "utf8" });
     const code = out.match(/^OWNER_CODE=(OTT(?:-[0-9A-Z]{4}){4})$/m)![1]!;

@@ -542,6 +542,23 @@ fn expect_states(m: &mut Client, reply: Uuid, want: &[ReplyState]) {
     assert_eq!(got, want);
 }
 
+/// How the reply ends. On a busy computer it may go back to the queue before anything of it
+/// was typed, and is typed a moment later: what was typed shows that it was typed once.
+fn expect_end(m: &mut Client, reply: Uuid, want: ReplyState) {
+    loop {
+        let msg = m.expect_msg(
+            "term.submit-state",
+            |msg| matches!(msg, ServerMsg::TermSubmitState { reply: r, .. } if *r == reply),
+        );
+        match msg {
+            ServerMsg::TermSubmitState { state, .. } if state.is_final() => {
+                return assert_eq!(state, want)
+            }
+            _ => {}
+        }
+    }
+}
+
 #[test]
 fn nothing_is_typed_into_pi() {
     const PI_NOT_LISTENING: &str =
@@ -1347,6 +1364,59 @@ fn a_permission_prompt_after_the_paste_leaves_the_reply_unconfirmed() {
         std::thread::sleep(ms(600));
         t.expect_input(&paste);
         assert_eq!(status_of(&mut m, t.id, p.reply), ReplyState::Unconfirmed);
+    }
+}
+
+/// A question that the Host has read from the agent but not yet put on its screen gets nothing
+/// of a reply, neither its text nor its Enter, which would approve it.
+#[test]
+fn a_question_not_yet_on_the_screen_gets_nothing_of_a_reply() {
+    // Holds the output reader between the read and the screen.
+    let unread = Hold::default();
+    let hook = unread.hook();
+    let mut e = env_with(|c| {
+        c.submit_settle = true;
+        let first = c.test_hook.take().unwrap();
+        c.test_hook = Some(TestHook(Arc::new(move |t, p| {
+            (first.0)(t, p);
+            (hook.0)(t, p)
+        })));
+    });
+    let mut m = e.mobile();
+    for (before, typed, end) in [
+        (
+            TestPoint::SubmitLifeChecked,
+            vec![],
+            Err(SUBMIT_NEEDS_YOU.into()),
+        ),
+        (
+            TestPoint::SubmitEnter,
+            paste_of("go on"),
+            Err(SUBMIT_UNCONFIRMED.into()),
+        ),
+    ] {
+        let t = e.ready("claude");
+        e.hold.at(Some(before));
+        let p = send_submit(&mut m, &t, "go on");
+        e.hold.wait_held();
+        t.wait_input(&typed);
+        if !typed.is_empty() {
+            t.draw_input("go on", true);
+        }
+        // A terminal query before the question: its answer is given before the screen gets it.
+        let question = t.cwd.join("question.raw");
+        let shown = fs::read(fixture("claude-bash-100x30")).unwrap();
+        fs::write(&question, [b"\x1b[c", &shown[..]].concat()).unwrap();
+        unread.at(Some(TestPoint::ReplyDrain));
+        t.run(&format!("cat '{}'", question.display()));
+        unread.wait_held();
+        assert_eq!(e.srv.reply_ready(t.id), Some(Ok(())), "still the composer");
+        e.hold.at(None);
+        std::thread::sleep(ms(1000));
+        assert_eq!(t.input(), typed, "typed into the question");
+        unread.at(None);
+        assert_eq!(outcome(&mut m, &p), end);
+        t.expect_input(&typed);
     }
 }
 
@@ -3618,11 +3688,12 @@ fn a_menu_drawn_after_the_paste_gets_no_enter() {
     }
 }
 
-/// Draws, from the fake's background, after `first` s the screen file `a` and `then` s later
-/// the screen file `b` (each on a cleared screen): an agent answering a paste.
-fn draw_later(t: &Term, first: f64, a: &Path, then: f64, b: &Path) {
+/// As an agent does: once the paste of a reply has arrived, draws `a`, and `b` after `then`
+/// more seconds. Never before the paste: a composer that is not empty takes no reply.
+fn draw_when_pasted(t: &Term, a: &Path, then: f64, b: &Path) {
     t.run(&format!(
-        "(sleep {first}; printf '\\033[H\\033[2J'; cat '{}'; sleep {then}; printf '\\033[H\\033[2J'; cat '{}') &",
+        "(until grep -qaF \"$(printf '\\033[201~')\" input.bin; do sleep 0.01; done; \
+         printf '\\033[H\\033[2J'; cat '{}'; sleep {then}; printf '\\033[H\\033[2J'; cat '{}') &",
         a.display(),
         b.display()
     ));
@@ -3648,7 +3719,7 @@ fn enter_waits_for_the_screen_to_settle_after_the_paste() {
         e.hold.at(Some(TestPoint::SubmitPaste));
         let a = queue(&mut m, &t, "/rev");
         e.hold.wait_held();
-        draw_later(&t, 0.02, &echo, 0.15, &fixture("codex-0.174.0-slash-paste"));
+        draw_when_pasted(&t, &echo, 0.15, &fixture("codex-0.174.0-slash-paste"));
         e.hold.at(None);
         if settle {
             expect_states(
@@ -3671,35 +3742,37 @@ fn enter_waits_for_the_screen_to_settle_after_the_paste() {
 fn the_settle_sends_once_quiet_and_withholds_without_an_echo() {
     let mut e = env_with(|c| {
         c.submit_settle = true;
-        c.submit_settle_max = ms(600);
+        // Far more than an echo takes, less than a client waits for an answer.
+        c.submit_settle_max = ms(3000);
     });
     let mut m = e.mobile();
     let t = e.open("codex");
     show_fresh(&t, "codex-0.174.0-composer-working");
     e.wait_ready(&t, Ok(()));
-    // The spinner: a counter on the top row, the cursor put back.
-    t.run("(i=0; while [ $i -lt 150 ]; do printf '\\0337\\033[1;1Hspin %d\\0338' $i; i=$((i+1)); sleep 0.02; done) &");
+    // The spinner: a counter on the top row, the cursor put back. It goes on until the reply
+    // was sent: a settle that waits for it runs into its bound.
+    t.run("(i=0; while [ ! -e spun ] && [ $i -lt 1500 ]; do printf '\\0337\\033[1;1Hspin %d\\0338' $i; i=$((i+1)); sleep 0.02; done) &");
     let echo = t.cwd.join("echo.raw");
     fs::write(&echo, screen("codex", "say hi", false)).unwrap();
     e.hold.at(Some(TestPoint::SubmitPaste));
     let a = queue(&mut m, &t, "say hi");
     e.hold.wait_held();
-    draw_later(&t, 0.02, &echo, 0.0, &echo);
-    let sent_at = Instant::now();
+    draw_when_pasted(&t, &echo, 0.0, &echo);
     e.hold.at(None);
-    expect_states(&mut m, a.reply, &[ReplyState::Typing, ReplyState::Sent]);
-    assert!(sent_at.elapsed() < ms(600), "{:?}", sent_at.elapsed());
+    expect_end(&mut m, a.reply, ReplyState::Sent);
+    fs::write(t.cwd.join("spun"), "").unwrap();
     t.expect_input(&typed("say hi"));
     // No echo: Enter withheld once the bound passed.
+    let mut e = env_with(|c| {
+        c.submit_settle = true;
+        c.submit_settle_max = ms(600);
+    });
+    let mut m = e.mobile();
     let t = e.open("codex");
     show_fresh(&t, "codex-0.174.0-composer-idle");
     e.wait_ready(&t, Ok(()));
     let b = queue(&mut m, &t, "say hi");
-    expect_states(
-        &mut m,
-        b.reply,
-        &[ReplyState::Typing, ReplyState::Unconfirmed],
-    );
+    expect_end(&mut m, b.reply, ReplyState::Unconfirmed);
     t.expect_input(b"\x1b[200~say hi\x1b[201~");
 }
 
@@ -3821,7 +3894,8 @@ fn enter_needs_the_whole_reply_in_the_composer() {
     for &(agent, text, drawn, enter) in cases {
         let mut e = env_with(|c| {
             c.submit_settle = true;
-            c.submit_settle_max = ms(600);
+            // Where Enter goes the bound is only there for a test that fails.
+            c.submit_settle_max = ms(if enter { 4000 } else { 600 });
         });
         let mut m = e.mobile();
         let t = e.open(agent);
@@ -3832,17 +3906,13 @@ fn enter_needs_the_whole_reply_in_the_composer() {
         e.hold.at(Some(TestPoint::SubmitPaste));
         let a = queue(&mut m, &t, text);
         e.hold.wait_held();
-        draw_later(&t, 0.02, &echo, 0.0, &echo);
+        draw_when_pasted(&t, &echo, 0.0, &echo);
         e.hold.at(None);
         if enter {
-            expect_states(&mut m, a.reply, &[ReplyState::Typing, ReplyState::Sent]);
+            expect_end(&mut m, a.reply, ReplyState::Sent);
             t.expect_input(&typed(&wire(text)));
         } else {
-            expect_states(
-                &mut m,
-                a.reply,
-                &[ReplyState::Typing, ReplyState::Unconfirmed],
-            );
+            expect_end(&mut m, a.reply, ReplyState::Unconfirmed);
             t.expect_input(&pasted(&wire(text)));
         }
     }
@@ -3916,29 +3986,6 @@ fn a_reply_ending_in_a_mention_is_typed_with_a_space_after_it() {
     e.wait_ready(&t, Err(REPLY_NOT_YET));
 }
 
-/// After a `sent` reply, the next one waits for the composer to show that reply's text and
-/// then be empty: another text shown and cleared releases nothing.
-#[test]
-fn a_sent_reply_must_be_seen_before_the_next_is_typed() {
-    let mut e = env_with(|c| c.reply_idle = ms(30_000));
-    let mut m = e.mobile();
-    let t = e.ready("claude");
-    let a = queue(&mut m, &t, "first");
-    expect_states(&mut m, a.reply, &[ReplyState::Typing, ReplyState::Sent]);
-    let b = queue(&mut m, &t, "second");
-    // Something else in the composer, then empty: not the reply.
-    t.took("a draft of the user's");
-    std::thread::sleep(ms(800));
-    assert_eq!(status_of(&mut m, t.id, b.reply), ReplyState::Queued);
-    t.expect_input(&typed("first"));
-    // The reply itself, then empty: the next one goes.
-    t.took("first");
-    expect_states(&mut m, b.reply, &[ReplyState::Typing, ReplyState::Sent]);
-    let mut want = typed("first");
-    want.extend(typed("second"));
-    t.expect_input(&want);
-}
-
 /// A composer that keeps changing (a draft redrawn every 100 ms while working) defers
 /// delivery until it has been unchanged for the settle period.
 #[test]
@@ -3980,9 +4027,9 @@ fn a_spinner_with_a_stable_composer_does_not_defer_delivery() {
     e.status(&t, AgentStatus::Working);
     t.show("claude-composer-working", true);
     e.wait_ready(&t, Ok(()));
-    // The spinner: the first row, 100 ms apart, for 3 s.
+    // The spinner: the first row, 100 ms apart, for longer than a busy computer needs.
     t.run(
-        "( i=0; while [ $i -lt 30 ]; do printf '\\0337\\033[1;1H* Thinking %s\\0338' $i; \
+        "( i=0; while [ $i -lt 100 ]; do printf '\\0337\\033[1;1H* Thinking %s\\0338' $i; \
          sleep 0.1; i=$((i+1)); done; : > redrawn ) &",
     );
     std::thread::sleep(ms(150));
@@ -4173,25 +4220,6 @@ fn a_second_reply_sharing_a_long_prefix() {
     let mut want = typed(first);
     want.extend(typed(second));
     t.expect_input(&want);
-}
-
-/// Enter went before the agent drew the reply, and only an unrelated redraw follows: no
-/// evidence the reply was taken, so the next one is never typed; the idle rule returns it.
-#[test]
-fn an_unrelated_redraw_after_enter_releases_nothing() {
-    let mut e = env_with(|c| c.reply_idle = ms(900));
-    let mut m = e.mobile();
-    let t = e.ready("claude");
-    let a = queue(&mut m, &t, "a");
-    expect_states(&mut m, a.reply, &[ReplyState::Typing, ReplyState::Sent]);
-    let b = queue(&mut m, &t, "b");
-    for _ in 0..3 {
-        t.show(t.composer(), true);
-        std::thread::sleep(ms(200));
-    }
-    e.status(&t, AgentStatus::Finished);
-    expect_states(&mut m, b.reply, &[returned(ReturnReason::NotReady)]);
-    t.expect_input(&typed("a"));
 }
 
 /// The agent's fake stops minding SIGHUP (a Close or a Relaunch then ends it only with

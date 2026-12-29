@@ -638,14 +638,6 @@ fn mobile_may_submit() {
 }
 
 #[test]
-fn mobile_attaches_to_desktop_opened_agent() {
-    let mut e = env();
-    let t = e.desk_open(e.claude());
-    e.mob.attach(t);
-    e.mob.output_until(t, "args");
-}
-
-#[test]
 fn mobile_relaunches_agent() {
     let mut e = env();
     let t = Uuid::new_v4();

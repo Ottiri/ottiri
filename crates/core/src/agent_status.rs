@@ -1402,43 +1402,6 @@ mod tests {
     }
 
     #[test]
-    fn tracker_claude_transitions() {
-        let mut t = claude();
-        assert_eq!(t.agent(), Some(HookAgent::Claude));
-        assert_eq!(t.status(), None);
-        // (report, changed, status after)
-        let steps = [
-            (Working, true, Working),
-            (Working, false, Working),
-            (NeedsYou, true, NeedsYou),
-            (Working, true, Working),
-            (Finished, true, Finished),
-            (Working, true, Working),
-            (Finished, true, Finished),
-            (Ended, true, Ended),
-        ];
-        for (i, (s, changed, after)) in steps.into_iter().enumerate() {
-            assert_eq!(t.on_event(s), Ok(changed), "step {i}");
-            assert_eq!(t.status(), Some(after), "step {i}");
-        }
-    }
-
-    #[test]
-    fn tracker_ended_is_final() {
-        for mut t in [claude(), codex()] {
-            assert!(t.on_exit());
-            assert!(!t.on_exit());
-            for s in [Working, NeedsYou, Finished] {
-                assert_eq!(t.on_event(s), Ok(false));
-            }
-            assert!(!t.on_input(b"\r"));
-            assert!(!t.on_input(b"\x1b"));
-            assert!(!t.on_output(b"\x1b]9;Approval requested: ls\x07"));
-            assert_eq!(t.status(), Some(Ended));
-        }
-    }
-
-    #[test]
     fn input_does_not_clear_claude_needs_you() {
         // Only hooks clear it for Claude: PostToolUse (the tool ran) or the next prompt.
         let mut t = claude();
@@ -1503,22 +1466,6 @@ mod tests {
             assert!(!t.on_input(key));
             assert_eq!(t.status(), None);
         }
-    }
-
-    #[test]
-    fn codex_enter_sets_working() {
-        let mut t = codex();
-        assert!(!t.on_input(b"hello"));
-        assert!(t.on_input(b"\r"));
-        assert_eq!(t.status(), Some(Working));
-        assert!(!t.on_input(b"\r"));
-        t.on_event(Finished).unwrap();
-        assert!(t.on_input(b"next\r"));
-        assert_eq!(t.status(), Some(Working));
-        // Claude has a prompt hook: Enter means nothing by itself.
-        let mut c = claude();
-        assert!(!c.on_input(b"\r"));
-        assert_eq!(c.status(), None);
     }
 
     /// Enter with nothing to send starts no turn; whatever may have put something in the

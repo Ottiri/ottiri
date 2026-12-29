@@ -684,7 +684,9 @@ proptest! {
         let col = 2 + width(&command) + usize::from(closed);
         // The command has a colour of its own, the hint another.
         draw(&mut m, f.head, &format!("❯\u{a0}\x1b[38;5;153m{command}"));
-        if let Some(hint) = hint.as_ref().filter(|_| closed) {
+        // Claude Code gives a longer hint a row of its own.
+        let room = usize::from(f.from.cols).saturating_sub(col + 3);
+        if let Some(hint) = hint.as_ref().filter(|h| closed && width(h) <= room) {
             let at = format!("\x1b[{};{}H\x1b[38;5;246m{hint}", f.head + 1, col + 2);
             m.feed(at.as_bytes());
         }
@@ -884,6 +886,25 @@ proptest! {
         let text = found.unwrap().text;
         prop_assert!(tells_all(&text, &body), "{}\n->\n{text}", rows.join("\n"));
         prop_assert!(width(&text) <= PROMPT_TEXT_MAX_CHARS);
+    }
+
+    /// An answer reaches only the question it was given to. Two long commands can look the same
+    /// where they are shown cut, and are still two questions.
+    #[test]
+    fn a_question_is_told_from_one_that_differs_in_what_is_cut(
+        lines in prop::collection::vec("[a-z]{60,80}", 12..20),
+        at in 0usize..60,
+    ) {
+        let hidden = lines.len() - 2;
+        let mut other = lines.clone();
+        let old = other[hidden].remove(at);
+        other[hidden].insert(at, if old == 'a' { 'b' } else { 'a' });
+        let read = |body: &[String]| extract(HookAgent::Claude, &claude_dialog(body, true, 60)).unwrap();
+        let (one, two) = (read(&lines), read(&other));
+        prop_assert_eq!(&one.text, &two.text);
+        prop_assert!(one.text.contains('…'));
+        prop_assert_ne!(one.fingerprint, two.fingerprint);
+        prop_assert_eq!(one.fingerprint, read(&lines).fingerprint);
     }
 
     /// Bug: as before, for a question without dashed lines (an address to fetch, or an older Claude

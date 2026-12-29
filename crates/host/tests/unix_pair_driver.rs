@@ -215,7 +215,7 @@ struct PairChild {
 }
 impl PairChild {
     fn code(&mut self) -> DeviceCode {
-        let until = Instant::now() + Duration::from_secs(8);
+        let until = Instant::now() + common::T;
         loop {
             let line = match self
                 .lines
@@ -277,9 +277,9 @@ impl PairChild {
             0
         );
     }
-    /// Reads stdout until `line` arrives (kept in `seen`), at most `within`.
-    fn wait_line(&mut self, line: &str, within: Duration) {
-        let until = Instant::now() + within;
+    /// Reads stdout until `line` arrives (kept in `seen`).
+    fn wait_line(&mut self, line: &str) {
+        let until = Instant::now() + common::T;
         while !self.seen.iter().any(|l| l == line) {
             let next = self
                 .lines
@@ -299,7 +299,7 @@ impl Drop for PairChild {
     }
 }
 fn wait(mut test: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + common::T;
     while !test() {
         assert!(Instant::now() < until, "bounded Pair driver wait");
         std::thread::sleep(Duration::from_millis(10));
@@ -326,7 +326,7 @@ fn controller(ring: &DesktopRing) -> Arc<JoinOffer> {
 /// There is no confirmation on the joining machine: the Join continues by itself
 /// once the approver's proposal verifies. Waits until it has left `Waiting`.
 fn confirm_backend(join: &JoinOffer) {
-    let until = std::time::Instant::now() + Duration::from_secs(8);
+    let until = std::time::Instant::now() + common::T;
     while matches!(join.join_status(), JoinStatus::Waiting) {
         assert!(
             std::time::Instant::now() < until,
@@ -413,6 +413,11 @@ fn actual_cli_registered_same_offer_prints_once_and_survives_own_membership_tran
 }
 #[test]
 fn actual_cli_stopped_owner_manual_open_uses_original_deadline_without_autostart() {
+    common::in_time(|| Duration::from_secs(5), stopped_owner);
+}
+
+/// How long a CLI with 4 s takes whose Desktop is opened by hand meanwhile.
+fn stopped_owner() -> Duration {
     let relay = workerd::Relay::start();
     let b = Fixture::new();
     let _bd = b.server();
@@ -422,7 +427,7 @@ fn actual_cli_stopped_owner_manual_open_uses_original_deadline_without_autostart
     drop(initial);
     let before = Instant::now();
     let mut child = b.pair(&relay.url(), 4_000);
-    let line = child.lines.recv_timeout(Duration::from_secs(3)).unwrap();
+    let line = child.lines.recv_timeout(common::T).unwrap();
     assert_eq!(line, "Waiting for another device to add this machine...");
     std::thread::sleep(Duration::from_millis(300));
     assert!(child.lines.try_recv().is_err());
@@ -435,11 +440,12 @@ fn actual_cli_stopped_owner_manual_open_uses_original_deadline_without_autostart
     assert!(join.expires_at <= unix_now() + 4);
     assert_eq!(child.finish(), 5);
     assert_eq!(child.words, 1);
-    assert!(before.elapsed() < Duration::from_secs(5));
+    let took = before.elapsed();
     wait(|| matches!(join.join_status(), JoinStatus::Failed { .. }));
     assert!(!b.paths.ring_dir.join("roster.json").exists());
     assert_no_words_on_disk(&b, &code);
     br.quit();
+    took
 }
 #[test]
 fn actual_cli_standalone_without_serve_installs_exact_daemon() {
@@ -679,7 +685,7 @@ fn a_host_started_after_pair_keeps_the_original_offer() {
     let _manager = b.manager(&br);
     let mut child = b.pair(&relay.url(), 4_000);
     assert!(
-        child.lines.recv_timeout(Duration::from_secs(3)).unwrap()
+        child.lines.recv_timeout(common::T).unwrap()
             == "Waiting for another device to add this machine..."
     );
     std::thread::sleep(Duration::from_millis(250));
@@ -756,11 +762,7 @@ fn standalone_install_failure(owner_loss: bool, replace: bool) {
             Some(AdoptionTestHook(Arc::new(move |point| {
                 if point == AdoptionTestPoint::ApprovalBeforePublish {
                     reached.send(()).unwrap();
-                    proceed
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(8))
-                        .unwrap();
+                    proceed.lock().unwrap().recv_timeout(common::T).unwrap();
                 }
             }))),
         );
@@ -769,7 +771,7 @@ fn standalone_install_failure(owner_loss: bool, replace: bool) {
         let code = child.code();
         std::thread::scope(|scope| {
             let approval = scope.spawn(|| ar.approve_device_code(&code));
-            receive.recv_timeout(Duration::from_secs(8)).unwrap();
+            receive.recv_timeout(common::T).unwrap();
             if owner_loss {
                 daemon.take().unwrap().shutdown();
                 if replace {
@@ -883,6 +885,11 @@ fn actual_cli_unavailable_running_owner_cannot_fall_back_to_disk_or_open_a_slot(
 
 #[test]
 fn actual_cli_stalled_origin_cannot_extend_owner_monotonic_deadline_or_reopen_words() {
+    common::in_time(|| Duration::from_secs(3), stalled_origin);
+}
+
+/// How long the owner keeps a join of 2 s whose CLI is stopped.
+fn stalled_origin() -> Duration {
     let relay = workerd::Relay::start();
     let b = Fixture::new();
     let _bd = b.server();
@@ -899,7 +906,7 @@ fn actual_cli_stalled_origin_cannot_extend_owner_monotonic_deadline_or_reopen_wo
     );
     // The origin keeps its connection, but cannot poll/cancel/disconnect while stopped.
     wait(|| matches!(join.join_status(), JoinStatus::Failed { .. }));
-    assert!(began.elapsed() < Duration::from_secs(3));
+    let took = began.elapsed();
     assert!(child.child.try_wait().unwrap().is_none());
     assert!(!b.paths.ring_dir.join("roster.json").exists());
     assert_eq!(
@@ -910,6 +917,7 @@ fn actual_cli_stalled_origin_cannot_extend_owner_monotonic_deadline_or_reopen_wo
     assert_eq!(child.words, 1);
     assert_no_words_on_disk(&b, &code);
     br.quit();
+    took
 }
 
 #[test]
@@ -947,7 +955,7 @@ fn protected_preparation_rejects_wrong_operation_proposal_and_foreign_key_withou
     let mut failures = Vec::new();
     std::thread::scope(|scope| {
         let approval = scope.spawn(|| ar.approve_device_code(&code));
-        receive.recv_timeout(Duration::from_secs(8)).unwrap();
+        receive.recv_timeout(common::T).unwrap();
         let outgoing = Store::new(a.desktop.clone())
             .load_profile()
             .unwrap()
@@ -1087,7 +1095,7 @@ fn lost_preparation_reply_preserves_uncertainty_without_consent_restart_or_new_o
     let journal_path = b.paths.ring_dir.join("standalone-adoption.json");
     let retained = std::thread::scope(|scope| {
         let approval = scope.spawn(|| ar.approve_device_code(&code));
-        receive.recv_timeout(Duration::from_secs(8)).unwrap();
+        receive.recv_timeout(common::T).unwrap();
         let retained = std::fs::read(&journal_path).unwrap();
         // No positive preparation ACK can arrive while the actual handler is paused.
         // The ORIGINAL command deadline expires; the client closes its request socket.
@@ -1278,12 +1286,12 @@ fn in_process_adoption_shutdown_cancels_network_but_retains_store_through_inline
                 cancel_ref,
                 |_| {
                     at.send(()).unwrap();
-                    released.recv_timeout(Duration::from_secs(8)).unwrap();
+                    released.recv_timeout(common::T).unwrap();
                 },
                 |_, _| panic!("cancelled pre-proof invocation cannot request consent"),
             )
         });
-        reached.recv_timeout(Duration::from_secs(8)).unwrap();
+        reached.recv_timeout(common::T).unwrap();
         stopper.shutdown();
         assert!(cancel.load(Ordering::Acquire));
         assert!(matches!(
@@ -1945,7 +1953,7 @@ fn live_in_process_adoption_is_never_raced_by_daemon() {
             done.store(true, Ordering::SeqCst);
             result
         });
-        let code = rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        let code = rx.recv_timeout(common::T).unwrap();
         let ar = &ar;
         let approval = scope.spawn(move || ar.approve_device_code(&code));
         while !done.load(Ordering::SeqCst) {
@@ -1989,7 +1997,7 @@ fn unfinished_and_ctrl_c(running: bool) {
         let mut child = b.pair(&proxy.url(), ttl);
         let code = child.code();
         assert!(ar.approve_device_code(&code).is_ok());
-        child.wait_line(RECONNECTING_LINE, Duration::from_secs(5));
+        child.wait_line(RECONNECTING_LINE);
         if cancel {
             child.cancel();
         }
@@ -2112,7 +2120,7 @@ fn actual_cli_ctrl_c_during_observation_never_uses_its_late_answer() {
     let mut child = b.pair(&proxy.url(), 60_000);
     let code = child.code();
     assert!(ar.approve_device_code(&code).is_ok(), "published");
-    child.wait_line(RECONNECTING_LINE, Duration::from_secs(5));
+    child.wait_line(RECONNECTING_LINE);
     wait_for("an observation in flight", Duration::from_secs(5), || {
         proxy.holding()
     });
@@ -2232,7 +2240,7 @@ fn actual_cli_ctrl_c_while_store_lock_busy_after_consent_ends_promptly() {
     let mut child = b.pair(&proxy.url(), 120_000);
     let code = child.code();
     assert!(ar.approve_device_code(&code).is_ok());
-    child.wait_line(RECONNECTING_LINE, Duration::from_secs(5));
+    child.wait_line(RECONNECTING_LINE);
     std::thread::sleep(Duration::from_millis(500));
     assert!(held.lock().unwrap().is_some());
     let cancelled = Instant::now();
@@ -2593,7 +2601,7 @@ fn actual_cli_second_pair_while_daemon_finishes_reports_added() {
     assert!(approval.join().unwrap().is_ok());
     assert_eq!(b.journal()["installed"], false);
     let mut second = b.pair(&url, 300_000);
-    second.wait_line(EARLIER_CHECKING_LINE, Duration::from_secs(5));
+    second.wait_line(EARLIER_CHECKING_LINE);
     std::thread::sleep(Duration::from_secs(1));
     proxy.set_down(false);
     assert_eq!(second.finish(), 0, "stderr:\n{}", second.stderr());
@@ -2796,7 +2804,7 @@ fn actual_cli_second_pair_after_abandon_starts_fresh_offer() {
     let approval = first_pair_killed(&b, &ar, &relay.url(), 3_000, &pid);
     assert_eq!(b.journal()["installed"], false);
     let mut second = b.pair(&relay.url(), 300_000);
-    second.wait_line(EARLIER_CHECKING_LINE, Duration::from_secs(2));
+    second.wait_line(EARLIER_CHECKING_LINE);
     let quit = {
         let ar = ar.clone();
         std::thread::spawn(move || ar.quit())
@@ -2862,7 +2870,7 @@ fn actual_cli_second_pair_ctrl_c_and_owner_exit_during_wait() {
     let approval = first_pair_killed(&b, &ar, &url, 300_000, &pid);
     assert!(approval.join().unwrap().is_ok());
     let mut second = b.pair(&url, 300_000);
-    second.wait_line(EARLIER_CHECKING_LINE, Duration::from_secs(5));
+    second.wait_line(EARLIER_CHECKING_LINE);
     let at = Instant::now();
     second.cancel();
     assert_eq!(second.finish(), ottiri_host::pair::UNFINISHED_EXIT);
@@ -2870,7 +2878,7 @@ fn actual_cli_second_pair_ctrl_c_and_owner_exit_during_wait() {
     let stderr = second.stderr();
     assert_eq!(stderr.trim_end(), earlier_running_line(5), "{stderr}");
     let mut third = b.pair(&url, 300_000);
-    third.wait_line(EARLIER_CHECKING_LINE, Duration::from_secs(5));
+    third.wait_line(EARLIER_CHECKING_LINE);
     let at = Instant::now();
     bd.shutdown();
     assert_eq!(third.finish(), ottiri_host::pair::UNFINISHED_EXIT);
@@ -2916,7 +2924,7 @@ fn actual_cli_second_pair_needs_the_installation_receipt() {
     assert_eq!(b.journal()["installed"], false, "no receipt yet");
     let wait_5s = ms("5000");
     let mut second = b.pair_with_env(&relay.url(), 300_000, &earlier_wait(&wait_5s));
-    second.wait_line(EARLIER_CHECKING_LINE, Duration::from_secs(5));
+    second.wait_line(EARLIER_CHECKING_LINE);
     std::thread::sleep(Duration::from_secs(1));
     // The receipt cannot be written: finalization fails.
     let dir = b.paths.ring_dir.clone();

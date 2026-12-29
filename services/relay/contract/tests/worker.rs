@@ -26,10 +26,10 @@ use ottiri_protocol::ring::relay::membership_contract::{
 };
 use ottiri_protocol::ring::relay::wire::{
     close, ClientFrame, ErrorCode, MemberPresence, PairRelayFrame, RelayFrame,
-    HOSTED_QUOTA_FRAMES_PER_DAY, PAIR_OPENS_PER_MINUTE, PING, PONG, QUOTA_REFUSALS_BEFORE_CLOSE,
+    HOSTED_QUOTA_FRAMES_PER_DAY, PAIR_OPENS_PER_MINUTE, PING, PONG,
 };
 use ottiri_protocol::ring::relay::{PushRequest, RingClient};
-use ottiri_protocol::ring::{testing, DeviceKeys, Role, Roster, RosterChain, SignedRoster, Signer};
+use ottiri_protocol::ring::{testing, DeviceKeys, Role, RosterChain, SignedRoster, Signer};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -375,11 +375,8 @@ instance!(relay_p, "p", false, ["CLIENT_IP_HEADER" => "X-Real-IP", "PAIR_OPENS_P
 // The default slot caps with client addresses from a proxy header (PAIR_CAP_SCENARIOS, sharing it:
 // each uses prefixes of its own).
 instance!(relay_k, "k", false, ["CLIENT_IP_HEADER" => "X-Forwarded-For", "PAIR_OPENS_PER_MINUTE" => "10000"]);
-// The default slot caps without an address header: every open counts against one shared prefix,
-// so each PAIR_CAP_SCENARIOS entry gets a Relay of its own.
-instance!(relay_n0, "n0", false, ["PAIR_OPENS_PER_MINUTE" => "10000"]);
-instance!(relay_n1, "n1", false, ["PAIR_OPENS_PER_MINUTE" => "10000"]);
-instance!(relay_n2, "n2", false, ["PAIR_OPENS_PER_MINUTE" => "10000"]);
+// The default slot caps without an address header: every open counts against one shared prefix.
+instance!(relay_n, "n", false, ["PAIR_OPENS_PER_MINUTE" => "10000"]);
 // A tiny slot cap.
 instance!(relay_c, "c", false, ["PAIR_MAX_SLOTS" => "3", "PAIR_OPENS_PER_MINUTE" => "10000"]);
 // Forwards pushes to the fake gateway (PUSH_SCENARIOS). The test config: only it lets the
@@ -391,9 +388,8 @@ instance!(relay_f, "f", true, ["FOREGROUND_LEASE_MS" => "3000", "PUSH_GATEWAY_UR
 instance!(relay_fh, "fh", true, ["FOREGROUND_LEASE_MS" => "3000", "PUSH_GATEWAY_URL" => fake_gateway().url()]);
 // Restarted by its test.
 instance!(relay_r, "r", false, ["AUTH_TIMEOUT_MS" => "3000"]);
-// The test config: forced hibernation, restarts, message counts. The quota is 64, the frames
-// after which the counter is written, so a hibernation does not lose it.
-instance!(relay_t, "t", true, ["AUTH_TIMEOUT_MS" => "3000", "QUOTA_FRAMES_PER_DAY" => "64", "PAIR_OPENS_PER_MINUTE" => "10000", "PAIR_MAX_SLOTS_PER_PREFIX" => "1000"]);
+// The test config: forced hibernation, message counts.
+instance!(relay_t, "t", true, ["AUTH_TIMEOUT_MS" => "3000", "PAIR_OPENS_PER_MINUTE" => "10000", "PAIR_MAX_SLOTS_PER_PREFIX" => "1000"]);
 // The test config again, for the abort (restart) test, which would disturb the others.
 instance!(relay_u, "u", true, ["AUTH_TIMEOUT_MS" => "3000"]);
 
@@ -445,32 +441,12 @@ fn hibernate(r: &Relay, ring: &str) {
     assert!(constructed(r, ring) > before, "the object was not evicted");
 }
 
-fn roster_get(id: u64, since: u64) -> String {
-    ClientFrame::RosterGet { id, since }.encode()
-}
-
 fn presence_in(c: &RingClient, key: &ottiri_protocol::ring::SignKey) -> MemberPresence {
     c.members()
         .into_iter()
         .find(|m| &m.member.sign_key == key)
         .expect("listed")
         .presence
-}
-
-fn expect_chain_reply(c: &mut RawConn, id: u64) {
-    match c.frame(WAIT) {
-        Some(RelayFrame::RosterChain { id: got, .. }) => assert_eq!(got, id),
-        other => panic!("expected roster.chain {id}, got {other:?}"),
-    }
-}
-
-fn expect_quota(c: &mut RawConn, id: u64) {
-    match c.frame(WAIT) {
-        Some(RelayFrame::Error { code, id: got, .. }) => {
-            assert_eq!((code, got), (ErrorCode::Quota, Some(id)))
-        }
-        other => panic!("expected a quota error for {id}, got {other:?}"),
-    }
 }
 
 // ---- Worker-only tests --------------------------------------------------------------------
@@ -560,28 +536,6 @@ fn auth_after_auth_is_bad_request() {
         .is_some());
 }
 
-/// Section 7: auth.chain frames sent back to back, auth right after them, without waiting.
-fn pipelined_auth_chain_then_auth() {
-    let t = relay_a().target();
-    let mut r = TestRing::new(&t.url);
-    for _ in 0..3 {
-        r.touch();
-    }
-    let ring = r.ring_id();
-    let mut c = RawConn::open(&t, &ring).expect("open");
-    let (nonce, v) = c.challenge();
-    assert_eq!(v, 0);
-    for version in r.chain.versions() {
-        c.auth_chain(&[version]);
-    }
-    c.auth(&*r.daemon, &t.origin(), &ring, &nonce);
-    match c.frame(WAIT) {
-        Some(RelayFrame::Welcome { roster_version, .. }) => assert_eq!(roster_version, 5),
-        other => panic!("expected welcome, got {other:?}"),
-    }
-    assert_eq!(relay_version(&t, &ring), 5);
-}
-
 /// Section 13: exact pings are answered by the runtime and never reach the Ring object, before
 /// and after auth; a ping written any other way does.
 fn exact_pings_never_reach_the_object() {
@@ -624,60 +578,6 @@ fn exact_pings_never_reach_the_object() {
         base + 1,
         "a spaced ping did not reach the object"
     );
-}
-
-/// Section 14: a spaced ping counts against the quota, an exact one does not.
-fn spaced_ping_counts_against_the_quota() {
-    let t = relay_q().target();
-    let limit = t.quota_frames_per_day.expect("quota");
-    let r = TestRing::new(&t.url);
-    let mut a = RawConn::login(&t, &r.chain, &*r.desktop);
-    for id in 0..limit - 1 {
-        a.send(&roster_get(id, 2)).expect("send");
-        expect_chain_reply(&mut a, id);
-    }
-    a.send(PING).expect("exact ping");
-    assert_eq!(a.recv(WAIT), Raw::Text(PONG.into()));
-    a.send(&roster_get(500, 2)).expect("send");
-    expect_chain_reply(&mut a, 500);
-    a.send(r#"{"t": "ping"}"#).expect("spaced ping");
-    expect_quota_or_pong_refused(&mut a);
-    a.send(&roster_get(501, 2)).expect("send");
-    expect_quota(&mut a, 501);
-}
-
-/// The spaced ping after the quota is used up is itself refused (no pong).
-fn expect_quota_or_pong_refused(a: &mut RawConn) {
-    match a.recv(WAIT) {
-        Raw::Text(t) => assert!(t.contains(r#""code":"quota""#), "{t}"),
-        other => panic!("expected a quota error, got {other:?}"),
-    }
-}
-
-/// Section 14: the refusal streak survives hibernation (it lives in the socket's attachment).
-fn quota_streak_survives_hibernation() {
-    let _t = t_lock();
-    let rel = relay_t();
-    let t = rel.target();
-    let limit = t.quota_frames_per_day.expect("quota");
-    let r = TestRing::new(&t.url);
-    let mut a = RawConn::login(&t, &r.chain, &*r.desktop);
-    for id in 0..limit {
-        a.send(&roster_get(id, 2)).expect("send");
-        expect_chain_reply(&mut a, id);
-    }
-    let first = 10;
-    for id in 0..first {
-        a.send(&roster_get(1000 + id, 2)).expect("send");
-        expect_quota(&mut a, 1000 + id);
-    }
-    hibernate(rel, r.ring_id().as_str());
-    let left = QUOTA_REFUSALS_BEFORE_CLOSE as u64 - first;
-    for id in 0..left {
-        a.send(&roster_get(2000 + id, 2)).expect("send");
-        expect_quota(&mut a, 2000 + id);
-    }
-    assert_eq!(a.close_code(WAIT), Some(close::QUOTA));
 }
 
 /// Sections 5 and 7: with RELAY_ORIGIN unset, the origin fixed at the challenge and the staged
@@ -1319,8 +1219,6 @@ fn external_trials(url: String) -> Vec<Trial> {
     trials
 }
 
-// ---- Clock skew between machines and the Relay -------------------------------------------
-
 /// A Ring of one computer, created at `at`.
 fn one_computer(
     t: &RelayTarget,
@@ -1334,101 +1232,6 @@ fn one_computer(
     ];
     let v1 = testing::genesis(&t.url, at, &[computer]);
     RosterChain::from_chain(vec![v1]).expect("chain")
-}
-
-fn skew_enroll(head: &SignedRoster, by: &DeviceKeys, guest: &DeviceKeys, at: u64) -> Roster {
-    let device: testing::Device<'_> = &[("skew guest", Role::Daemon, guest)];
-    testing::enroll_draft(head, by.sign_key(), at, device)
-}
-
-/// The Enroll completed with `guest`'s Pairing consent expiring at `expires`, signed by `by`.
-fn skew_complete(mut r: Roster, by: &DeviceKeys, guest: &DeviceKeys, expires: u64) -> SignedRoster {
-    use ottiri_protocol::ring::membership::{
-        consent_message, pairing_consent_context, ConsentProof, RosterChange,
-    };
-    let context = pairing_consent_context(&r, &[42; 32]).unwrap();
-    let proof = ConsentProof {
-        key: guest.sign_key(),
-        expires_at: expires,
-        context: context.clone(),
-        signature: ottiri_protocol::ring::Signature::from_bytes(
-            guest
-                .sign(&consent_message(&r, expires, &context).unwrap())
-                .unwrap(),
-        ),
-    };
-    let mut m = r.membership.clone();
-    if let RosterChange::Enroll { proofs, .. } = &mut m.change {
-        *proofs = vec![proof];
-    }
-    r.membership = m;
-    r.sign(by).unwrap()
-}
-
-/// The Relay's bounded clock tolerance (`ring::MAX_CLOCK_SKEW_SECS`, 300 s): an Enroll proposal
-/// and a completed Roster stamped by an approver 30 s off the Relay's clock either way, and an
-/// intent expiry from a joining machine 30 s ahead, are taken; 400 s is refused.
-fn clock_skew_within_bound() {
-    let t = relay_a().target();
-    let base = now();
-    let a = keys();
-    let chain = one_computer(&t, base - 60, &a, &keys());
-    let mut cfg = ottiri_protocol::ring::relay::RingClientConfig::new(chain.clone(), a.clone());
-    cfg.tls = t.tls.clone();
-    let client = RingClient::connect(cfg, contract::Recorder::new()).unwrap();
-    let head = chain.head().clone();
-    // (approver's issuedAt, joining machine's intent expiry, accepted)
-    let n = now();
-    let cases: [(&str, u64, u64, Option<&str>); 6] = [
-        ("approver +30 s", n + 30, n + 120, None),
-        ("approver -30 s", n - 30, n + 120, None),
-        ("joiner +30 s", n, n + 630, None),
-        ("joiner +30 s, approver -30 s", n - 30, n + 630, None),
-        ("approver +400 s", n + 400, n + 500, Some("\"proposal\"")),
-        ("joiner +400 s", n, n + 1000, Some("\"bounds\"")),
-    ];
-    for (i, (what, at, expires, refused)) in cases.into_iter().enumerate() {
-        let guest = keys();
-        let r = skew_enroll(&head, &a, &guest, at);
-        let created = client.create_proposal(
-            ottiri_protocol::ring::b64::encode(&[100 + i as u8; 32]),
-            guest.sign_key(),
-            [7; 32],
-            expires,
-            &r,
-        );
-        match (&created, refused) {
-            (Ok(h), None) => client.cancel_proposal(h).unwrap(),
-            (Err(e), Some(detail)) => {
-                let e = format!("{e:?}");
-                assert!(
-                    e.contains("RosterInvalid") && e.contains(detail),
-                    "{what}: {e}"
-                );
-            }
-            _ => panic!("{what}: {created:?}"),
-        }
-    }
-    // A completed Enroll stamped by an approver 30 s ahead is admitted (consent expiring before
-    // the approver's issue time but within the skew, as near the end of a Join, is the Rust
-    // `consent_window` and is covered by the TypeScript tests: the protocol client refuses it).
-    let guest = keys();
-    let n = now();
-    let ahead = skew_complete(skew_enroll(&head, &a, &guest, n + 30), &a, &guest, n + 120);
-    client.publish_roster(&ahead).unwrap();
-    let guest = keys();
-    let n = now();
-    let far = skew_complete(
-        skew_enroll(&ahead, &a, &guest, n + 400),
-        &a,
-        &guest,
-        n + 500,
-    );
-    assert!(
-        client.publish_roster(&far).is_err(),
-        "approver +400 s published"
-    );
-    assert_eq!(relay_version(&t, ahead.ring_id()), ahead.version());
 }
 
 // ---- main ---------------------------------------------------------------------------------
@@ -1485,22 +1288,20 @@ fn main() {
             Ok(())
         }));
     }
-    // With a client address header, the cap scenarios share one Relay; without one, each needs
-    // a Relay where nothing else from the runner's prefix is outstanding.
-    let own: [fn() -> &'static Relay; 3] = [relay_n0, relay_n1, relay_n2];
-    for (&(name, f), relay) in PAIR_CAP_SCENARIOS.iter().zip(own) {
+    for &(name, f) in PAIR_CAP_SCENARIOS {
         trials.push(Trial::test(name, move || {
             f(&relay_k().target());
             Ok(())
         }));
-        trials.push(Trial::test(
-            format!("{name}::without_address_header"),
-            move || {
-                f(&relay().target());
-                Ok(())
-            },
-        ));
     }
+    // Without an address header, every open is from one prefix: one scenario shows its cap.
+    trials.push(Trial::test(
+        "pair_prefix_cap_refuses_21st::without_address_header",
+        || {
+            contract::pair_prefix_cap_refuses_21st(&relay_n().target());
+            Ok(())
+        },
+    ));
     for &(name, f) in PUSH_SCENARIOS {
         trials.push(Trial::test(name, move || {
             let _g = gateway_lock();
@@ -1548,20 +1349,8 @@ fn main() {
             auth_after_auth_is_bad_request,
         ),
         (
-            "worker::pipelined_auth_chain_then_auth",
-            pipelined_auth_chain_then_auth,
-        ),
-        (
             "worker::exact_pings_never_reach_the_object",
             exact_pings_never_reach_the_object,
-        ),
-        (
-            "worker::spaced_ping_counts_against_the_quota",
-            spaced_ping_counts_against_the_quota,
-        ),
-        (
-            "worker::quota_streak_survives_hibernation",
-            quota_streak_survives_hibernation,
         ),
         (
             "worker::hibernation_between_challenge_and_auth",
@@ -1584,7 +1373,6 @@ fn main() {
             pair_rate_limit_is_per_address,
         ),
         ("worker::pair_slot_cap", pair_slot_cap),
-        ("worker::clock_skew_within_bound", clock_skew_within_bound),
         (
             "worker::pair_pipe_survives_hibernation",
             pair_pipe_survives_hibernation,

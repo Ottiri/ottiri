@@ -803,6 +803,12 @@ mod tests {
         p.left_needs_you();
         p.needs_you(2, c.t0);
         assert!(apply(&mut p, &read(&c, Duration::ZERO, Some(&f), 3)).changed);
+        // Also one that comes while the agent still needs the user: its next question.
+        assert!(p.spend(1, 3, c.t0));
+        p.needs_you(3, c.t0);
+        let next = found(6, 2);
+        assert!(apply(&mut p, &read(&c, Duration::ZERO, Some(&next), 4)).changed);
+        assert_eq!(p.listed().unwrap().options.len(), 2);
     }
 
     #[test]
@@ -864,31 +870,16 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_seen_gone_is_unlisted_at_the_clients() {
-        let c = clock();
-        let f = found(3, 2);
-        let (mut p, id) = listing(&c, &f);
-        assert!(p.observe(None));
-        assert!(apply(&mut p, &read(&c, Duration::ZERO, None, 2)).changed);
-        assert_eq!(p.listed(), None);
-        // Told once.
-        assert!(!apply(&mut p, &read(&c, Duration::ZERO, None, 3)).changed);
-        assert!(apply(&mut p, &read(&c, Duration::ZERO, Some(&f), 4)).changed);
-        assert!(p.listed().unwrap().id > id);
-        // Typed at before the worker looked.
-        assert!(p.observe(None));
-        assert!(p.spend(1, 5, c.t0));
-    }
-
-    #[test]
     fn prompt_after_one_that_went_away_is_listed() {
         let c = clock();
         let (a, b) = (found(3, 2), found(4, 2));
         for next in [&a, &b] {
             let (mut p, id) = listing(&c, &a);
-            // The worker read the blank screen between them: A is unlisted.
+            // The worker read the blank screen between them: A is unlisted, which is told once.
+            assert!(p.observe(None));
             assert!(apply(&mut p, &read(&c, Duration::from_secs(5), None, 2)).changed);
             assert_eq!(p.listed(), None);
+            assert!(!apply(&mut p, &read(&c, Duration::from_secs(5), None, 2)).changed);
             // B (or an identical-looking A) appears: listed with a new id.
             assert!(apply(&mut p, &read(&c, Duration::from_secs(5), Some(next), 3)).changed);
             assert!(p.listed().unwrap().id > id);

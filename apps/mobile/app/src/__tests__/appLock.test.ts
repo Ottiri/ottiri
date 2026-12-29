@@ -2,7 +2,6 @@ import {
   active,
   authSettled,
   background,
-  elapsed,
   ring,
   settings,
   shouldAutoPrompt,
@@ -37,12 +36,6 @@ describe('App lock: what locks', () => {
     expect(active(unlocked(0), at(10_000_000), false).phase).toBe('unlocked');
   });
 
-  it('a wall clock earlier than the leave locks', () => {
-    const left = background(unlocked(), at(5000), undefined);
-    expect(active(left, at(4000), false).phase).toBe('locked');
-    expect(elapsed(at(5000), at(4000))).toBe(Infinity);
-  });
-
   it('a new timeout applies to the current time away too', () => {
     const left = background(unlocked(), at(0), undefined);
     expect(active(settings(left, 60_000), at(60_000), false).phase).toBe('locked');
@@ -73,14 +66,6 @@ describe('App lock and the skip-permissions confirmation', () => {
     expect(s.phase).toBe('unlocked');
   });
 
-  it('settling while still away is a leave from when the hold began', () => {
-    let s = background(unlocked(), at(1000), at(1000));
-    s = authSettled(s, at(2000), false);
-    expect(s.leftAt).toEqual(at(1000));
-    expect(active(s, at(1000 + AFTER - 1), false).phase).toBe('unlocked');
-    expect(active(s, at(1000 + AFTER), false).phase).toBe('locked');
-  });
-
   it('away past the hold deadline counts as a leave even before it settles', () => {
     let s = background(unlocked(0), at(0), at(0));
     // Timers did not run in the background: the hold has not settled yet.
@@ -98,14 +83,6 @@ describe('App lock and the skip-permissions confirmation', () => {
     const s = background(unlocked(0), at(10_000, 0), at(10_000, 0));
     expect(active(s, at(5000, 1), true).phase).toBe('locked');
     expect(active(s, at(10_001, AUTH_HOLD_MAX_MS), true).phase).toBe('locked');
-  });
-
-  it('a held absence counts from when the confirmation started, not from the background', () => {
-    let s = background(unlocked(), at(5000), at(1000));
-    expect(s.heldSince).toEqual(at(1000));
-    s = authSettled(s, at(6000), false);
-    expect(s.leftAt).toEqual(at(1000));
-    expect(active(s, at(1000 + AFTER), false).phase).toBe('locked');
   });
 
   it('a settlement noticed while active, past the deadline, is a leave from the start and locks', () => {

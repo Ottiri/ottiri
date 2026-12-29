@@ -460,6 +460,7 @@ proptest! {
         bound in prop::bool::weighted(0.9),
         listed in prop::collection::btree_set(0u128..5, 0..5),
         slots in prop::collection::btree_map(0u128..5, (any::<bool>(), 1u64..9, any::<bool>()), 0..5),
+        kept in prop::option::of((any::<bool>(), 1u64..9, 1u64..9)),
     ) {
         let who = |n: u128| holder(Uuid::from_u128(n + 1));
         let inbound: Vec<Value> = listed.iter().map(|n| serde_json::json!({"holder": who(*n),
@@ -468,7 +469,9 @@ proptest! {
             "holder": who(*n), "rev": rev, "write": Uuid::from_u128(*n), "removed": removed,
             "answerPrompts": answer})).collect();
         let read = serde_json::from_value(serde_json::json!({"terminal": Uuid::from_u128(2),
-            "rights": {"inbound": inbound}, "slots": rows, "control": [], "bound": bound})).unwrap();
+            "rights": {"inbound": inbound}, "slots": rows, "control": [], "bound": bound,
+            "heldControl": kept.map(|(on, n, owed)| serde_json::json!({"on": on, "generation": n, "removedGeneration": 0,
+                "owed": [{"host": "key-g", "generation": owed}]}))})).unwrap();
         let read = match RightsRead::from_daemon(read) {
             Ok(_) if !bound => return Err(TestCaseError::fail("no proof was taken for none")),
             Err(e) => {
@@ -477,6 +480,9 @@ proptest! {
             }
             Ok(r) => r,
         };
+        // What the Host keeps of Control elsewhere, or nothing when it is too old to say.
+        let held = read.held.map(|h| (h.on, h.generation, h.owed.iter().map(|o| o.generation).collect()));
+        prop_assert_eq!(held, kept.map(|(on, n, owed)| (on, n, vec![owed])));
         for (n, (removed, rev, answer)) in slots {
             let slot = slot_of(&read.rights, &who(n));
             let expected = Revision { rev, write: Some(Uuid::from_u128(n)) };
@@ -540,7 +546,8 @@ proptest! {
         x.link(&s.ends, ADD).unwrap();
         let sent = s.ring.ops().len();
         s.ring.set_online("g", broken == 0);
-        prop_assert_eq!(x.link(&s.ends, remove(1)).unwrap_err().code, "save_failed");
+        let e = x.link(&s.ends, remove(1)).unwrap_err();
+        prop_assert!(e.code == "save_failed" && e.message.contains("no place"), "{:?}", e);
         prop_assert_eq!(s.ring.ops().len(), sent);
     }
 }

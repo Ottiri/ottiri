@@ -17,7 +17,7 @@ jest.mock('expo-local-authentication', () => ({
 afterEach(() => jest.useRealTimers());
 
 /** Time that passed, with what somebody did to the phone's clock meanwhile. */
-const passed = fc.record({ ms: fc.constantFrom(0, 1000, 29_999, 30_000, 59_999, 60_000, 300_000), clock: fc.constantFrom(0, 0, 0, -120_000, 120_000), mono: fc.boolean() });
+const passed = fc.record({ ms: fc.constantFrom(0, 1000, 29_999, 30_000, 59_999, 60_000, 300_000), clock: fc.constantFrom(0, 0, 0, -1000, -120_000, 120_000), mono: fc.boolean() });
 type Passed = { ms: number; clock: number; mono: boolean };
 
 const later = (t: Instant, p: Passed): Instant => ({ wall: t.wall + p.ms + p.clock, mono: t.mono === undefined ? undefined : t.mono + (p.mono ? p.ms : 0) });
@@ -54,8 +54,7 @@ it('closes exactly when the app was away for the time that was set', () => {
 // who had just confirmed; and an unanswered prompt kept it open without an end.
 it('leaves a confirmation alone for a minute, and counts it from its start after that', () => {
   fc.assert(
-    fc.property(after, passed, passed, passed, fc.constantFrom('away' as const, 'back' as const), (afterMs, before, gone, then, settles) => {
-      const asked = T0;
+    fc.property(after, fc.constantFrom(T0, { wall: T0.wall }), passed, passed, passed, fc.constantFrom('away' as const, 'back' as const), (afterMs, asked, before, gone, then, settles) => {
       const left = later(asked, before);
       const back = later(left, gone);
       const end = later(back, then);

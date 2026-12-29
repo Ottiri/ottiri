@@ -434,6 +434,15 @@ mod tests {
         let proj = back["project"].as_str().unwrap();
         assert!(proj.starts_with(ELLIPSIS) && proj.ends_with('é'), "{proj}");
         assert_eq!(back["title"].as_str().unwrap().len(), MAX_TITLE);
+        // Where the title is cut may lie inside a character: that one goes as a whole.
+        for (before, kept) in [(117, 117), (118, 118), (119, 119), (116, 120)] {
+            let mut p = payload();
+            p.title = Some(format!("{}🎉🎉", "t".repeat(before)));
+            let json: serde_json::Value = serde_json::from_slice(&body(&p).unwrap()).unwrap();
+            let title = json["title"].as_str().unwrap();
+            assert!(p.title.unwrap().starts_with(title));
+            assert_eq!(title.len(), kept);
+        }
         let s = seal(&daemon(), &ring(), &seal_key_of(&SECRET).unwrap(), &p).unwrap();
         assert!(open(&SECRET, &ring(), &s).is_ok());
     }

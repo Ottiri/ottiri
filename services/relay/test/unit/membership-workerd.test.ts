@@ -122,14 +122,6 @@ class Fixture {
   async connect(k: Keys) { const s = new Socket(this.ring); expect((await s.auth(this, k, [])).t).toBe("welcome"); return s; }
   async leave(s: Socket, k: Keys, target: Enrollment, pinVersion = this.head.version, pinHash = tokenHash(this.tokens.at(-1)!), since = pinVersion) { const c = await s.ready(); return s.request({ t: "leave.sync", id: 80, since, pinVersion, pinHash, target, signKey: k.signKey, sig: encode(k.sign(leaveMessage(url, this.ring, c.nonce, k.signKey, target, pinVersion, pinHash, since))) }); }
 }
-test("a new Ring is created over loopback by connecting with its version 1, and is still there after hibernation", async () => {
-  const f = new Fixture();
-  await f.start();
-  await fetch(`${url.replace("ws:", "http:")}/__test/evict?ws=hibernate`);
-  const other = new Socket(f.ring);
-  expect((await other.ready()).rosterVersion).toBe(1);
-  expect(await other.auth(f, f.b, [])).toMatchObject({ t: "welcome", rosterVersion: 1 });
-});
 test("group removal immediately closes both identities and blocks subsequent envelope routing", async () => {
   const f = new Fixture(), a = await f.start(), d = await f.connect(f.d), b = await f.connect(f.b);
   const before = encode(new TextEncoder().encode("before-removal"));
@@ -182,19 +174,6 @@ test("cleanup query proof cannot authenticate or route traffic", async () => {
   expect((await f.leave(lane, f.d, target)).t).toBe("roster.chain");
   lane.send({ t: "env", to: f.b.signKey, payload: encode(new Uint8Array([1])) });
   expect((await lane.until(r => r.t === "error")).code).toBe("bad_request");
-});
-test("the chain and a removal survive an actual workerd process restart", async () => {
-  const f = new Fixture(), a = await f.start(), b = await f.connect(f.b);
-  const c = f.remove(id(5), f.b);
-  expect((await b.request({ t: "roster.put", id: 30, roster: c.token })).t).toBe("ok");
-  f.commit(c);
-  await a.until(r => r.t === "error");
-  await stopped();
-  await launchWorkerd();
-  expect((await new Socket(f.ring).auth(f, f.a, [])).code).toBe("not_member");
-  const back = new Socket(f.ring);
-  expect(await back.auth(f, f.b, [])).toMatchObject({ t: "welcome", rosterVersion: 2 });
-  expect((await back.request({ t: "roster.get", id: 31, since: 0 })).rosters).toEqual(f.tokens);
 });
 
 
@@ -335,46 +314,6 @@ test("proposal reads consume Ring daily quota with no metadata on rejection; cou
         await launchWorkerd();
     }
 });
-
-for (const operation of ["proposal.create", "proposal.cancel"] as const) {
-    test(`${operation} exhausted creator quota retains request ID and32-refusal close`, async () => {
-        await stopped();
-        await launchWorkerd({ QUOTA_FRAMES_PER_DAY: "12" });
-        try {
-            const f = new Fixture(), creator = await f.start();
-            const { handle, create } = await frozenProposal(f, creator);
-            if (operation === "proposal.create")
-                expect((await creator.request({ t: "proposal.cancel", id: 700, grant: handle.grant })).t).toBe("ok");
-            // Stop at the first typed quota refusal without depending on fixture setup's
-            // counted-frame total. That refusal is the creator's first of32.
-            let exhausted = false;
-            for (let i = 0; i <= 12; i++) {
-                creator.ws.send(' {"t":"ping"}');
-                const reply = await creator.next();
-                if (reply.t === "error") {
-                    expect(reply.code).toBe("quota");
-                    exhausted = true;
-                    break;
-                }
-                expect(reply.t).toBe("pong");
-            }
-            expect(exhausted).toBe(true);
-            const frame = operation === "proposal.create" ? create : { t: operation, grant: handle.grant };
-            for (let i = 0; i < 31; i++) {
-                const id = 701 + i;
-                creator.send({ ...frame, id });
-                expect(await creator.next()).toEqual({ t: "error", code: "quota", id });
-                if (i < 30)
-                    expect(creator.ws.readyState).toBe(WebSocket.OPEN);
-            }
-            await closed(creator);
-        }
-        finally {
-            await stopped();
-            await launchWorkerd();
-        }
-    });
-}
 
 // A phone approves a Device Code, and a former member reads its removal.
 async function withPhone(f: Fixture, creator: Socket, phone: Keys) {

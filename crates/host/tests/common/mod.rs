@@ -26,7 +26,24 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-pub const T: Duration = Duration::from_secs(5);
+/// How long something that must happen may take. Long, because a busy machine starts processes
+/// slowly, and a test that passes never waits for it.
+pub const T: Duration = Duration::from_secs(30);
+
+/// `run` says how long the product took, and `limit` how long it may take. A product that takes
+/// too long does so every time; a busy machine does not.
+pub fn in_time(limit: impl Fn() -> Duration, run: impl Fn() -> Duration) {
+    let mut took = vec![];
+    for _ in 0..5 {
+        let limit = limit();
+        let t = run();
+        if t < limit {
+            return;
+        }
+        took.push((t, limit));
+    }
+    panic!("took too long every time (took, limit): {took:?}");
+}
 
 pub fn range(min: u32, max: u32) -> ProtocolRange {
     ProtocolRange { min, max }

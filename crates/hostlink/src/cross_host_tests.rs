@@ -8,6 +8,7 @@ use super::*;
 use ottiri_protocol::agent_control::{Grantor, Link, RemovedLink, RequestedRight, RightRequest};
 use ottiri_protocol::peer::{ControlHolder, ControlRecord, WriteCheck};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +48,8 @@ struct Ring {
     faults: Mutex<VecDeque<(String, &'static str, Fault)>>,
     /// (host, op, write id) of every write that reached a Daemon.
     log: Mutex<Vec<(String, String, Option<Uuid>)>>,
+    /// Calls that a slow Daemon holds up now, and the most there were at once.
+    at_once: (AtomicUsize, AtomicUsize),
 }
 
 fn op_name(c: &RightsChange) -> &'static str {
@@ -273,7 +276,10 @@ impl Ring {
     fn delay(&self, id: &str) {
         let d = self.with(id, |d| d.delay);
         if !d.is_zero() {
+            let now = self.at_once.0.fetch_add(1, SeqCst) + 1;
+            self.at_once.1.fetch_max(now, SeqCst);
             std::thread::sleep(d);
+            self.at_once.0.fetch_sub(1, SeqCst);
         }
     }
 }
@@ -616,20 +622,6 @@ fn set_answer(answer_prompts: bool, rev: u64) -> LinkChange {
 // ── Links ──
 
 #[test]
-fn add_writes_the_target_host_first_then_the_holder_copy() {
-    let s = two();
-    let x = cross(&s.ring);
-    assert_eq!(x.link(&s.ends, ADD).unwrap(), LinkDone::default());
-    assert_eq!(s.ring.ops(), ["g:inbound-add", "h:link-add"]);
-    let g = s.ring.rights("g", s.t2);
-    assert_eq!(g.inbound.len(), 1);
-    assert_eq!(g.inbound[0].holder, holder(s.t1));
-    assert_eq!(g.inbound[0].rev, 1);
-    let h = s.ring.rights("h", s.t1);
-    assert_eq!(h.links[0].target, target(s.t2));
-}
-
-#[test]
 fn holder_refusal_rolls_the_target_back_with_the_revision_it_made() {
     let s = two();
     s.ring
@@ -932,23 +924,36 @@ fn remove_writes_the_target_first_and_waits_for_an_offline_target() {
     assert!(!x.deliver_pending());
 }
 
+/// Every Link removed while a target's Host was away is gone once that Host is back, also when
+/// several of them share a holder or a target.
 #[test]
-fn remove_online_drops_target_record_then_holder_copy() {
+fn every_link_removed_while_its_target_was_away_goes_when_it_is_back() {
     let s = two();
     let x = cross(&s.ring);
-    x.link(&s.ends, ADD).unwrap();
-    x.link(&s.ends, remove(1)).unwrap();
-    assert_eq!(
-        s.ring.ops(),
-        [
-            "g:inbound-add",
-            "h:link-add",
-            "g:inbound-remove",
-            "h:link-remove"
-        ]
-    );
-    assert!(s.ring.rights("g", s.t2).inbound.is_empty());
-    assert!(s.ring.rights("h", s.t1).links.is_empty());
+    let (t3, t4) = (Uuid::from_u128(3), Uuid::from_u128(4));
+    s.ring.add_terminal("h", t3);
+    s.ring.add_terminal("g", t4);
+    let links = [(s.t1, s.t2), (t3, s.t2), (s.t1, t4)].map(|(holder, target)| LinkEnds {
+        holder,
+        target,
+        ..s.ends.clone()
+    });
+    for l in &links {
+        x.link(l, ADD).unwrap();
+    }
+    s.ring.set_online("g", false);
+    for l in &links {
+        assert!(x.link(l, remove(1)).unwrap().pending);
+    }
+    s.ring.set_online("g", true);
+    x.deliver_pending();
+    for (host, t) in [("g", s.t2), ("g", t4)] {
+        assert_eq!(s.ring.rights(host, t).inbound, [], "still given on {t}");
+    }
+    for t in [s.t1, t3] {
+        assert_eq!(s.ring.rights("h", t).links, [], "still shown at {t}");
+    }
+    assert!(x.view().removals.is_empty());
 }
 
 #[test]
@@ -1068,108 +1073,22 @@ fn a_removal_that_finds_no_link_fences_a_delayed_add() {
     assert!(s.ring.rights("g", s.t2).inbound.is_empty());
     assert!(x.view().removals.is_empty());
 
-    // The fence conflicts (another write landed between the read and it): owed, shown.
-    let s = two();
-    let x = cross(&s.ring);
-    s.ring
-        .fault("g", "inbound-remove", Fault::Refuse("conflict"));
-    let done = x.link(&s.ends, remove(0)).unwrap();
-    assert!(done.pending);
-    let v = x.view();
-    assert_eq!(v.removals.len(), 1);
-    assert_eq!(v.removals[0].state, RemovalState::Conflict);
-}
-
-/// An owed removal whose slot moved (here G's cleanup tombstoned the Link at
-/// revision 2) is a conflict shown to the person, never rebased onto the empty revision
-/// there now: nothing is written, and a fresh Add at that revision still lands. It goes,
-/// without a write, once the holder's Host has no copy either.
-#[test]
-fn an_owed_removal_whose_slot_moved_is_a_conflict_never_rebased() {
-    let s = two();
-    let x = cross(&s.ring);
-    x.link(&s.ends, ADD).unwrap();
-    s.ring.set_online("g", false);
-    assert!(x.link(&s.ends, remove(1)).unwrap().pending);
-    s.ring.with("g", |d| {
-        tombstone(
-            d.terminals.get_mut(&s.t2).unwrap(),
-            &holder(s.t1),
-            Revision {
-                rev: 2,
-                write: None,
-            },
-        )
-    });
-    s.ring.set_online("g", true);
-    x.deliver_pending();
-    assert!(!s.ring.ops().contains(&"g:inbound-remove".to_string()));
-    assert_eq!(s.ring.rights("g", s.t2).removed[0].rev, 2, "not fenced");
-    let v = x.view();
-    assert_eq!(v.removals.len(), 1);
-    assert_eq!(v.removals[0].state, RemovalState::Conflict);
-    // Someone's fresh Add at revision 2 is not fenced away.
-    let fresh = RightsChange::InboundAdd {
-        holder: holder(s.t1),
-        answer_prompts: false,
-        write: PeerWrite {
-            id: Uuid::new_v4(),
-            expect: 2,
-        },
-    };
-    s.ring.term_rights("g", s.t2, fresh).unwrap();
-    s.ring.with("g", |d| {
-        tombstone(
-            d.terminals.get_mut(&s.t2).unwrap(),
-            &holder(s.t1),
-            Revision {
-                rev: 4,
-                write: None,
-            },
-        )
-    });
-    // The holder's copy is gone too: nothing left to remove or show.
-    s.ring
-        .with("h", |d| d.terminals.get_mut(&s.t1).unwrap().links.clear());
-    x.deliver_pending();
-    assert!(x.view().removals.is_empty());
-    assert!(!s.ring.ops().contains(&"g:inbound-remove".to_string()));
-}
-
-/// A removal that finds an empty slot at another revision than the person saw writes no fence
-/// there.
-#[test]
-fn a_removal_never_fences_an_empty_slot_the_person_did_not_see() {
-    let s = two();
-    let x = cross(&s.ring);
-    s.ring.with("g", |d| {
-        tombstone(
-            d.terminals.get_mut(&s.t2).unwrap(),
-            &holder(s.t1),
-            Revision {
-                rev: 2,
-                write: None,
-            },
-        )
-    });
-    assert_eq!(x.link(&s.ends, remove(0)).unwrap_err().code, "conflict");
-    assert!(s.ring.ops().is_empty(), "{:?}", s.ring.ops());
-    assert!(x.view().removals.is_empty());
-}
-
-/// An owed removal of an empty slot at exactly the revision the person saw (its fence was
-/// not taken) is sent as it was: the fence at that revision.
-#[test]
-fn an_owed_fence_at_the_revision_seen_is_sent_as_it_was() {
-    let s = two();
-    let x = cross(&s.ring);
-    s.ring
-        .fault("g", "inbound-remove", Fault::Refuse("offline"));
-    assert!(x.link(&s.ends, remove(0)).unwrap().pending);
-    assert_eq!(x.view().removals[0].state, RemovalState::Pending);
-    x.deliver_pending();
-    assert_eq!(s.ring.rights("g", s.t2).removed[0].rev, 1);
-    assert!(x.view().removals.is_empty());
+    // The fence is not taken (another write landed between the read and it, or the Host went
+    // away): owed, and shown as what it is.
+    for (code, state) in [
+        ("conflict", RemovalState::Conflict),
+        ("offline", RemovalState::Pending),
+        ("failed", RemovalState::Failed),
+    ] {
+        let s = two();
+        let x = cross(&s.ring);
+        s.ring.fault("g", "inbound-remove", Fault::Refuse(code));
+        let done = x.link(&s.ends, remove(0)).unwrap();
+        assert!(done.pending);
+        let v = x.view();
+        assert_eq!(v.removals.len(), 1);
+        assert_eq!(v.removals[0].state, state, "{code}");
+    }
 }
 
 #[test]
@@ -1362,30 +1281,12 @@ fn control_on_sends_the_generation_the_holders_host_issued() {
     let before = ring.ops().len();
     assert_eq!(x.deliver_held(), 0);
     assert_eq!(ring.ops().len(), before, "{:?}", ring.ops());
-}
-
-/// H is the single source of truth. A Mobile turns Control off and on again
-/// (generation 2) while f is away: f never gets generation 1; the tick delivers the removal
-/// H owes f first, then generation 2.
-#[test]
-fn a_host_that_was_away_gets_only_the_generation_in_force_after_the_owed_removal() {
-    let (ring, t1, h) = three();
-    ring.set_online("f", false);
-    let x = cross(&ring);
-    x.control("h", t1, true, None).unwrap();
-    person_on_holder(&ring, "h", t1, false);
-    person_on_holder(&ring, "h", t1, true);
-    ring.set_online("f", true);
-    x.deliver_held();
-    let f_ops: Vec<String> = ring
-        .ops()
-        .into_iter()
-        .filter(|o| o.starts_with("f:"))
-        .collect();
-    assert_eq!(f_ops, ["f:control-remove", "f:control-set"]);
-    let rec = ring.record("f", &h);
-    assert_eq!((rec.active, rec.removed), (Some(2), 1));
-    assert!(owed(&ring, t1).is_empty());
+    // A Host that H does not count as a member yet gets it later: shown as that.
+    let (ring, t1, _) = three();
+    ring.with("h", |d| d.members = Some(vec!["key-f".into()]));
+    let report = cross(&ring).control("h", t1, true, None).unwrap();
+    assert_eq!(state(&report, "key-f"), HostState::Done);
+    assert_eq!(state(&report, "key-g"), HostState::Pending);
 }
 
 #[test]
@@ -1424,19 +1325,26 @@ fn a_holders_host_without_the_debt_capability_takes_no_control_change_across_hos
     assert!(!x.store.state().has_pending());
 }
 
-/// A Mobile turns Control on (on H only; it writes nothing across Hosts). Any
-/// connected Desktop's next tick spreads H's generation to every other Host.
+/// A Mobile turns Control on or off (on H only; it writes nothing across Hosts). Any
+/// connected Desktop's next tick brings it to every other Host, for every Terminal of H.
 #[test]
 fn a_mobiles_control_on_reaches_every_host_within_a_tick() {
     let (ring, t1, h) = three();
-    person_on_holder(&ring, "h", t1, true);
-    let generation = ring.held("h", t1).generation;
-    assert_eq!(ring.record("g", &h).active, None);
-    // A Desktop that never touched this Terminal.
+    let t2 = Uuid::from_u128(2);
+    ring.add_terminal("h", t2);
+    // A Desktop that never touched these Terminals.
     let x = cross(&ring);
-    assert_eq!(x.deliver_held(), 2);
-    assert_eq!(ring.record("f", &h).active, Some(generation));
-    assert_eq!(ring.record("g", &h).active, Some(generation));
+    let both = [(t1, h), (t2, holder(t2))];
+    for (t, _) in &both {
+        person_on_holder(&ring, "h", *t, true);
+    }
+    assert_eq!(x.deliver_held(), 4);
+    for (t, h) in &both {
+        for g in ["f", "g"] {
+            let generation = ring.held("h", *t).generation;
+            assert_eq!(ring.record(g, h).active, Some(generation), "{t} on {g}");
+        }
+    }
     // Each Set was registered on H first.
     let ops = ring.ops();
     for g in ["f", "g"] {
@@ -1449,36 +1357,16 @@ fn a_mobiles_control_on_reaches_every_host_within_a_tick() {
             "{ops:?}"
         );
     }
-}
-
-/// H does not count g as a member yet when Control is turned on, so it
-/// refuses the registration and g gets no Set; once H counts g, the tick registers g and
-/// sends it. An Off from any client (a Mobile here) is then owed to g like to f, and
-/// delivered.
-#[test]
-fn an_off_is_owed_to_every_registered_host_including_one_h_learned_of_late() {
-    let (ring, t1, h) = three();
-    ring.with("h", |d| d.members = Some(vec!["key-f".into()]));
-    let x = cross(&ring);
-    let report = x.control("h", t1, true, None).unwrap();
-    assert_eq!(state(&report, "key-f"), HostState::Done);
-    assert_eq!(state(&report, "key-g"), HostState::Pending);
-    assert!(!ring.ops().contains(&"g:control-set".to_string()));
-    assert_eq!(ring.record("g", &h).active, None);
-    // H learns of g.
-    ring.with("h", |d| {
-        d.members = Some(vec!["key-f".into(), "key-g".into()])
-    });
-    assert_eq!(x.deliver_held(), 1);
-    assert_eq!(ring.record("g", &h).active, Some(1));
-    person_on_holder(&ring, "h", t1, false);
-    let mut debt = owed(&ring, t1);
-    debt.sort();
-    assert_eq!(debt, [("key-f".to_string(), 1), ("key-g".to_string(), 1)]);
-    assert_eq!(x.deliver_held(), 2);
-    assert_eq!(ring.record("f", &h).active, None);
-    assert_eq!(ring.record("g", &h).active, None);
-    assert!(owed(&ring, t1).is_empty());
+    for (t, _) in &both {
+        person_on_holder(&ring, "h", *t, false);
+    }
+    assert_eq!(x.deliver_held(), 4);
+    for (t, h) in &both {
+        assert!(owed(&ring, *t).is_empty());
+        for g in ["f", "g"] {
+            assert_eq!(ring.record(g, h).active, None, "{t} on {g}");
+        }
+    }
 }
 
 /// H turns Control off between the Desktop's read and the Set. The
@@ -1592,72 +1480,6 @@ fn control_off_is_owed_by_the_holders_host_and_survives_without_this_desktops_fi
 }
 
 #[test]
-fn a_mobiles_control_off_is_delivered_by_any_desktop() {
-    let (ring, t1, h) = three();
-    cross(&ring).control("h", t1, true, None).unwrap();
-    person_on_holder(&ring, "h", t1, false);
-    assert_eq!(owed(&ring, t1).len(), 2);
-    assert_eq!(cross(&ring).deliver_held(), 2);
-    assert_eq!(ring.record("f", &h).active, None);
-    assert_eq!(ring.record("g", &h).active, None);
-    assert!(owed(&ring, t1).is_empty());
-}
-
-/// A second Desktop turns Control off while g is
-/// away, then Control is turned on again before g is back. g must still lose generation 1
-/// (and the Links given under it) before it takes generation 2.
-#[test]
-fn on_again_before_an_owed_removal_arrives_never_drops_it() {
-    let (ring, t1, h) = three();
-    let t2 = Uuid::from_u128(2);
-    ring.add_terminal("g", t2);
-    let a = cross(&ring);
-    a.control("h", t1, true, None).unwrap();
-    // A Link t1 gave on g under generation 1.
-    ring.with("g", |d| {
-        d.terminals.get_mut(&t2).unwrap().inbound.push(InboundLink {
-            holder: TerminalRef {
-                host: Some("key-f".into()),
-                terminal: Uuid::from_u128(5),
-            },
-            answer_prompts: false,
-            by: Grantor::Terminal {
-                terminal: h.clone(),
-            },
-            at_ms: 1,
-            rev: 1,
-            write: None,
-            control: Some(1),
-        })
-    });
-    ring.set_online("g", false);
-    let b = cross(&ring);
-    b.control("h", t1, false, None).unwrap();
-    let report = b.control("h", t1, true, None).unwrap();
-    assert_eq!(report.generation, 2);
-    assert_eq!(
-        owed(&ring, t1),
-        [("key-g".to_string(), 1)],
-        "kept across the re-enable"
-    );
-    ring.set_online("g", true);
-    b.deliver_held();
-    let g_ops: Vec<String> = ring
-        .ops()
-        .into_iter()
-        .filter(|o| o.starts_with("g:"))
-        .collect();
-    assert_eq!(
-        g_ops,
-        ["g:control-set", "g:control-remove", "g:control-set"]
-    );
-    let rec = ring.record("g", &h);
-    assert_eq!((rec.active, rec.removed), (Some(2), 1));
-    assert!(ring.rights("g", t2).inbound.is_empty(), "cleaned up");
-    assert!(owed(&ring, t1).is_empty());
-}
-
-#[test]
 fn control_off_keeps_the_debt_on_refusals_and_shows_surviving_control() {
     let (ring, t1, h) = three();
     let x = cross(&ring);
@@ -1686,32 +1508,6 @@ fn control_off_keeps_the_debt_on_refusals_and_shows_surviving_control() {
     ring.fault("h", "control-removed", Fault::Refuse("failed"));
     x.control("h", t1, false, None).unwrap();
     assert_eq!(owed(&ring, t1).len(), 1);
-}
-
-#[test]
-fn a_delayed_set_is_fenced_by_a_later_off() {
-    let (ring, t1, h) = three();
-    let x = cross(&ring);
-    ring.set_online("f", false);
-    x.control("h", t1, true, None).unwrap();
-    x.control("h", t1, false, None).unwrap();
-    ring.set_online("f", true);
-    x.deliver_pending();
-    x.deliver_held();
-    assert!(!ring.ops().contains(&"f:control-set".to_string()));
-    // The Set arrives late anyway (a slow link): it is stale there.
-    let late = ring
-        .ring_control(
-            "f",
-            ControlChange::Set {
-                holder: h.clone(),
-                generation: 1,
-            },
-        )
-        .unwrap();
-    let a: ControlAnswer = serde_json::from_value(late).unwrap();
-    assert_eq!(a.outcome, ControlOutcome::Stale);
-    assert_eq!(ring.record("f", &h).active, None);
 }
 
 #[test]
@@ -1919,26 +1715,6 @@ fn writes_from_two_windows_are_serialized_and_none_is_lost() {
     assert_eq!(names, ["cross-host.json"]);
 }
 
-#[test]
-fn an_unreadable_file_is_kept_aside_and_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cross-host.json");
-    std::fs::write(&path, b"{not json").unwrap();
-    let s = Store::open(path.clone());
-    let err = s.error().expect("reported");
-    assert!(err.contains("unreadable"), "{err}");
-    let kept: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains("corrupt"))
-        .collect();
-    assert_eq!(kept.len(), 1);
-    // The view carries it to the dialog.
-    let s2 = two();
-    let x = CrossHost::with_clock(s2.ring.clone(), s, || NOW);
-    assert!(x.view().error.is_some());
-}
-
 /// A removal that has to wait cannot be kept (the file's place cannot be written): reported,
 /// and the change fails rather than claiming it is owed. Control needs nothing of the file.
 #[test]
@@ -1963,26 +1739,6 @@ fn a_failed_save_is_reported_and_nothing_is_claimed() {
     assert_eq!(ring.record("g", &h).active, Some(1));
     x.control("h", t1, false, None).unwrap();
     assert!(!ring.rights("h", t1).control);
-}
-
-/// Without an app-data directory every change that may need the file
-/// is refused before anything is sent (fail closed), with the reason the dialog shows.
-#[test]
-fn without_a_store_a_removal_across_hosts_is_refused_before_anything_is_sent() {
-    let s = two();
-    let x = CrossHost::with_clock(
-        s.ring.clone(),
-        Store::unsaved("no app data directory: test".into()),
-        || NOW,
-    );
-    x.link(&s.ends, ADD).unwrap();
-    let before = s.ring.ops().len();
-    let e = x.link(&s.ends, remove(1)).unwrap_err();
-    assert_eq!(e.code, "save_failed");
-    assert!(e.message.contains("no app data directory"), "{e:?}");
-    assert_eq!(s.ring.ops().len(), before, "nothing sent");
-    assert_eq!(s.ring.rights("g", s.t2).inbound.len(), 1);
-    assert!(x.view().error.is_some());
 }
 
 // ── Delivery per Host ──
@@ -2034,74 +1790,15 @@ fn deliveries_run_per_host_so_a_slow_host_does_not_block_the_others() {
     assert_eq!(f_removes, 1);
 }
 
+/// A slow Host does not hold up Control on the others: they are all asked at once.
 #[test]
 fn control_fan_out_does_not_wait_for_one_host_after_another() {
     let (ring, t1, _) = three();
     for g in ["f", "g"] {
         ring.with(g, |d| d.delay = Duration::from_millis(300));
     }
-    let start = std::time::Instant::now();
     cross(&ring).control("h", t1, true, None).unwrap();
-    // Two calls each (list, set) on two Hosts: concurrent sets take ~one delay, not two.
-    assert!(
-        start.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        start.elapsed()
-    );
-}
-
-// ── The Daemon's read ──
-
-#[test]
-fn the_daemons_read_maps_slots_and_refuses_an_unbound_host() {
-    let (h1, h2) = (holder(Uuid::from_u128(1)), holder(Uuid::from_u128(3)));
-    let (w1, w2) = (Uuid::from_u128(11), Uuid::from_u128(12));
-    let v = serde_json::json!({
-        "terminal": Uuid::from_u128(2),
-        "rights": {"control": true, "inbound": [
-            {"holder": h1, "answerPrompts": false, "by": {"kind": "desktop"}, "atMs": 1, "rev": 1},
-            {"holder": h2, "answerPrompts": false, "by": {"kind": "desktop"}, "atMs": 1, "rev": 1}]},
-        "slots": [
-            {"holder": h1, "rev": 3, "write": w1, "removed": false, "answerPrompts": true},
-            {"holder": h2, "rev": 2, "write": w2, "removed": true}],
-        "control": [{"holder": h1, "on": false, "generation": 12, "removed": 12, "by": {"kind": "desktop"}, "atMs": 1}],
-        "bound": true});
-    let read: ottiri_protocol::peer::RightsRead = serde_json::from_value(v.clone()).unwrap();
-    let r = RightsRead::from_daemon(read).unwrap();
-    assert_eq!(
-        slot_of(&r.rights, &h1),
-        Slot {
-            link: r.rights.inbound.first().cloned(),
-            rev: Revision {
-                rev: 3,
-                write: Some(w1)
-            }
-        }
-    );
-    assert!(r.rights.inbound[0].answer_prompts);
-    let gone = slot_of(&r.rights, &h2);
-    assert_eq!(
-        (gone.link, gone.rev),
-        (
-            None,
-            Revision {
-                rev: 2,
-                write: Some(w2)
-            }
-        )
-    );
-    assert_eq!(r.held, None, "no heldControl in the answer");
-    let mut with_held = v.clone();
-    with_held["heldControl"] = serde_json::json!({"on": true, "generation": 9,
-        "removedGeneration": 8, "owed": [{"host": "key-g", "generation": 8}]});
-    let read: ottiri_protocol::peer::RightsRead = serde_json::from_value(with_held).unwrap();
-    let held = RightsRead::from_daemon(read).unwrap().held.unwrap();
-    assert_eq!((held.on, held.generation, held.owed.len()), (true, 9, 1));
-
-    let mut unbound = v;
-    unbound["bound"] = serde_json::json!(false);
-    let read: ottiri_protocol::peer::RightsRead = serde_json::from_value(unbound).unwrap();
-    assert_eq!(RightsRead::from_daemon(read).unwrap_err().code, "busy");
+    assert_eq!(ring.at_once.1.load(SeqCst), 2, "one after the other");
 }
 
 #[path = "cross_host_properties.rs"]

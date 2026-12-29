@@ -105,6 +105,29 @@ proptest! {
         prop_assert_eq!(short.as_deref(), named.map(|n| n.1.as_str()));
     }
 
+    /// The usage limits shown are those of the newest session that has some, as it last wrote
+    /// them: old figures never stand for today's.
+    #[test]
+    fn the_newest_known_limits_are_shown(
+        files in proptest::collection::hash_map(0u64..1000, (0usize..4, 0u32..100, 0u32..100), 0..8),
+    ) {
+        let fx = Fixture::new();
+        for (at, (kind, before, pct)) in &files {
+            let count = |pct: &u32| json!({"type": "event_msg", "payload": {"type": "token_count",
+                "rate_limits": {"primary": {"used_percent": pct, "window_minutes": 300}}}});
+            let lines = match kind {
+                0 | 1 => vec![meta(), count(before), count(pct), line(Speaker::User, "hi", true)],
+                2 => vec![meta(), json!({"type": "event_msg", "payload": {"type": "token_count"}})],
+                _ => vec![meta()],
+            };
+            let path = fx.write_jsonl(format!("home/.codex/sessions/2026/01/01/r{at}.jsonl"), &lines);
+            fx.set_mtime(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + at));
+        }
+        let shown = get_codex_usage(&fx.ctx()).primary.and_then(|p| p.used_percent);
+        let want = files.iter().filter(|f| f.1 .0 < 2).max_by_key(|f| f.0);
+        prop_assert_eq!(shown, want.map(|w| f64::from(w.1 .2)));
+    }
+
     /// Bug: hundreds of megabytes of Codex history were parsed again on every change of a status.
     /// A file with the same time and length is not read again; any other is.
     #[test]

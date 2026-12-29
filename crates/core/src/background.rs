@@ -646,7 +646,12 @@ mod tests {
         assert!(w.works(), "however long it takes");
         see(&mut w, "a", GONE, t0 + Duration::from_secs(3001));
         assert!(w.works(), "the agent may go on now");
-        see(&mut w, "a", GONE, t0 + Duration::from_secs(3001) + WAKES);
+        // Seen again, it runs: how long it was gone before does not count.
+        see(&mut w, "a", RUNS, t0 + Duration::from_secs(3002));
+        let gone = t0 + Duration::from_secs(3002) + WAKES;
+        see(&mut w, "a", GONE, gone);
+        assert!(w.works(), "it is gone only now");
+        see(&mut w, "a", GONE, gone + WAKES);
         assert!(!w.works());
         assert_eq!(w.shown(), None);
     }

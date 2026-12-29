@@ -3311,6 +3311,25 @@ pub(crate) mod tests {
         create(&ring);
         let v = ring.view();
         assert!(v.enabled && v.problem.is_none());
+        // What could not be read is still there: it may be all that is left of the old identity.
+        let kept = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| std::fs::read(e.unwrap().path()).ok())
+                .filter(|b| b.starts_with(b"{\"v\":1,\"signSe") && !b.ends_with(b"}"))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            kept().into_iter().collect::<Vec<_>>(),
+            [b"{\"v\":1,\"signSe"]
+        );
+        // Two of them, one millisecond apart: neither takes the other's place.
+        for ms in [1, 2] {
+            let bad = dir.join(format!("ring.json.bad-179000000000{ms}"));
+            std::fs::write(bad, format!("{{\"v\":1,\"signSeed{ms}")).unwrap();
+        }
+        ring.store.clear_moved_aside().unwrap();
+        assert_eq!(kept().len(), 3);
         ring.quit();
     }
 

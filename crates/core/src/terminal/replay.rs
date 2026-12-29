@@ -141,30 +141,10 @@ mod properties;
 mod tests {
     use super::*;
 
-    fn with(r: &[u8]) -> Vec<u8> {
-        let mut v = RESET.to_vec();
-        v.extend_from_slice(r);
-        v
-    }
-
     fn screen(bytes: &[u8]) -> vt100::Parser {
         let mut p = vt100::Parser::new(24, 80, 0);
         p.process(bytes);
         p
-    }
-
-    #[test]
-    fn evicted_enable_and_short_tail_preserve_paste_mode() {
-        for cap in [32, 256] {
-            let mut b = ReplayBuffer::new(cap);
-            b.push(b"\x1b[?2004h");
-            b.push(b"discarded line 00000000000000000000000000000000000000000000000000000000000000000000\nkept");
-            for snap in [b.snapshot(), b.snapshot_tail(16)] {
-                assert!(screen(&snap).screen().bracketed_paste());
-                assert!(snap.ends_with(b"kept"));
-                assert!(snap.len() <= RESET.len() + 8 + cap);
-            }
-        }
     }
 
     #[test]
@@ -233,135 +213,5 @@ mod tests {
                 enabled
             );
         }
-    }
-
-    #[test]
-    fn decstr_clears_paste_mode_before_eviction_and_short_tail() {
-        // xterm 5.5 softReset resets DEC2004; vt100 does not implement DECSTR, so
-        // check tracked state and exact replay bytes against xterm's disabled default.
-        let mut b = ReplayBuffer::new(32);
-        b.push(BRACKETED_PASTE_ENABLE);
-        for chunk in [b"\x1b".as_slice(), b"[", b"!"] {
-            b.push(chunk);
-            assert!(b.bracketed_paste());
-        }
-        b.push(b"p");
-        assert!(!b.bracketed_paste());
-        // The short tail loses both original controls even without buffer eviction.
-        b.push(b"discarded\nkept");
-        assert_eq!(b.snapshot_tail(8), with(b"kept"));
-        // Eviction must not resurrect the preceding enable either.
-        b.push(&[b'x'; 64]);
-        b.push(b"\nkept");
-        assert_eq!(b.snapshot(), with(b"kept"));
-        assert_eq!(b.snapshot_tail(8), with(b"kept"));
-        b.push(BRACKETED_PASTE_ENABLE);
-        assert!(b.bracketed_paste());
-    }
-
-    #[test]
-    fn large_single_write_observes_enable_before_eviction() {
-        let mut b = ReplayBuffer::new(16);
-        let mut bytes = b"\x1b[?2004h".to_vec();
-        bytes.extend_from_slice(&[b'x'; 128]);
-        bytes.extend_from_slice(b"\nkept");
-        b.push(&bytes);
-        assert!(screen(&b.snapshot()).screen().bracketed_paste());
-        assert_eq!(b.len(), 16);
-    }
-
-    #[test]
-    fn untruncated_is_whole_with_reset() {
-        let mut b = ReplayBuffer::new(64);
-        b.push(b"a\nb");
-        assert_eq!(b.snapshot(), with(b"a\nb"));
-    }
-
-    #[test]
-    fn truncated_starts_after_newline() {
-        let mut b = ReplayBuffer::new(8);
-        b.push(b"xx\x1b[31mAB\nCD");
-        assert_eq!(b.snapshot(), with(b"CD"));
-    }
-
-    #[test]
-    fn truncated_no_newline_starts_at_esc() {
-        let mut b = ReplayBuffer::new(8);
-        b.push(b"zz");
-        b.push(b"\x1b[2Jqqqq");
-        assert_eq!(b.snapshot(), with(b"\x1b[2Jqqqq"));
-    }
-
-    #[test]
-    fn truncated_nothing_safe() {
-        let mut b = ReplayBuffer::new(4);
-        b.push(b"abcdefgh");
-        assert_eq!(b.snapshot(), RESET);
-    }
-
-    #[test]
-    fn capacity_never_exceeded() {
-        let cap = 2 * 1024 * 1024;
-        let mut b = ReplayBuffer::new(cap);
-        let mut all = Vec::new();
-        // Deterministic pseudo-random chunk sizes (xorshift).
-        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut n: u8 = 0;
-        while all.len() < 10 * 1024 * 1024 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let len = (x % 100_000) as usize + 1;
-            let chunk: Vec<u8> = (0..len)
-                .map(|_| {
-                    n = n.wrapping_add(1);
-                    n
-                })
-                .collect();
-            b.push(&chunk);
-            all.extend_from_slice(&chunk);
-            assert!(b.len() <= cap);
-        }
-        let tail: Vec<u8> = b.buf.iter().copied().collect();
-        assert_eq!(tail, all[all.len() - cap..]);
-    }
-
-    #[test]
-    fn chunk_larger_than_cap() {
-        let mut b = ReplayBuffer::new(4);
-        b.push(b"0123456789ab");
-        assert_eq!(b.buf.iter().copied().collect::<Vec<_>>(), b"89ab");
-        assert!(b.truncated);
-    }
-
-    #[test]
-    fn snapshot_tail_caps_and_cuts_at_newline() {
-        let mut b = ReplayBuffer::new(64);
-        b.push(b"line one\nline two\nline three");
-        // Fits: the same as the full snapshot.
-        assert_eq!(b.snapshot_tail(1000), b.snapshot());
-        assert_eq!(b.snapshot_tail(b.len()), b.snapshot());
-        // Cut: after the first newline inside the last 16 bytes ("two\nline three").
-        let t = b.snapshot_tail(16);
-        assert_eq!(t, with(b"line three"));
-        assert!(t.len() <= RESET.len() + 16);
-        // No newline in the window: from its first ESC.
-        let mut b = ReplayBuffer::new(64);
-        b.push(b"aaaa\nbbbb\x1b[1mcccc");
-        assert_eq!(b.snapshot_tail(10), with(b"\x1b[1mcccc"));
-        // Neither: RESET alone.
-        assert_eq!(b.snapshot_tail(4), RESET);
-        // A truncated buffer is cut by the window when it is the tighter bound.
-        let mut b = ReplayBuffer::new(8);
-        b.push(b"xx\nyy\nzzzzzzz");
-        assert_eq!(b.snapshot_tail(100), b.snapshot());
-        assert_eq!(b.snapshot_tail(4), RESET);
-    }
-
-    #[test]
-    fn exact_fill_is_not_truncated() {
-        let mut b = ReplayBuffer::new(4);
-        b.push(b"abcd");
-        assert_eq!(b.snapshot(), with(b"abcd"));
     }
 }

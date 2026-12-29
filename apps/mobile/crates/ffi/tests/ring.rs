@@ -262,6 +262,31 @@ fn keys_unavailable_when_blob_unwrappable_then_reset_and_pair_again() {
         .wait("connected", |s| matches!(s.link, Link::Connected { .. }));
 }
 
+/// Forget says that it is done only when the membership is gone from the phone, and it can be
+/// tried again.
+#[test]
+fn a_forget_that_cannot_delete_says_so() {
+    let w = World::new();
+    let phone = paired(&w);
+    for file in [RING_FILE, DEVICE_FILE] {
+        // Something that cannot be deleted like a file is in its place.
+        let kept = phone.path("kept");
+        std::fs::rename(phone.path(file), &kept).unwrap();
+        std::fs::create_dir(phone.path(file)).unwrap();
+        let said = block_on(phone.h.forget());
+        assert!(
+            matches!(said, Err(FfiError::Storage { .. })),
+            "{file}: {said:?}"
+        );
+        assert_ne!(phone.h.status(), unpaired(), "{file}");
+        std::fs::remove_dir(phone.path(file)).unwrap();
+        std::fs::rename(&kept, phone.path(file)).unwrap();
+    }
+    block_on(phone.h.forget()).expect("forgets");
+    assert_eq!(phone.h.status(), unpaired());
+    assert!(!phone.path(RING_FILE).exists() && !phone.path(DEVICE_FILE).exists());
+}
+
 // ---- Lifecycle ---------------------------------------------------------------------------
 
 #[test]

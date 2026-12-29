@@ -94,7 +94,7 @@ try {
   if (shots) await page.screenshot({ path: join(shots, "refused.png") });
   await tell("accept");
   await page.click("#send");
-  assert.match(JSON.parse(await line()), /^From your Artifact "Test <b>page<\/b>" \(version 1, ottiri:\/\/artifact\/[0-9a-f-]+\):\n\nTake plan B, but later$/);
+  assert.match(JSON.parse(await line()), /^From your Artifact "Test <b>page<\/b>" \(version 1, https:\/\/ottiri\.com\/artifact\/[0-9a-f-]+\):\n\nTake plan B, but later$/);
   // What the page offered meanwhile is taken only on request.
   await page.waitForFunction(() => document.getElementById('note').textContent === 'Sent.', null, { timeout: 6000 });
   assert.equal(await page.inputValue("#text"), "");
@@ -143,8 +143,17 @@ try {
   assert.equal(await page.textContent("#news"), "New version");
   assert.equal(await page.textContent("#version"), "Version 1");
   if (shots) await page.screenshot({ path: join(shots, "new-version.png") });
+  // What the old version offered still says so when it is sent from beside the new one.
+  await frame.click("#yes");
+  await frame.click("#odd");
   await page.click("#reload");
   await page.waitForFunction(() => document.getElementById('version').textContent === 'Version 2');
+  await page.click("#other");
+  await page.waitForTimeout(700);
+  await page.click("#send");
+  assert.match(JSON.parse(await line()), /\(version 1, .*\n\nabcd$/);
+  await page.waitForFunction(() => document.getElementById('note').textContent === 'Sent.', null, { timeout: 6000 });
+  await page.click("#close");
   assert.equal(await page.isVisible("#reload"), false);
   await page.setViewportSize({ width: 360, height: 640 });
   await (await (await page.$("iframe")).contentFrame()).click("#yes");

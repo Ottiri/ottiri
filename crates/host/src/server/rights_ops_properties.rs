@@ -246,7 +246,7 @@ proptest! {
     /// sent.
     #[test]
     fn a_lost_message_is_told_from_an_unknown_one(
-        sent in prop::collection::vec(0usize..3, 1..6), other in any::<u128>(),
+        sent in prop::collection::vec(0usize..3, 1..6), other in any::<u128>(), bit in 0u32..128,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("attribution.json");
@@ -260,10 +260,18 @@ proptest! {
             }
             replies.push((mint_reply(ops.run_tag(), |d| a.reply_mac(d)), starts));
         }
+        let ids: std::collections::HashSet<Uuid> = replies.iter().map(|(r, _)| *r).collect();
+        prop_assert_eq!(ids.len(), replies.len(), "one id for two messages");
+        let another = Attribution::load(None);
         for (r, at) in replies {
             let e = ops.unknown_reply(r, |d| a.reply_mac(d), "m".into());
             prop_assert_eq!(e.code == ErrorCode::ReplyLost, at < starts);
-            prop_assert_eq!(r.get_version_num(), 4);
+            prop_assert_eq!((r.get_version_num(), r.get_variant()), (4, uuid::Variant::RFC4122));
+            // Another Daemon gave it, or nobody did: that one never says it was lost.
+            for (r, by) in [(r, &another), (Uuid::from_u128(r.as_u128() ^ 1 << bit), &a)] {
+                let e = ops.unknown_reply(r, |d| by.reply_mac(d), "m".into());
+                prop_assert_eq!((e.code, e.message.as_str()), (ErrorCode::UnknownReply, "m"));
+            }
         }
         let e = ops.unknown_reply(Uuid::from_u128(other), |d| a.reply_mac(d), "m".into());
         prop_assert_eq!(e.code, ErrorCode::UnknownReply);
@@ -294,31 +302,57 @@ proptest! {
         }
     }
 
-    /// Bug: an agent could start another with any parameter, among them those that skip every
-    /// permission question. Only the model and the effort can be set.
+    /// An agent starts another with a model and an effort of its choice, and with nothing else:
+    /// no parameter that skips permission questions or changes where the other agent sends its
+    /// work, what it reads or what it runs.
     #[test]
     fn an_agent_sets_only_the_model_and_the_effort(
-        name in prop::sample::select(AGENTS.to_vec()),
-        params in prop::collection::vec(prop_oneof![
-            "--(model|thinking|effort|yolo|dangerously-skip-permissions|config|settings)[= ][a-z0-9.-]{1,8}",
-            "-(m|c|p) [a-z_]{1,12}(=[a-z\"]{1,8})?",
-            "-c model_reasoning_effort=[a-z]{3,6}",
-            "--model [a-z]{1,4} --[a-z-]{1,20}",
-            "[a-z ;$`'-]{0,16}",
-        ], 1..4),
+        value in "[a-z0-9][a-z0-9._:/-]{0,12}",
+        noise in "[a-z ;$`'-]{0,16}",
     ) {
-        if check_allowed_params(name, &params).is_ok() {
-            for p in &params {
-                let p = p.trim();
-                let option = p.split(['=', ' ']).next().unwrap();
-                let known = ["--model", "-m"].contains(&option)
-                    || (name == "pi" && option == "--thinking")
-                    || (name == "codex" && ["-c ", "--config "].iter()
-                        .any(|c| p.starts_with(&format!("{c}model_reasoning_effort="))));
-                prop_assert!(known, "{name}: {p}");
-                prop_assert!(p.split_whitespace().count() <= 2, "{p}");
-                prop_assert!(!p.contains([';', '$', '`']), "{p}");
+        let can = |agent: &str, option: &str| match agent {
+            "claude" | "cursor" => option == "--model",
+            "codex" => ["--model", "-m", "-c model_reasoning_effort", "--config model_reasoning_effort"].contains(&option),
+            "pi" => ["--model", "--thinking"].contains(&option),
+            "opencode" => ["--model", "-m"].contains(&option),
+            _ => false,
+        };
+        let ok = |agent: &str, p: String| check_allowed_params(agent, &[p]).is_ok();
+        for (agent, effort) in [("codex", "-c model_reasoning_effort=high"), ("pi", "--thinking high")] {
+            let both = [format!("--model {value}"), effort.to_string()];
+            prop_assert!(check_allowed_params(agent, &both).is_ok(), "{} {:?}", agent, both);
+        }
+        for agent in ["claude", "codex", "pi", "cursor", "opencode", "antigravity"] {
+            for option in [
+                "--model", "-m", "--thinking", "-c model_reasoning_effort", "--config model_reasoning_effort",
+                // Close to those, and every one of them does something else.
+                "--models", "--model-provider", "--mode", "-c model_provider", "-c model_instructions_file",
+                "--config model_providers.x.base_url", "-c model", "-c sandbox_mode", "-c approval_policy",
+                "-c notify", "--dangerously-skip-permissions", "--yolo", "--permission-mode", "--settings",
+                "--mcp-config", "--append-system-prompt", "--resume", "-p", "--add-dir",
+            ] {
+                let key = option.contains(' ');
+                let allowed = can(agent, option);
+                if !key {
+                    prop_assert_eq!(ok(agent, format!("{option} {value}")), allowed, "{} {} {}", agent, option, value);
+                    prop_assert!(!ok(agent, option.into()), "{} {} alone", agent, option);
+                }
+                if key || option.starts_with("--") {
+                    prop_assert_eq!(ok(agent, format!("{option}={value}")), allowed, "{} {}={}", agent, option, value);
+                }
+                // Nothing rides along, neither in the same parameter nor in the next one.
+                let sep = if key { '=' } else { ' ' };
+                for more in [" --yolo", " x", ";x", "$(x)", "`x`"] {
+                    prop_assert!(!ok(agent, format!("{option}{sep}{value}{more}")), "{} {} {}{}", agent, option, value, more);
+                    if !key && option.starts_with("--") {
+                        prop_assert!(!ok(agent, format!("{option}={value}{more}")), "{} {}={}{}", agent, option, value, more);
+                    }
+                }
+                prop_assert!(!ok(agent, format!("{option}{sep}{}", value.repeat(101))), "{} {} without an end", agent, option);
+                let two = [format!("{option}{sep}{value}"), "--yolo".to_string()];
+                prop_assert!(check_allowed_params(agent, &two).is_err(), "{} {:?}", agent, two);
             }
+            prop_assert!(!ok(agent, noise.clone()), "{} {}", agent, noise);
         }
     }
 

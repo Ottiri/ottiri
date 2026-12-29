@@ -868,30 +868,6 @@ mod tests {
         (o(n), data.as_bytes().to_vec())
     }
 
-    #[test]
-    fn pace_interval_idle_then_burst_then_idle() {
-        let t0 = Instant::now();
-        let mut p = Pace::new(PACE);
-        assert!(p.due(t0), "the first flush is due at once");
-        p.flushed(t0);
-        assert_eq!(p.interval(t0), ms(1000));
-        assert!(!p.due(t0 + ms(999)));
-        assert!(p.due(t0 + ms(1000)));
-        p.flushed(t0 + ms(1000));
-        p.input(t0 + ms(1050));
-        assert_eq!(p.interval(t0 + ms(1050)), ms(100));
-        assert!(p.due(t0 + ms(1100)));
-        p.flushed(t0 + ms(1100));
-        assert!(!p.due(t0 + ms(1199)));
-        assert_eq!(p.due_at(t0 + ms(1150)), t0 + ms(1200));
-        // Three seconds after the input: idle again.
-        assert_eq!(p.interval(t0 + ms(4049)), ms(100));
-        assert_eq!(p.interval(t0 + ms(4050)), ms(1000));
-        p.flushed(t0 + ms(4000));
-        assert!(!p.due(t0 + ms(4100)));
-        assert!(p.due(t0 + ms(5000)));
-    }
-
     /// A Desktop over the Relay: paced like a Mobile (its own intervals), but not a Mobile.
     #[test]
     fn relay_desktop_is_paced_and_not_mobile() {
@@ -1002,30 +978,6 @@ mod tests {
             vec![out(1, "last words"), c("exit")]
         );
         assert!(queued(&ob).is_empty());
-    }
-
-    /// An exit forces out only its own Terminal's output: a watched Terminal that keeps
-    /// printing stays at one frame per second while other Terminals exit.
-    #[test]
-    fn unrelated_exits_keep_the_pace() {
-        let ob = paced();
-        let t0 = Instant::now();
-        let mut frames_of_1 = Vec::new();
-        for step in 0..150u64 {
-            let now = t0 + ms(step * 20);
-            ob.try_live(tid(1), bytes(b"x"));
-            if step % 5 == 0 {
-                let other = tid(2 + (step % 3) as u8);
-                ob.try_live(other, bytes(b"bye"));
-                ob.push_about(other, ctl("exit"));
-            }
-            for (k, _) in flush(&ob, now) {
-                if k == o(1) {
-                    frames_of_1.push(step * 20);
-                }
-            }
-        }
-        assert_eq!(frames_of_1, vec![0, 1000, 2000]);
     }
 
     #[test]

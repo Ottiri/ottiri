@@ -18,15 +18,21 @@ jest.mock('../../modules/ottiri-push/src', () => ({ __esModule: true, default: n
 
 import {
   ChatEvent,
+  ChatItemView,
   ChatSenderView,
   FfiError,
   GrantorView,
+  HostSession,
+  Link,
   RequestStateView,
   RequestedRightView,
   OutcomeStateView,
+  PresenceView,
+  PushHostState,
   RightsChangeView,
+  RosterRole,
 } from '../../modules/ottiri-ffi/src/generated/ottiri_ffi';
-import { chatEvent, chatSender, createNativeRingClient, failure, rights, rightsChange } from '../ring/native';
+import { chatEvent, chatSender, createNativeRingClient, failure, rights, rightsChange, snapshot } from '../ring/native';
 import { RingError, type RightsChange } from '../ring/types';
 import { lockGuardedClient } from '../security/lockedClient';
 
@@ -100,6 +106,35 @@ it('senders and the agent-send event convert', () => {
   expect(chatEvent(new ChatEvent.AgentSend({ reply: 'r1', from: new ChatSenderView.OtherAgent(), leftInInput: true }))).toEqual({
     kind: 'agent-send', reply: 'r1', from: { kind: 'other-agent' }, leftInInput: true,
   });
+});
+
+// A message another agent sent never reads as the user's own, however it comes in.
+it('a message keeps who sent it', () => {
+  const said = (id: string, from?: InstanceType<typeof ChatSenderView.OtherAgent>) =>
+    ({ id, atMs: undefined, item: new ChatItemView.User({ text: 'yes', truncated: false, from, uncertain: false }) });
+  const entries = [said('mine'), said('agent', new ChatSenderView.OtherAgent())];
+  const events = [
+    new ChatEvent.Reset({ session: 's', entries, hasOlder: false }),
+    new ChatEvent.Append({ entries }),
+    new ChatEvent.Older({ entries, hasOlder: false }),
+  ];
+  for (const e of events) {
+    const got = chatEvent(e) as { entries: { id: string; item: { from?: unknown } }[] };
+    expect(got.entries.map((x) => [x.id, x.item.from])).toEqual([['mine', undefined], ['agent', { kind: 'other-agent' }]]);
+  }
+});
+
+// A right can be taken away also after other news of the computer: the change names the
+// revision of the rights, not of the list.
+it('a change is confirmed against the revision of the rights that were shown', () => {
+  const host = (listRevision: bigint, rightsRevision: bigint) => ({
+    member: { signKey: 'hk', name: 'work', role: RosterRole.Daemon, enrollmentId: 'e1', presence: new PresenceView.Unknown(), isMe: false },
+    session: new HostSession.Ready(), terminals: [], stale: false, sessionEpoch: 3n, listRevision, rightsRevision, push: new PushHostState.Off(),
+  });
+  const s = snapshot({
+    link: new Link.Connected({ limited: false }), members: [], hosts: [host(9n, 4n), host(2n, 7n)], rosterVersion: 1n, relayHosted: false, machines: [],
+  } as never);
+  expect(s.hosts.map((h) => [h.sessionEpoch, h.listRevision, h.rightsRevision])).toEqual([[3, 9, 4], [3, 2, 7]]);
 });
 
 it('the Rights error keeps its code and message', () => {

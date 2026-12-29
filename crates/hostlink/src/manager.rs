@@ -1202,7 +1202,9 @@ pub(crate) mod tests {
         _dir: tempfile::TempDir,
     }
 
-    fn socket_peer(greeting: Vec<u8>, hang_up: bool) -> SocketPeer {
+    /// Greets its first connection with the first of `greetings`, and so on; the last one goes
+    /// to all that follow.
+    fn socket_peer(greetings: Vec<Vec<u8>>, hang_up: bool) -> SocketPeer {
         use std::io::{Read, Write};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.sock");
@@ -1212,8 +1214,8 @@ pub(crate) mod tests {
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(mut s) = s else { return };
-                n.fetch_add(1, Ordering::SeqCst);
-                let _ = s.write_all(&greeting);
+                let nth = n.fetch_add(1, Ordering::SeqCst).min(greetings.len() - 1);
+                let _ = s.write_all(&greetings[nth]);
                 std::thread::spawn(move || {
                     if hang_up {
                         std::thread::sleep(Duration::from_millis(50));
@@ -1253,21 +1255,35 @@ pub(crate) mod tests {
         Manager::new(mc)
     }
 
+    /// A computer whose version does not fit is shown as such. It is tried again by itself: once
+    /// it is updated it is connected, and while it restarts it is no longer called unfit.
     #[test]
-    fn a_daemon_of_another_protocol_is_incompatible() {
-        let peer = socket_peer(greeting(2, 3), false);
+    fn a_daemon_of_another_protocol_is_incompatible_until_it_is_updated() {
+        let peer = socket_peer(vec![greeting(2, 3), vec![], greeting(1, 1)], true);
         let rec = Recorder::new();
         let m = socket_manager(&peer, rec.clone());
         m.configure(vec![test_host("h_aaaaaaaa", "sock")]).unwrap();
         let s = rec.wait_status(|s| s.status == StatusKind::Incompatible);
         assert!(!s.usable());
-        rec.wait_status(|s| s.status == StatusKind::Incompatible && s.next_retry_at.is_some());
+        let s =
+            rec.wait_status(|s| s.status == StatusKind::Incompatible && s.next_retry_at.is_some());
+        assert!(s.incompatible_reason.is_some());
+        let connected = rec.wait_status(|s| s.status == StatusKind::Connected);
+        assert_eq!(connected.incompatible_reason, None);
+        let all = rec.statuses();
+        let fits = all.iter().position(|s| s.status == StatusKind::Connected);
+        let restarts = all[..fits.unwrap()]
+            .iter()
+            .rfind(|s| s.last_error.is_some())
+            .unwrap();
+        assert_eq!(restarts.status, StatusKind::Reconnecting);
+        assert_eq!(restarts.incompatible_reason, None);
         m.shutdown();
     }
 
     #[test]
     fn direct_host_reconnects_after_peer_hangup() {
-        let peer = socket_peer(greeting(1, 1), true);
+        let peer = socket_peer(vec![greeting(1, 1)], true);
         let rec = Recorder::new();
         let m = socket_manager(&peer, rec.clone());
         m.configure(vec![test_host("h_aaaaaaaa", "sock")]).unwrap();
@@ -1300,7 +1316,7 @@ pub(crate) mod tests {
     /// The Local Host is outside the configured list: `configure` neither lists nor stops it.
     #[test]
     fn local_host_survives_configure() {
-        let peer = socket_peer(greeting(1, 1), false);
+        let peer = socket_peer(vec![greeting(1, 1)], false);
         let rec = Recorder::new();
         let m = socket_manager(&peer, rec.clone());
         m.set_local(local_host());
@@ -1327,7 +1343,7 @@ pub(crate) mod tests {
 
     #[test]
     fn local_host_in_snapshot_and_lookup() {
-        let peer = socket_peer(greeting(1, 1), false);
+        let peer = socket_peer(vec![greeting(1, 1)], false);
         let rec = Recorder::new();
         let m = socket_manager(&peer, rec.clone());
         assert!(m.host("local").is_none());
@@ -1343,7 +1359,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shutdown_stops_local() {
-        let peer = socket_peer(greeting(1, 1), false);
+        let peer = socket_peer(vec![greeting(1, 1)], false);
         let rec = Recorder::new();
         let m = socket_manager(&peer, rec.clone());
         m.set_local(local_host());

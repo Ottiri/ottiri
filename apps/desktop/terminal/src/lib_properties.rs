@@ -178,7 +178,8 @@ proptest! {
         session.apply_event(Event::Reset);
         // What failed on the old connection says nothing about this one.
         prop_assert_eq!(session.status(), CONNECTED);
-        session.apply_event(Event::Size(COLS as u16, 5));
+        // The window paints again, also when nothing else comes.
+        prop_assert!(session.apply_event(Event::Size(COLS as u16, 5)));
         session.apply_event(Event::Output(new.clone().into()));
         let (mut fresh, _) = showing(&new);
         prop_assert_eq!(session.lines(), fresh.lines());

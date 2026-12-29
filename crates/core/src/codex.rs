@@ -1104,37 +1104,6 @@ mod tests {
     }
 
     #[test]
-    fn message_reads_both_formats() {
-        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
-        let m = |s: &str| message(&v(s)).map(|m| (m.from, m.text, m.images));
-        assert_eq!(
-            m(
-                r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi","images":["x"]}}"#
-            ),
-            Some((Speaker::User, "hi".into(), 1))
-        );
-        assert_eq!(
-            m(
-                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"yo"}],"phase":"commentary"}}}"#
-            ),
-            Some((Speaker::Agent, "yo".into(), 0))
-        );
-        // The response_item copies, injected context included, are never messages.
-        assert_eq!(
-            m(
-                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>"}]}}"#
-            ),
-            None
-        );
-        assert_eq!(
-            m(
-                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","summary_text":[]}}}"#
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn session_meta_in_reads_first_line_confined() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("sessions");

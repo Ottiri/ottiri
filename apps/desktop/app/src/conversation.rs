@@ -1338,33 +1338,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_turn_is_no_message_of_the_person() {
-        let mut thread = thread(json!([user("1", "go"), agent("2", "fine")]));
-        let mut talk = Talk::default();
-        let id = reply(&mut talk, &thread, "/model x");
-        talk.now(id, ReplyState::Sent);
-        let no = user("3", "[Request interrupted by user for tool use]");
-        thread.apply(update(1, false, json!([no]))).unwrap();
-        let rows = thread.rows("Claude", &Now::default(), &[]);
-        assert_eq!((rows[3].kind, rows[3].who.as_str()), (TalkKind::Note, ""));
-        assert!(rows[3].note == "Stopped by you" && rows[3].look == TalkLook::Plain);
-        // It is not what became of a message that was sent.
-        talk.arrived(&thread, false);
-        assert_eq!(talk.replies.len(), 1);
-    }
-
-    #[test]
-    fn a_text_that_is_too_long_names_the_limit() {
-        let mut talk = Talk {
-            draft: "x".repeat(msg::SUBMIT_MAX_BYTES + 1),
-            ..Default::default()
-        };
-        let why = talk.send(&Thread::default()).unwrap_err();
-        assert!(why.contains("16.1 KB, and 16 KB is the most"), "{why}");
-        assert!(!talk.draft.is_empty());
-    }
-
-    #[test]
     fn a_message_of_another_agent_names_it() {
         let from = json!({"kind": "user", "hostName": "tower"});
         let item = json!({"id": "1", "kind": "user", "text": "From …:\nhello", "from": from});

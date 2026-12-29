@@ -787,22 +787,32 @@ fn declined_and_expired_before_proof_are_not_publication_uncertainty() {
         before,
         "read-only preproof status must not regenerate or rewrite"
     );
-    let expired = Computer::with_ring_config(&relay, |cfg| cfg.pair_ttl = Duration::from_secs(1));
-    assert!(expired
-        .ring
-        .create_computer(&expired.companion(), |p, lease| {
-            while std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                < p.expires_at
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(lease.confirm(&p.proposal_hash).is_err());
-            Err("explicit expired preproof callback".into())
+    // The time runs out while the person decides. A computer so busy that it is over before
+    // the question was asked shows nothing: once more, with more time.
+    let expired = [1, 5, 25]
+        .into_iter()
+        .find_map(|ttl| {
+            let c = Computer::with_ring_config(&relay, |cfg| {
+                cfg.pair_ttl = Duration::from_secs(ttl);
+            });
+            let mut asked = false;
+            let created = c.ring.create_computer(&c.companion(), |p, lease| {
+                asked = true;
+                while std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    < p.expires_at
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(lease.confirm(&p.proposal_hash).is_err());
+                Err("explicit expired preproof callback".into())
+            });
+            assert!(created.is_err());
+            asked.then_some(c)
         })
-        .is_err());
+        .expect("the question was never asked in time");
     assert_eq!(
         expired.ring.adoption_status().unwrap().local.unwrap().state,
         AdoptionRecoveryState::ExpiredBeforeProof

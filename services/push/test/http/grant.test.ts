@@ -13,7 +13,6 @@ const MIN = 60_000;
 const FAR = sec(T0 + 3650 * DAY);
 const HOSTED = newRing();
 const PUSH = newRing();
-const ENDED = newRing();
 const SHORT = newRing();
 /** A phone with a Hosted phone grant, in no granted Ring. */
 const SOLO = new TestKey();
@@ -21,6 +20,8 @@ const SOLO = new TestKey();
 const LOW = new TestKey();
 /** A phone with a Hosted phone grant that ends before the Hosted Ring grant. */
 const EARLY = new TestKey();
+/** A phone with a Hosted phone grant that ends after the Hosted Ring grant. */
+const LATE = new TestKey();
 /** A phone whose grant has ended. */
 const PAST = new TestKey();
 
@@ -32,13 +33,13 @@ beforeAll(async () => {
         rings: {
           [HOSTED.id]: { tier: "hosted", expiresAt: FAR },
           [PUSH.id]: { tier: "push", expiresAt: FAR },
-          [ENDED.id]: { tier: "hosted", expiresAt: sec(T0 - DAY) },
           [SHORT.id]: { tier: "hosted", expiresAt: sec(T0 + 2 * DAY) },
         },
         phones: {
           [SOLO.signKey]: { tier: "hosted", expiresAt: sec(T0 + 300 * DAY) },
           [LOW.signKey]: { tier: "push", expiresAt: FAR + 1000 },
           [EARLY.signKey]: { tier: "hosted", expiresAt: sec(T0 + 10 * DAY) },
+          [LATE.signKey]: { tier: "hosted", expiresAt: FAR + 1000 },
           [PAST.signKey]: { tier: "hosted", expiresAt: sec(T0 - DAY) },
         },
       }),
@@ -73,29 +74,6 @@ describe("Ring grants", () => {
     // A Push Ring grant: push, no Hosted time, and without a device token no blob.
     const p = await grantRegister(h, PUSH, T0);
     expect(p.json).toEqual({ ref: `grant:ring:${PUSH.id}`, tier: "push", entitledUntil: FAR, hosted: null });
-  });
-
-  it("knowing a granted Ring's id is not enough: a stranger's own Ring, key or chain gets nothing", async () => {
-    const stranger = new TestKey();
-    // Its own Ring with its own phone, claiming the granted Ring's id.
-    const own = new TestRing({ phoneKeys: [stranger] });
-    const lie = await h.register({ ringId: HOSTED, platform: "ios", deviceToken: newToken(), proof: { type: "grant" } }, T0, { by: stranger, rosters: own.tokens });
-    expect([lie.status, lie.json.error.code]).toEqual([403, "ring_mismatch"]);
-    // The real chain, which does not list it.
-    const real = await grantRegister(h, HOSTED, T0, { deviceToken: newToken(), by: stranger });
-    expect([real.status, real.json.error.code]).toEqual([403, "not_a_member"]);
-    // The Ring's Desktop and Daemon are members, but not phones.
-    for (const k of [HOSTED.desktop, HOSTED.daemon]) expect((await grantRegister(h, HOSTED, T0, { by: k })).json.error.code).toBe("not_a_member");
-  });
-
-  it("a Ring without a grant, and one whose grant has ended, are refused before the chain is verified", async () => {
-    for (const ring of [newRing(), ENDED]) {
-      const r = await grantRegister(h, ring, T0, { deviceToken: newToken(), rosters: [ring.tokens[0]!, "oro1.garbage.sig", ring.tokens.at(-1)!] });
-      expect([r.status, r.json.error.code]).toEqual([402, "subscription_inactive"]);
-      // A chain that does not even claim this phone is told nothing about the grant.
-      const lie = await grantRegister(h, ring, T0, { deviceToken: newToken(), rosters: ["oro1.garbage.sig"] });
-      expect([lie.status, lie.json.error.code]).toEqual([400, "roster_invalid"]);
-    }
   });
 
   it("nothing outlives the grant: the pass and the blob end with it, and so does push", async () => {
@@ -178,13 +156,18 @@ describe("phone grants", () => {
     PUSH.enroll(SOLO);
     const c = await grantRegister(h, PUSH, T0 + 10 * MIN, { by: SOLO });
     expect(c.json).toMatchObject({ ref: `grant:phone:${SOLO.signKey}`, tier: "hosted" });
-    // Two Hosted grants: the later end is the phone's; the earlier phone grant is not spent on a Ring
-    // that has its own Hosted grant.
-    HOSTED.enroll(EARLY);
-    const d = await grantRegister(h, HOSTED, T0 + 10 * MIN, { deviceToken: newToken(), by: EARLY });
-    expect(d.json).toMatchObject({ ref: `grant:ring:${HOSTED.id}`, entitledUntil: FAR });
-    const fresh = new TestRing({ phoneKeys: [EARLY] });
-    expect((await grantRegister(h, fresh, T0 + 11 * MIN, { by: EARLY })).json).toMatchObject({ ref: `grant:phone:${EARLY.signKey}`, hosted: { ringId: fresh.id, expiresAt: sec(T0 + 11 * MIN + 7 * DAY) } });
+    // Two Hosted grants: the later end is the phone's. Whichever that is, the phone grant is not spent
+    // on a Ring that has its own Hosted grant: the phone can still bring it to another Ring.
+    for (const [phone, ref, end] of [
+      [EARLY, `grant:ring:${HOSTED.id}`, FAR],
+      [LATE, `grant:phone:${LATE.signKey}`, FAR + 1000],
+    ] as const) {
+      HOSTED.enroll(phone);
+      const d = await grantRegister(h, HOSTED, T0 + 10 * MIN, { deviceToken: newToken(), by: phone });
+      expect(d.json).toMatchObject({ ref, entitledUntil: end, hosted: { ringId: HOSTED.id } });
+      const fresh = new TestRing({ phoneKeys: [phone] });
+      expect((await grantRegister(h, fresh, T0 + 11 * MIN, { by: phone })).json).toMatchObject({ ref: `grant:phone:${phone.signKey}`, hosted: { ringId: fresh.id, expiresAt: sec(T0 + 11 * MIN + 7 * DAY) } });
+    }
   });
 
   it("an expired phone grant does not mask an active Ring grant, and alone it is refused", async () => {

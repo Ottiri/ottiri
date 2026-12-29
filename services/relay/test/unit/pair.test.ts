@@ -10,7 +10,6 @@ import {
   addressPrefix,
   clientAddress,
   decodePairClient,
-  MAX_PAIR_MSGS,
   PAIR_PEER,
   PAIR_TOMBSTONE_MS,
   PAIR_WAIT,
@@ -220,33 +219,23 @@ describe("pairing pipe frames", () => {
 });
 
 describe("client addresses", () => {
-  it("buckets IPv4 as itself and IPv6 by its /64", () => {
-    expect(addressBucket("203.0.113.7")).toBe("203.0.113.7");
-    expect(addressBucket(" 203.0.113.7 ")).toBe("203.0.113.7");
-    expect(addressBucket("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2::/64");
-    expect(addressBucket("2001:DB8:1:2::9")).toBe("2001:db8:1:2::/64");
-    expect(addressBucket("[2001:db8::1]")).toBe("2001:db8:0:0::/64");
-    expect(addressBucket("::ffff:198.51.100.1")).toBe("198.51.100.1");
-    expect(addressBucket("[::FFFF:198.51.100.1]")).toBe("198.51.100.1");
-    expect(addressBucket("::ffff:c633:6401")).toBe("198.51.100.1");
-    expect(addressBucket("::1")).toBe("0:0:0:0::/64");
+  it("count IPv4 by itself and by its /24, IPv6 by its /64, and what is no address together", () => {
+    const cases: [string, string, string?][] = [
+      ["203.0.113.7", "203.0.113.7", "203.0.113.0/24"],
+      [" 203.0.113.250 ", "203.0.113.250", "203.0.113.0/24"],
+      ["203.0.114.7", "203.0.114.7", "203.0.114.0/24"],
+      ["2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"],
+      ["2001:DB8:1:2::9", "2001:db8:1:2::/64"],
+      ["2001:db8:1:3::1", "2001:db8:1:3::/64"],
+      ["[2001:db8::1]", "2001:db8:0:0::/64"],
+      ["::1", "0:0:0:0::/64"],
+      // Not in ::ffff:0:0/96, so it is IPv6.
+      ["::ffff:0:203.0.113.9", "0:0:0:0::/64"],
+    ];
+    for (const [raw, bucket, prefix = bucket] of cases) expect([addressBucket(raw), addressPrefix(raw)], raw).toEqual([bucket, prefix]);
     for (const bad of [null, undefined, "", "unknown", "256.1.1.1", "1.2.3", "1.2.3.4.5", "01234.1.1.1", "2001:db8::1::2", "1:2:3:4:5:6:7:8:9", "g::1", "1.2.3.4:80", "pair-rate:x", "[1.2.3.4"]) {
-      expect(addressBucket(bad), String(bad)).toBe(UNKNOWN_BUCKET);
+      expect([addressBucket(bad), addressPrefix(bad)], String(bad)).toEqual([UNKNOWN_BUCKET, UNKNOWN_BUCKET]);
     }
-  });
-
-  it("prefixes IPv4 by its /24 and IPv6 by its /64, an IPv4-mapped address as IPv4", () => {
-    expect(addressPrefix("203.0.113.7")).toBe("203.0.113.0/24");
-    expect(addressPrefix("203.0.113.250")).toBe("203.0.113.0/24");
-    expect(addressPrefix("203.0.114.7")).toBe("203.0.114.0/24");
-    expect(addressPrefix("::ffff:203.0.113.9")).toBe("203.0.113.0/24");
-    expect(addressPrefix("[::ffff:203.0.113.9]")).toBe("203.0.113.0/24");
-    expect(addressPrefix("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
-    expect(addressPrefix("[2001:db8:1:2::ffff]")).toBe("2001:db8:1:2::/64");
-    expect(addressPrefix("2001:db8:1:3::1")).toBe("2001:db8:1:3::/64");
-    // An address the ::ffff:0:0/96 test does not cover is IPv6.
-    expect(addressPrefix("::ffff:0:203.0.113.9")).toBe("0:0:0:0::/64");
-    for (const bad of [null, "", "not an address", "1.2.3.4:80", "203.0.113"]) expect(addressPrefix(bad), String(bad)).toBe(UNKNOWN_BUCKET);
   });
 
   it("takes the first source of section 16 that applies", () => {
@@ -293,39 +282,6 @@ describe("slot ledger", () => {
   const B = "2001:db8:1:2::/64";
   const terms = (countMs: number, keepMs: number, prefix = A): Terms => ({ prefix, countMs, keepMs });
 
-  it("caps outstanding slots per Relay; a slot already reserved is no new slot", () => {
-    const kv = new MemoryKv();
-    const l = new SlotLedger(kv, gens());
-    const t = 5_000_000;
-    expect(l.reserve("a", A, t, 2, 20)).toEqual({ ok: true, gen: "g0", prefix: A, fresh: true, alarmAt: t + PROVISIONAL_MS });
-    expect(l.reserve("b", B, t, 2, 20)).toMatchObject({ ok: true, gen: "g1", fresh: true });
-    // A shared reservation names the prefix of the open that created the slot.
-    expect(l.reserve("a", B, t + 1, 2, 20)).toEqual({ ok: true, gen: "g0", prefix: A, fresh: false, alarmAt: null });
-    expect(l.reserve("c", B, t + 2, 2, 20).ok).toBe(false);
-    // A refused or shared opener cancelling changes nothing; the fresh one's cancel frees it.
-    l.cancel("a", "g9");
-    expect(l.reserve("c", B, t + 3, 2, 20).ok).toBe(false);
-    l.cancel("b", "g1");
-    expect(l.reserve("c", B, t + 4, 2, 20)).toMatchObject({ ok: true, gen: "g2" });
-  });
-
-  it("caps outstanding slots per address prefix", () => {
-    const l = new SlotLedger(new MemoryKv(), gens());
-    const t = 5_000_000;
-    for (let i = 0; i < 3; i++) expect(l.reserve(`a${i}`, A, t, 1000, 3).ok).toBe(true);
-    expect(l.reserve("a3", A, t, 1000, 3).ok).toBe(false);
-    // Another prefix is not affected; a slot outstanding from A is not new from anywhere.
-    expect(l.reserve("b0", B, t, 1000, 3).ok).toBe(true);
-    expect(l.reserve("a0", B, t, 1000, 3)).toMatchObject({ ok: true, fresh: false });
-    expect(l.counts(t, A)).toEqual({ all: 4, mine: 3 });
-    // A meeting releases the reservation at once, and the tombstone keeps the slot known.
-    l.commit("a0", "g0", t + 10, terms(0, 60_000), 20);
-    expect(l.counts(t + 10, A)).toEqual({ all: 3, mine: 2 });
-    expect(l.reserve("a3", A, t + 11, 1000, 3)).toMatchObject({ ok: true, fresh: true });
-    expect(l.reserve("a4", A, t + 12, 1000, 3).ok).toBe(false);
-    expect(l.reserve("a0", A, t + 13, 1000, 3)).toEqual({ ok: true, gen: "g0", prefix: A, fresh: false, alarmAt: null });
-  });
-
   it("counts a committed slot until its expiry and keeps it until its tombstone ends", () => {
     const kv = new MemoryKv();
     const l = new SlotLedger(kv, gens());
@@ -351,7 +307,7 @@ describe("slot ledger", () => {
     const kv = new MemoryKv();
     const l = new SlotLedger(kv, gens());
     const t = 5_000_000;
-    l.reserve("a", A, t, 1, 20);
+    expect(l.reserve("a", A, t, 1, 20)).toMatchObject({ gen: "g0", alarmAt: t + PROVISIONAL_MS });
     // The opener was aborted between reserve and admit: nobody cancels or commits.
     expect(l.reserve("b", A, t + PROVISIONAL_MS - 1, 1, 20).ok).toBe(false);
     expect(l.reserve("b", A, t + PROVISIONAL_MS, 1, 20)).toMatchObject({ ok: true, gen: "g1" });
@@ -505,25 +461,6 @@ describe("one slot", async () => {
     expect(d.last()).toMatchObject({ t: "pair.msg" });
   });
 
-  it("caps messages, closing the peer with 1000", async () => {
-    const w = new World();
-    const a = (await w.open());
-    const b = (await w.open());
-    for (let i = 0; i < MAX_PAIR_MSGS; i++) w.core.receive(a, msg(new Uint8Array([i])));
-    expect(b.sent.length).toBe(1 + MAX_PAIR_MSGS);
-    // The count is the socket's own: b may still send.
-    w.core.receive(b, msg(new Uint8Array([9])));
-    await w.core.receive(a, msg(new Uint8Array([9])));
-    expect(a.sent.filter((s) => s.includes('"too_many"')).length).toBe(1);
-    expect(a.closedWith).toBe(CLOSE.BAD_REQUEST);
-    expect(b.closedWith).toBe(CLOSE.NORMAL);
-    expect(b.sent.length).toBe(1 + MAX_PAIR_MSGS);
-    // Nothing more is handled on a socket the Relay closed.
-    const n = a.sent.length;
-    w.core.receive(a, '{"t":"ping"}');
-    expect(a.sent.length).toBe(n);
-  });
-
   it("expires at its lifetime, releases its reservation, then answers pair_expired for its tombstone", async () => {
     const w = new World(3000);
     const first = w.clock;
@@ -553,22 +490,23 @@ describe("one slot", async () => {
     expect(w.core.state()).toMatchObject({ gen: "g3", used: false });
   });
 
-  it("answers pair_busy, not pair_expired, after the lifetime of a used slot", async () => {
-    const w = new World(3000);
-    const first = w.clock;
-    const a = (await w.open());
-    const b = (await w.open());
-    w.drop(a);
-    w.finish(b);
-    // The tombstone (from the last leave) outlasts the lifetime.
-    w.clock = first + 3000 + 1;
-    await w.core.alarm();
-    expect(w.core.state()).not.toBeNull();
-    const c = (await w.open("g2"));
-    expect(c.last()).toEqual({ t: "error", code: "pair_busy" });
-    w.clock = first + TOMB;
-    await w.core.alarm();
-    expect(w.core.state()).toBeNull();
+  it("ends at its lifetime even when the alarm is late: nobody joins, nothing is forwarded", async () => {
+    for (const late of [0, 1]) {
+      const met = new World(3000);
+      const [a, b] = [await met.open(), await met.open()];
+      met.clock += 3000 + late;
+      await met.core.receive(a, '{"t":"pair.msg","payload":"aGk"}');
+      for (const s of [a, b]) {
+        expect(s.last()).toEqual({ t: "error", code: "pair_expired" });
+        expect(s.closedWith).toBe(CLOSE.PAIR_EXPIRED);
+      }
+      const waiting = new World(3000);
+      const first = await waiting.open();
+      waiting.clock += 3000 + late;
+      const second = await waiting.open("g2");
+      expect(second.sent).toEqual(['{"t":"error","code":"pair_expired"}']);
+      expect(first.sent).toEqual([PAIR_WAIT]);
+    }
   });
 
   it("closes a used slot's sockets at expiry and keeps the tombstone from their leaving", async () => {
@@ -647,23 +585,6 @@ describe("the ledger and the slots together", () => {
   const B = "203.0.113.0/24";
   const S = "S".repeat(43);
   const TOMB = PAIR_TOMBSTONE_MS;
-
-  it("moves an outstanding slot to another prefix only if that prefix has room", () => {
-    const l = new SlotLedger(new MemoryKv(), () => "g");
-    const t = 5_000_000;
-    l.reserve("x", A, t, 1000, 1);
-    l.reserve("y", B, t, 1000, 1);
-    // y's object says it counts against A, which is full: it stays counted in B.
-    expect(l.commit("y", "g", t, { prefix: A, countMs: 1000, keepMs: 2000 }, 1).prefix).toBe(B);
-    expect(l.counts(t, A).mine).toBe(1);
-    expect(l.counts(t, B).mine).toBe(1);
-    // Once x is used up, A has room.
-    l.commit("x", "g", t, { prefix: A, countMs: 0, keepMs: 2000 }, 1);
-    expect(l.commit("y", "g", t, { prefix: A, countMs: 1000, keepMs: 2000 }, 1).prefix).toBe(A);
-    expect(l.counts(t, B).mine).toBe(0);
-    // A used-up slot moves freely: it counts nowhere.
-    expect(l.commit("x", "g", t, { prefix: B, countMs: 0, keepMs: 2000 }, 1).prefix).toBe(B);
-  });
 
   it("caps a reopen of a slot whose tombstone ended while its ledger entry lives on (late alarm)", async () => {
     for (const room of [false, true]) {

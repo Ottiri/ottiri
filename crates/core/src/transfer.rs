@@ -1679,20 +1679,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_upload() {
-        let u = Uploads::default();
-        let now = Instant::now();
-        assert_eq!(
-            u.chunk("bogus", 0, "", now),
-            Err(format!("{UPLOAD_UNKNOWN}: bogus"))
-        );
-        assert_eq!(
-            u.commit("bogus", None, None, now),
-            Err(format!("{UPLOAD_UNKNOWN}: bogus"))
-        );
-    }
-
-    #[test]
     fn stale_part_files_swept_on_begin() {
         let fx = Fixture::new();
         let dir = fx.dir.path();
@@ -1908,20 +1894,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_noreplace_refuses_existing() {
-        let fx = Fixture::new();
-        let a = fx.write("a", "A");
-        let b = fx.write("b", "B");
-        let e = rename_noreplace(&a, &b).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&b).unwrap(), b"B");
-        let c = fx.dir.path().join("c");
-        rename_noreplace(&a, &c).unwrap();
-        assert!(!a.exists());
-        assert_eq!(fs::read(&c).unwrap(), b"A");
-    }
-
-    #[test]
     fn noreplace_without_native_or_links_refuses() {
         let fx = Fixture::new();
         let a = fx.write("a", "A");
@@ -2059,28 +2031,37 @@ mod tests {
         assert_eq!(e, TRANSFER_CANCELLED);
         assert!(!dst.exists());
         assert!(parts_in(&fx.dir.path().join("local")).is_empty());
-        // The file keeps changing while it is read: one retry, then FILE_CHANGED.
-        let mut inner = dispatcher(&ctx);
-        let mut n = 0u8;
-        let mut call = |m: &str, p: Value| {
-            if m == "file_read" {
-                n += 1;
-                fs::write(&src, vec![n; MAX_CHUNK as usize * 2 + n as usize]).unwrap();
-            }
-            inner(m, p)
-        };
-        let e = download_with(
-            &mut call,
-            &|m| m,
-            &s(&src),
-            &dst,
-            false,
-            &mut |_, _| {},
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
-        assert_eq!(e, format!("{FILE_CHANGED}: during download"));
-        assert!(parts_in(&fx.dir.path().join("local")).is_empty());
+        // The file keeps changing while it is read: one retry, then FILE_CHANGED. Also when it
+        // keeps its size and the changes are a moment apart.
+        let start = SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_100);
+        for grows in [true, false] {
+            fs::write(&src, &big).unwrap();
+            fx.set_mtime(&src, start);
+            let mut inner = dispatcher(&ctx);
+            let mut n = 0u8;
+            let mut call = |m: &str, p: Value| {
+                if m == "file_read" {
+                    n += 1;
+                    let more = if grows { usize::from(n) } else { 0 };
+                    fs::write(&src, vec![n; MAX_CHUNK as usize * 2 + more]).unwrap();
+                    fx.set_mtime(&src, start + Duration::from_millis(n.into()));
+                }
+                inner(m, p)
+            };
+            let e = download_with(
+                &mut call,
+                &|m| m,
+                &s(&src),
+                &dst,
+                false,
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert_eq!(e, format!("{FILE_CHANGED}: during download"), "{grows}");
+            assert!(!dst.exists());
+            assert!(parts_in(&fx.dir.path().join("local")).is_empty());
+        }
     }
 
     #[test]

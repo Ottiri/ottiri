@@ -2327,25 +2327,57 @@ mod tests {
         assert_eq!(list[0].agent_status, None);
     }
 
+    /// A newer Host may describe a Terminal in ways this side cannot read: only that part is
+    /// missing here. The Terminal, the others and the connection stay.
     #[test]
-    fn terminals_unknown_agent_status_decodes_as_none() {
-        // A newer Daemon's status this side does not know never fails the list.
-        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        let raw = json!({"t":"terminals","list":[
-            {"terminal":a,"spec":{"cwd":"/w"},"meta":{},"createdAtMs":1,"pid":2,"exitCode":null,
-             "agentStatus":"thinking-hard"},
-            {"terminal":b,"spec":{"cwd":"/w"},"meta":{},"createdAtMs":1,"pid":3,"exitCode":null,
-             "agentStatus":"finished"},
-            {"terminal":b,"spec":{"cwd":"/w"},"meta":{},"createdAtMs":1,"pid":3,"exitCode":null,
-             "agentStatus":7}]});
-        let ServerMsg::Terminals { list } = decode_server(raw.to_string().as_bytes()).unwrap()
-        else {
-            panic!()
+    fn what_a_newer_host_says_in_another_way_hides_only_itself() {
+        let id = Uuid::new_v4();
+        let known = json!({
+            "terminal": id, "spec": {"cwd": "/w"}, "meta": {}, "createdAtMs": 1, "pid": 2,
+            "exitCode": null, "statusAtMs": 5, "agentStatus": "working",
+            "background": {"works": true, "label": "cargo build", "more": 0},
+            "lastLine": {"from": "user", "text": "hi"},
+            "permissionPrompt": {"id": 1, "text": "Run it?", "options": []},
+            "rights": {"control": true},
+            "artifacts": [{"id": id, "title": "T", "version": 1, "changedAtMs": 1, "bytes": 1}],
+        });
+        let read = |list: Value| {
+            let raw = json!({"t": "terminals", "list": list}).to_string();
+            let ServerMsg::Terminals { list } = decode_server(raw.as_bytes()).unwrap() else {
+                panic!()
+            };
+            serde_json::to_value(list).unwrap()
         };
-        assert_eq!(list.len(), 3);
-        assert_eq!(list[0].agent_status, None);
-        assert_eq!(list[1].agent_status, Some(AgentStatus::Finished));
-        assert_eq!(list[2].agent_status, None);
+        let good = read(json!([known]))[0].clone();
+        for field in [
+            "agentStatus",
+            "background",
+            "lastLine",
+            "permissionPrompt",
+            "rights",
+            "artifacts",
+        ] {
+            assert!(!good[field].is_null(), "{field} is not read at all");
+            for later in [
+                Value::Null,
+                json!(7),
+                json!("later"),
+                json!([1]),
+                json!({"works": "later"}),
+                json!({"from": "robot", "text": "x"}),
+                json!({"from": "user"}),
+            ] {
+                let mut odd = known.clone();
+                odd[field] = later.clone();
+                let mut got = read(json!([odd, known]));
+                assert_eq!(got[1], good, "{field}: {later}");
+                // Nothing is made up in its place.
+                let nothing = [Value::Null, json!([]), json!({})];
+                assert!(nothing.contains(&got[0][field]), "{field}: {later}");
+                got[0][field] = good[field].clone();
+                assert_eq!(got[0], good, "{field}: {later}");
+            }
+        }
     }
 
     #[test]
@@ -2454,39 +2486,6 @@ mod tests {
         assert_eq!(list[0].agent_status, Some(AgentStatus::Working));
         assert_eq!(list[0].status_at_ms, None);
         assert_eq!(list[0].last_line, None);
-    }
-
-    #[test]
-    fn bad_last_line_decodes_as_none() {
-        let id = Uuid::new_v4();
-        let entry = |last: Value| {
-            json!({"terminal":id,"spec":{"cwd":"/w"},"meta":{},"createdAtMs":1,"pid":2,
-                   "exitCode":null,"statusAtMs":5,"lastLine":last})
-        };
-        let raw = json!({"t":"terminals","list":[
-            entry(json!({"from":"robot","text":"x"})),
-            entry(json!(7)),
-            entry(json!({"from":"user"})),
-            entry(json!(null)),
-            entry(json!({"from":"user","text":"hi"})),
-        ]});
-        let ServerMsg::Terminals { list } = decode_server(raw.to_string().as_bytes()).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(list.len(), 5);
-        for t in &list[..4] {
-            assert_eq!(t.last_line, None);
-            assert_eq!(t.status_at_ms, Some(5));
-        }
-        assert_eq!(
-            list[4].last_line,
-            Some(LastLine {
-                from: Speaker::User,
-                text: "hi".into(),
-                sender: None,
-            })
-        );
     }
 
     #[test]

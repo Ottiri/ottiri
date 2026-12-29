@@ -290,3 +290,36 @@ pub(super) fn rollback(paths: &ProfilePaths, original: &Path) -> io::Result<Stri
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Another build takes over the Host's records only when it can keep all of them. It reads
+    /// past a list entry that it does not know, wherever that stands, and would save the rest.
+    #[test]
+    fn records_with_an_entry_that_would_be_lost_are_refused() {
+        let known = |session: &str| json!({"agent": "claude", "sessionId": session, "cwd": "/p", "startupParameters": ["--verbose"]});
+        let newer = json!({"agent": "claude", "sessionId": 7, "cwd": "/p"});
+        let parse = |settings: Value| {
+            let file =
+                json!({"version": STATE_VERSION, "terminals": [], "sessionSettings": settings});
+            parse_records(&file.to_string())
+        };
+        let kept = parse(json!([known("a"), known("b")])).unwrap();
+        assert_eq!(kept.session_settings.len(), 2);
+        for settings in [
+            json!([newer]),
+            json!([newer, known("a")]),
+            json!([known("a"), newer]),
+            json!({"a": known("a")}),
+        ] {
+            let why = parse(settings.clone()).err().map(|error| error.to_string());
+            assert!(
+                why.as_ref().is_some_and(|why| why.contains("would drop")),
+                "{settings}: {why:?}"
+            );
+        }
+    }
+}

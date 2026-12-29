@@ -70,6 +70,8 @@ describe("Hosted credit", () => {
     // The payment recovers: a new period, credited to whoever asks first.
     const recovered = await appleRegister(h, ringB, E1 + 2 * DAY, { sub: hosted(E2), otid: a.otid });
     expect(recovered.r.json.hosted).toMatchObject({ ringId: ringB.id });
+    // First seen in grace: no period was ever credited, and grace credits none.
+    expect((await appleRegister(h, newRing(), E1 + DAY, { sub: grace })).r.json).toMatchObject({ tier: "hosted", hosted: null });
     // Play reports the grace end as the expiry: the same rule.
     const token = h.playSub({ productId: HOSTED_PRODUCT, expiresAt: E1 });
     const [ringC, ringD] = [newRing(), newRing()];

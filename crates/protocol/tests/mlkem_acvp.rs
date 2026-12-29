@@ -3,8 +3,7 @@
 //!
 //! Key generation (`d, z -> ek, dk`) and encapsulation (`ek, m -> c, k`) need AWS-LC's seeded
 //! entry points, which aws-lc-rs does not expose, so they are called here through aws-lc-sys,
-//! test-only. The other groups also run through the API the sessions use (`ring::kem`'s unit
-//! tests); here they run against the same EVP calls for completeness.
+//! test-only. The other groups run through the API the sessions use (`ring::kem`'s unit tests).
 
 use serde_json::Value;
 use std::ptr::null_mut;
@@ -201,29 +200,5 @@ fn acvp_encapsulation() {
         assert_eq!(c, field(t, "c"), "tcId {}", t["tcId"]);
         assert_eq!(k, field(t, "k"), "tcId {}", t["tcId"]);
         assert_eq!(decapsulate(&field(t, "dk"), &c), Some(k));
-    }
-}
-
-#[test]
-fn acvp_decapsulation_including_implicit_rejection() {
-    let tests = group("decapsulation");
-    assert!(tests.iter().any(|t| t["testPassed"] == false));
-    for t in &tests {
-        // A modified ciphertext still decapsulates: to the implicit-rejection secret.
-        let k = decapsulate(&field(t, "dk"), &field(t, "c"));
-        assert_eq!(k, Some(field(t, "k")), "tcId {}", t["tcId"]);
-    }
-}
-
-#[test]
-fn acvp_key_checks() {
-    let m = [7u8; 32];
-    for t in &group("encapsulationKeyCheck") {
-        let ok = encapsulate(&field(t, "ek"), &m).is_some();
-        assert_eq!(ok, t["testPassed"] == true, "tcId {}", t["tcId"]);
-    }
-    for t in &group("decapsulationKeyCheck") {
-        let ok = decapsulate(&field(t, "dk"), &[0u8; CT_LEN]).is_some();
-        assert_eq!(ok, t["testPassed"] == true, "tcId {}", t["tcId"]);
     }
 }

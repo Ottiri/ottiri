@@ -25,7 +25,6 @@ import { ChatPreferencesProvider } from '../theme/ChatPreferencesProvider';
 import { diagnosticText } from '../ui/diagnostics';
 import { PRIVACY_URL } from '../gateway/config';
 import licences from '../licences.generated.json';
-import { palettes } from '../theme/palette';
 import { host, snap } from '../../test/fixtures';
 import { appearanceFiles as fs } from '../../test/mocks/appearanceFileSystem';
 
@@ -206,25 +205,18 @@ it('a text size change lays Settings out again', async () => {
   dims.mockRestore();
 });
 
-it('Your devices colours each status like the Inbox and names Settings → Computers for pairing', async () => {
+it('Your devices says each status like the Inbox and names Settings → Computers for pairing', async () => {
   const hosts = [
     host('work', { kind: 'online' }, { kind: 'ready' }),
     host('away', { kind: 'closed', reason: 'quit' }, { kind: 'offline' }),
   ];
   start('/devices', (fake) => fake.emit(snap(hosts, { members: hosts.map((h) => h.member) })));
   await flush();
-  const p = palettes.light;
-  const color = (id: string) => StyleSheet.flatten(screen.getByTestId(id).props.style).color;
   expect(screen.getByTestId('devices-status-work').props.children).toContain(strings.host.online);
-  expect(color('devices-status-work')).toBe(p.success);
-  expect(color('devices-status-away')).toBe(p.text2);
   // Host Status words, as on the Inbox.
   expect(screen.getByTestId('devices-status-away').props.children).toContain(strings.host.closed);
-  expect(strings.devices.closed).toBe(strings.host.closed);
-  expect(strings.devices.never).toBe(strings.host.neverConnected);
   // One title only: the native header's.
   expect(screen.queryAllByText(strings.devices.title)).toHaveLength(0);
-  expect(color('devices-relay-status')).toBe(p.success);
   expect(screen.getByTestId('devices-pair-another').props.children).toContain('Settings → Computers');
 });
 

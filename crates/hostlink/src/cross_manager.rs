@@ -205,3 +205,55 @@ pub fn keep_up(
         })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::test_host;
+    use crate::link::testpeer::{hello_frame, terminals_frame};
+    use crate::manager::tests::{script, test_config, Recorder};
+    use serde_json::json;
+    use std::time::Instant;
+
+    /// Every agent Terminal of a Host is asked what it owes, whatever its row says about
+    /// Control: right after an Off, when the removals are owed, the row shows none.
+    #[test]
+    fn every_agent_terminal_is_asked_for_owed_removals() {
+        let row = |n: u128, agent: Option<&str>, control: Option<bool>| {
+            let rights = control.map(|c| json!({"control": c}));
+            let row = json!({
+                "terminal": Uuid::from_u128(n), "spec": {"agent": agent, "cwd": "/w"},
+                "meta": {}, "createdAtMs": 0, "rights": rights,
+            });
+            serde_json::from_value(row).unwrap()
+        };
+        let list = vec![
+            row(1, Some("claude"), Some(true)),
+            row(2, Some("codex"), Some(false)),
+            row(3, Some("pi"), None),
+            row(4, None, None),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let frames = dir.path().join("frames");
+        let mut sent = hello_frame(1, 1, "1.5.0");
+        sent.extend(terminals_frame(list));
+        std::fs::write(&frames, sent).unwrap();
+        let mut config = test_config(Recorder::new());
+        config.routes = script(&format!("cat '{}'; exec sleep 60", frames.display()));
+        let manager = Arc::new(Manager::new(config));
+        manager
+            .configure(vec![test_host("h_aaaaaaaa", "a")])
+            .unwrap();
+        let port = ManagerPort(manager.clone());
+        let end = Instant::now() + Duration::from_secs(30);
+        let asked = loop {
+            let asked = port.terminals("h_aaaaaaaa");
+            if !asked.is_empty() || Instant::now() > end {
+                break asked;
+            }
+            std::thread::yield_now();
+        };
+        manager.shutdown();
+        assert_eq!(asked, [1, 2, 3].map(Uuid::from_u128));
+    }
+}

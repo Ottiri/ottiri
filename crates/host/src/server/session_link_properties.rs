@@ -138,6 +138,7 @@ proptest! {
     #[test]
     fn the_newest_report_counts_after_a_failed_update(
         steps in prop::collection::vec((0usize..4, 0usize..6), 1..14),
+        last in prop::option::of(0usize..6),
     ) {
         let b = bench();
         let t = list(&b.d, id(0), agent("claude", Some("old")));
@@ -170,6 +171,15 @@ proptest! {
             readmit(&b.d, &reg);
         }
         drop(stops);
+        // Frozen, and nothing else that closes reports: refused all the same, and not lost.
+        if let Some(n) = last {
+            b.d.reg.lock().unwrap().frozen = true;
+            prop_assert!(!told(&b, &t, report(n)), "taken after the last state was saved");
+            let mut reg = b.d.reg.lock().unwrap();
+            reg.frozen = false;
+            readmit(&b.d, &reg);
+            newest = Some(n);
+        }
         resolve(&b.d, &t);
         let want = newest.map_or("old".into(), sid);
         prop_assert_eq!(t.spec().session_id, Some(want));

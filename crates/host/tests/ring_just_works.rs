@@ -1032,6 +1032,43 @@ fn false_refusal_keeps_membership_and_reconnects_with_backoff() {
     }
 }
 
+/// A computer that is wrongly refused while the Ring moved on catches up by itself: it takes the
+/// change it had missed and is back once the Relay lets it in. Only the Daemon runs here, so
+/// nothing else brings it the change.
+#[test]
+fn a_daemon_refused_while_behind_catches_up_and_is_back() {
+    let relay = Relay::start();
+    let proxy = FaultProxy::start(&relay.url());
+    let (a, b, _desk, daemon) = ring_behind(&proxy);
+    let head = daemon_chain(&b).unwrap().head().version();
+    b.ring.quit();
+    proxy.set_fault(Some(Fault::RefuseAuth {
+        keys: vec![daemon.clone()],
+        code: "not_member",
+        detail: None,
+    }));
+    proxy.cut();
+    wait_long("a first refusal", Duration::from_secs(30), || {
+        !refusals(&proxy, &daemon).is_empty()
+    });
+    assert_eq!(daemon_chain(&b).unwrap().head().version(), head);
+    // The Ring changes while it is out.
+    let c = Computer::at_url(&proxy.url(), |_| {}, |_| Arc::new(NoSsh), |_| {});
+    c.join(&a);
+    let newer = a.ring.chain().unwrap().head().version();
+    assert!(newer > head);
+    wait_long("the change it missed", Duration::from_secs(40), || {
+        daemon_chain(&b).unwrap().head().version() == newer
+    });
+    assert!(!daemon_online(&b));
+    proxy.set_fault(None);
+    wait_long(
+        "b's Daemon back on the Relay",
+        Duration::from_secs(40),
+        || daemon_online(&b),
+    );
+}
+
 // ── The local companion ──────────────────────────────────────────────────────────────
 
 fn create_confirm(

@@ -2,8 +2,6 @@
 // the text-only and waiting notes.
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Dimensions, ScrollView } from 'react-native';
-import { appearanceNative } from '../../test/mocks/appearance';
-import { palettes } from '../theme/palette';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { Host, PermissionPrompt, Terminal } from '../ring/types';
@@ -93,34 +91,6 @@ describe('PromptCard', () => {
     expect(screen.getByTestId('prompt-status-sent')).toBeTruthy();
   });
 
-  it.each(['light', 'dark'] as const)('%s options use readable neutral text while sending, sent and already answered', async mode => {
-    appearanceNative.reset(mode);
-    const palette = palettes[mode];
-    const { fake } = setup();
-    expect(screen.getByText(prompt.options[0])).toHaveStyle({ color: palette.text });
-    expect(screen.getByTestId('prompt-option-0')).toHaveStyle({ backgroundColor: palette.surface2, borderColor: palette.border });
-    fake.answerResult = 'hold';
-    fireEvent.press(screen.getByTestId('prompt-option-0'));
-    await flush();
-    expect(screen.getByText(strings.prompt.sending)).toHaveStyle({ color: palette.text2 });
-    for (let i = 1; i < prompt.options.length; i++) {
-      expect(screen.getByText(prompt.options[i])).toHaveStyle({ color: palette.text2 });
-      expect(screen.getByTestId(`prompt-option-${i}`)).toHaveStyle({ borderColor: palette.surface2 });
-    }
-    await act(async () => fake.releaseAnswer('answered'));
-    for (const label of prompt.options) expect(screen.getByText(label)).toHaveStyle({ color: palette.text2 });
-    screen.unmount();
-    const already = setup();
-    already.fake.answerResult = 'already-answered';
-    fireEvent.press(screen.getByTestId('prompt-option-0'));
-    await flush();
-    for (const [i, label] of prompt.options.entries()) {
-      expect(screen.getByText(label)).toHaveStyle({ color: palette.text2 });
-      expect(screen.getByTestId(`prompt-option-${i}`)).toHaveStyle({ borderColor: palette.surface2 });
-      expect(screen.getByTestId(`prompt-option-${i}`).props.accessibilityState.disabled).toBe(true);
-    }
-  });
-
   it('already answered, uncertain, offline and refused', async () => {
     const cases = [
       ['already-answered', 'prompt-status-already', strings.prompt.alreadyAnswered],
@@ -139,6 +109,9 @@ describe('PromptCard', () => {
       fireEvent.press(screen.getByTestId('prompt-option-0'));
       await flush();
       expect(screen.getByTestId(id).props.children).toBe(text);
+      if (result === 'already-answered') {
+        prompt.options.forEach((_, i) => expect(screen.getByTestId(`prompt-option-${i}`).props.accessibilityState.disabled).toBe(true));
+      }
       screen.unmount();
     }
   });

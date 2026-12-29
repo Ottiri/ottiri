@@ -258,6 +258,13 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    /// A home only its user may write, whatever the umask of the shell is.
+    fn private_home() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        home
+    }
     fn directory(home: &Path) -> PathBuf {
         home.join(ottiri_core::STATE_FOLDER).join("daemon/ring")
     }
@@ -270,7 +277,7 @@ mod tests {
     #[test]
     fn canonical_store_preserves_safe_shared_ancestor_and_existing_store_bytes() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let shared = home.path().join(ottiri_core::STATE_FOLDER);
         fs::create_dir(&shared).unwrap();
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
@@ -313,7 +320,7 @@ mod tests {
     fn canonical_store_tightens_each_readable_private_directory_without_replacing_data() {
         use std::os::unix::fs::PermissionsExt;
         for component in ["STATE/daemon", "STATE/daemon/ring"] {
-            let home = tempfile::tempdir().unwrap();
+            let home = private_home();
             let dir = canonical_store(&directory(home.path())).unwrap();
             let shared = home.path().join(ottiri_core::STATE_FOLDER);
             for path in [home.path(), &shared] {
@@ -362,8 +369,8 @@ mod tests {
     fn canonical_store_unsafe_later_component_does_not_tighten_earlier_directory() {
         use std::os::unix::fs::PermissionsExt;
         for kind in 0..4 {
-            let home = tempfile::tempdir().unwrap();
-            let outside = tempfile::tempdir().unwrap();
+            let home = private_home();
+            let outside = private_home();
             fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o755)).unwrap();
             fs::write(outside.path().join("retained"), b"outside bytes").unwrap();
             let outside_before = fs::symlink_metadata(outside.path()).unwrap();
@@ -429,7 +436,7 @@ mod tests {
     #[test]
     fn ownership_post_lock_validation_refuses_readable_private_directory_without_repair() {
         use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let dir = directory(home.path());
         let _lease = acquired(&dir);
         for path in [dir.parent().unwrap(), dir.as_path()] {
@@ -441,9 +448,11 @@ mod tests {
     }
     #[test]
     fn canonical_store_home_aliases_contend_and_separate_stores_do_not() {
-        let root = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let root = private_home();
         let home = root.path().join("home");
         fs::create_dir(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let alias = root.path().join("alias");
         symlink(&home, &alias).unwrap();
         let lease = acquired(&directory(&home));
@@ -451,7 +460,7 @@ mod tests {
             StoreOwnershipLease::acquire(&directory(&alias)).unwrap(),
             StoreOwnership::Busy
         ));
-        let other = tempfile::tempdir().unwrap();
+        let other = private_home();
         let _other = acquired(&directory(other.path()));
         drop(lease);
         let _successor = acquired(&directory(&alias));
@@ -461,7 +470,7 @@ mod tests {
     {
         use std::os::unix::fs::PermissionsExt;
         for kind in 0..4 {
-            let home = tempfile::tempdir().unwrap();
+            let home = private_home();
             let dir = canonical_store(&directory(home.path())).unwrap();
             let lock = dir.join("runtime-owner.lock");
             match kind {
@@ -502,7 +511,7 @@ mod tests {
             ("STATE/daemon/ring", 0o775),
             ("STATE/daemon/ring", 0o777),
         ] {
-            let home = tempfile::tempdir().unwrap();
+            let home = private_home();
             let dir = canonical_store(&directory(home.path())).unwrap();
             let journal = dir.join("standalone-adoption.json");
             fs::write(&journal, b"opaque retained journal").unwrap();
@@ -524,9 +533,9 @@ mod tests {
     #[test]
     fn canonical_store_rejects_symlink_or_nonregular_shared_ancestor_without_mutation() {
         for link in [false, true] {
-            let home = tempfile::tempdir().unwrap();
+            let home = private_home();
             let shared = home.path().join(ottiri_core::STATE_FOLDER);
-            let outside = tempfile::tempdir().unwrap();
+            let outside = private_home();
             if link {
                 symlink(outside.path(), &shared).unwrap();
             } else {
@@ -541,7 +550,7 @@ mod tests {
     }
     #[test]
     fn store_owner_precedes_endpoint_election_across_custom_and_xdg_paths() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let root = home.path().canonicalize().unwrap();
         let paths = crate::paths::resolve(&root, None, Some(&root.join("first/daemon.sock")));
         let d = Server::start(Config::new(root.clone(), paths.clone())).unwrap();
@@ -562,7 +571,7 @@ mod tests {
     }
     #[test]
     fn admitted_operation_retains_lease_after_base_release_and_cancels_live_driver() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let dir = directory(home.path());
         let admission = StoreAdmission::new(acquired(&dir));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -582,7 +591,7 @@ mod tests {
     }
     #[test]
     fn failed_and_aborted_startup_release_store_without_creating_keys() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let paths = crate::paths::resolve(home.path(), None, None);
         crate::paths::ensure_private_dir(paths.socket.parent().unwrap()).unwrap();
         fs::create_dir(&paths.socket).unwrap();
@@ -600,7 +609,7 @@ mod tests {
     #[test]
     fn admitted_roster_callback_retains_store_until_write_and_late_callback_cannot_write() {
         use ottiri_protocol::ring::{testing, DeviceKeys, RosterChain};
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let paths = crate::paths::resolve(home.path(), None, None);
         let (at, reached) = mpsc::channel();
         let (release, released) = mpsc::channel();

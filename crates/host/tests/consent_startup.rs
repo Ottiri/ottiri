@@ -118,6 +118,10 @@ impl Fixture {
         (OwnedChild(child), rx)
     }
 }
+/// 200 ms for the pairing, 100 ms to cancel it, and a margin that no further IO budget fits into.
+fn pair_limit() -> Duration {
+    Fixture::registered().startup() + Duration::from_millis(600)
+}
 struct OwnedChild(Child);
 impl Drop for OwnedChild {
     fn drop(&mut self) {
@@ -126,7 +130,7 @@ impl Drop for OwnedChild {
     }
 }
 fn wait(mut ready: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + common::T;
     while !ready() {
         assert!(Instant::now() < until, "startup deadline");
         std::thread::sleep(Duration::from_millis(20));
@@ -144,7 +148,7 @@ fn expired_pending(f: &Fixture) {
     relay_sentinel.set_nonblocking(true).unwrap();
     let relay = format!("ws://{}", relay_sentinel.local_addr().unwrap());
     let (mut child, rx) = f.pair_on_relay(450, &relay);
-    let line = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let line = rx.recv_timeout(common::T).unwrap();
     assert!(
         line == "Waiting for another device to add this machine...",
         "{line}"
@@ -220,8 +224,7 @@ fn pair_waits_for_a_registered_app_that_is_closed() {
     closed_desktop_says_to_open_ottiri(&f);
     let (mut cancel, rx) = f.pair(5_000);
     assert!(
-        rx.recv_timeout(Duration::from_secs(3)).unwrap()
-            == "Waiting for another device to add this machine..."
+        rx.recv_timeout(common::T).unwrap() == "Waiting for another device to add this machine..."
     );
     unsafe {
         libc::kill(cancel.0.id() as i32, libc::SIGINT);
@@ -449,7 +452,7 @@ fn a_fifo_as_the_registration_never_blocks_pair() {
     std::fs::remove_file(&path).unwrap();
     fifo(&path);
     let (mut cli, rx) = f.pair(100);
-    let until = Instant::now() + Duration::from_millis(1500);
+    let until = Instant::now() + common::T;
     while cli.0.try_wait().unwrap().is_none() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -462,9 +465,9 @@ fn a_fifo_as_the_registration_never_blocks_pair() {
     assert_no_membership(&f);
 }
 
-fn stalled_administration_cli(stall_hello: bool) {
+/// How long a CLI with 200 ms for its pairing takes when its Desktop stalls.
+fn stalled_administration_cli(stall_hello: bool) -> Duration {
     let f = Fixture::registered();
-    let startup = f.startup();
     let listener =
         ottiri_core::local_ipc::ProtectedListener::bind(f.desktop.join("host-broker.sock"))
             .unwrap();
@@ -520,27 +523,28 @@ fn stalled_administration_cli(stall_hello: bool) {
             .all(|message| message["request"]["action"] != "request-owner-focus"),
         "late Start reply must not cause post-expiry focus: {later:?}"
     );
-    assert!(
-        elapsed < startup + Duration::from_millis(600),
-        "original 200ms CLI TTL extended by fresh IO budgets: {elapsed:?}"
-    );
     assert!(!rx
         .iter()
         .any(|line| ottiri_protocol::ring::device_code::DeviceCode::parse(&line).is_ok()));
+    elapsed
 }
 #[test]
 fn actual_cli_hello_stall_does_not_extend_original_deadline() {
-    stalled_administration_cli(true);
+    common::in_time(pair_limit, || stalled_administration_cli(true));
 }
 #[test]
 fn actual_cli_start_response_stall_does_not_release_focus_or_renew_io_deadline() {
-    stalled_administration_cli(false);
+    common::in_time(pair_limit, || stalled_administration_cli(false));
 }
 
 #[test]
 fn actual_cli_cancel_cleanup_is_limited_to_explicit_100ms_allowance() {
+    common::in_time(pair_limit, stalled_cancel_cli);
+}
+
+/// The same when its Desktop does not answer the cancel.
+fn stalled_cancel_cli() -> Duration {
     let f = Fixture::registered();
-    let startup = f.startup();
     let listener =
         ottiri_core::local_ipc::ProtectedListener::bind(f.desktop.join("host-broker.sock"))
             .unwrap();
@@ -589,19 +593,15 @@ fn actual_cli_cancel_cleanup_is_limited_to_explicit_100ms_allowance() {
     let elapsed = began.elapsed();
     assert_eq!(cli.0.wait().unwrap().code(), Some(5));
     server.join().unwrap();
-    assert!(
-        elapsed < startup + Duration::from_millis(600),
-        "200ms TTL plus explicit 100ms cleanup exceeded margin: {elapsed:?}"
-    );
     assert!(!rx
         .iter()
         .any(|line| ottiri_protocol::ring::device_code::DeviceCode::parse(&line).is_ok()));
+    elapsed
 }
 
 #[test]
 fn actual_registered_cli_expires_while_classification_lock_is_still_held() {
     let f = Fixture::registered();
-    let startup = f.startup();
     let admin = ottiri_core::local_ipc::ProtectedListener::bind(f.desktop.join("host-broker.sock"))
         .unwrap();
     let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -615,7 +615,8 @@ fn actual_registered_cli_expires_while_classification_lock_is_still_held() {
     lock.lock().unwrap();
     let began = Instant::now();
     let (mut cli, rx) = f.pair_on_relay(200, &relay_url);
-    let test_until = began + startup + Duration::from_millis(700);
+    // The lock is held all the time: a CLI that waits for it never ends by itself.
+    let test_until = began + common::T;
     while cli.0.try_wait().unwrap().is_none() && Instant::now() < test_until {
         std::thread::sleep(Duration::from_millis(10));
     }

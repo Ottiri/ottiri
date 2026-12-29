@@ -2,10 +2,9 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type ConfigEnv, parseConfig } from "../../src/config.ts";
-import { betterEntitlement, decidePut, type GatewayKeys, type StoredEntitlement } from "../../src/entitlement.ts";
+import { type ConfigEnv, loadConfig } from "../../src/config.ts";
 import { MemoryKv } from "../../src/kv.ts";
-import { consentWindow, MAX_CLOCK_SKEW_SECS } from "../../src/membership.ts";
+import { consentWindow } from "../../src/membership.ts";
 import { addressBucket, addressPrefix, SlotLedger } from "../../src/pair.ts";
 import { Keys } from "../helpers.ts";
 
@@ -18,39 +17,12 @@ describe("configuration", () => {
     const key = new Keys(1).signKey;
     const list = fc.oneof(blank, fc.array(fc.constantFrom("", " ", key), { maxLength: 4 }).map((a) => a.join(",")));
     await fc.assert(
-      fc.asyncProperty(fc.oneof(blank, fc.constantFrom("1", " 1 ", "0", "true", "yes")), list, async (HOSTED, GATEWAY_PUBLIC_KEYS) => {
-        const cfg = await parseConfig({ HOSTED, GATEWAY_PUBLIC_KEYS } as ConfigEnv).catch(() => null);
-        const asked = !!HOSTED && HOSTED.trim() !== "";
-        if (asked && cfg) expect(cfg.keys).not.toBeNull();
-        // Nor does a value that is not understood pass as "not Hosted".
-        if (asked && HOSTED.trim() !== "1") expect(cfg).toBeNull();
-        if (asked && HOSTED.trim() === "1" && GATEWAY_PUBLIC_KEYS?.includes(key)) expect(cfg?.keys).toBeTruthy();
-      }),
-    );
-  });
-});
-
-describe("the entitlement slot", () => {
-  const keys = { k: {} } as unknown as GatewayKeys;
-  const NOW = 1_767_225_600;
-  const token = fc
-    .record({ tier: fc.constantFrom("push" as const, "hosted" as const), left: fc.integer({ min: -3, max: 6 }) })
-    .map(({ tier, left }): StoredEntitlement => ({ token: `${tier}${left}`, kid: "k", tier, expiresAt: NOW + left }));
-
-  // Bug: the latest put won. A phone with an old or lesser token replaced the Ring's better one, and
-  // the Ring lost the Hosted Relay although it had paid for it.
-  it("ends with the best token that is still valid, in whatever order they arrive", () => {
-    fc.assert(
-      fc.property(fc.array(token, { minLength: 1, maxLength: 8 }), (puts) => {
-        let slot: StoredEntitlement | undefined;
-        for (const p of puts) if (decidePut(slot, p, NOW * 1000, keys) === "store") slot = p;
-        const valid = puts.filter((p) => p.expiresAt! > NOW) as Required<StoredEntitlement>[];
-        if (valid.length === 0) {
-          expect(slot).toBeUndefined();
-          return;
-        }
-        for (const p of valid) expect(betterEntitlement(p, slot as Required<StoredEntitlement>)).toBe(false);
-        expect(slot!.expiresAt).toBeGreaterThan(NOW);
+      fc.asyncProperty(fc.oneof(blank, fc.constantFrom("1", " 1 ", "0", "11", "true", "false", "yes")), list, async (HOSTED, GATEWAY_PUBLIC_KEYS) => {
+        const cfg = await loadConfig({ HOSTED, GATEWAY_PUBLIC_KEYS } as ConfigEnv).catch(() => null);
+        const [asked, keys] = [HOSTED?.trim() || null, GATEWAY_PUBLIC_KEYS?.trim() || null];
+        // Unset, as for a self-hoster: the keys alone decide. A value that is not understood stops it.
+        const should = asked !== null && asked !== "1" ? "stops" : keys?.includes(key) ? "hosted" : asked || keys ? "stops" : "open";
+        expect(cfg === null ? "stops" : cfg.keys ? "hosted" : "open").toBe(should);
       }),
     );
   });
@@ -65,9 +37,11 @@ describe("clocks of two machines", () => {
         // The joiner gives the consent 600 s; `used` of them pass before the approver signs.
         const expiresAt = now + skew + 600 - used;
         const holds = consentWindow(now, expiresAt);
-        if (Math.abs(skew) <= MAX_CLOCK_SKEW_SECS) expect(holds).toBe(true);
-        if (expiresAt - now > 600 + MAX_CLOCK_SKEW_SECS || expiresAt + MAX_CLOCK_SKEW_SECS < now) expect(holds).toBe(false);
+        if (Math.abs(skew) <= 300) expect(holds).toBe(true);
+        if (expiresAt - now > 900 || expiresAt - now < -300) expect(holds).toBe(false);
       }),
+      // The last second that holds and the first that does not, at both ends.
+      { examples: [[1e9, 0, 300], [1e9, 0, 301], [1e9, 600, -300], [1e9, 600, -301]] },
     );
   });
 });
@@ -88,18 +62,19 @@ describe("pairing limits", () => {
     );
   });
 
-  type Step = { op: "open" | "use" | "forget" | "move" | "wait"; slot: number; prefix: number; ms: number };
+  type Step = { op: "open" | "abort" | "use" | "forget" | "move" | "wait"; slot: number; prefix: number; ms: number };
   const step: fc.Arbitrary<Step> = fc.record({
-    op: fc.constantFrom("open", "open", "open", "use", "forget", "move", "wait"),
+    op: fc.constantFrom("open", "open", "open", "abort", "use", "forget", "move", "wait"),
     slot: fc.nat(6),
-    prefix: fc.nat(1),
+    prefix: fc.nat(2),
     ms: fc.constantFrom(1000, 40_000),
   });
 
   // Bug: a slot was capped only when it was new. By opening it again after its tombstone, or by
   // moving it to another prefix, one network held more slots than its cap, up to all of the Relay's.
-  it("no sequence of opens brings one prefix, or the Relay, over its cap", () => {
+  it("a slot is refused when its prefix or the Relay is at its cap, whatever was opened before, and only then", () => {
     const [MAX_ALL, MAX_PREFIX] = [4, 2];
+    const refused = { prefix: 0, relay: 0 };
     fc.assert(
       fc.property(fc.array(step, { minLength: 10, maxLength: 50 }), (steps) => {
         let [now, gens] = [1_767_225_600_000, 0];
@@ -109,21 +84,42 @@ describe("pairing limits", () => {
         const outstanding = (prefix: string) => ({ prefix, countMs: 600_000, keepMs: 660_000 });
         for (const s of steps) {
           const [slot, prefix] = [`s${s.slot}`, `p${s.prefix}`];
-          const gen = held.get(slot);
-          if (s.op === "open" && gen === undefined) {
+          const [gen, known] = [held.get(slot), ledger.get(slot)];
+          if ((s.op === "open" || s.op === "abort") && gen === undefined) {
             let r = ledger.reserve(slot, prefix, now, MAX_ALL, MAX_PREFIX);
-            if (r.ok && !r.fresh) r = ledger.renew(slot, r.gen, prefix, now, MAX_ALL, MAX_PREFIX);
-            if (r.ok) {
-              ledger.commit(slot, r.gen, now, outstanding(r.prefix), MAX_PREFIX);
-              held.set(slot, r.gen);
+            // A slot that the ledger knows is no new one: it keeps its generation and its first prefix.
+            if (known && known.until > now) expect(r).toMatchObject({ ok: true, fresh: false, gen: known.gen, prefix: known.prefix });
+            else if (r.ok) expect(r).toMatchObject({ fresh: true, prefix });
+            if (s.op === "abort" && r.ok) {
+              // Only the opener that made the reservation gives it back.
+              const mine = ledger.get(slot);
+              ledger.cancel(slot, "another");
+              expect(ledger.get(slot)).toEqual(mine);
+              ledger.cancel(slot, r.gen);
+              expect(ledger.get(slot)).toEqual(r.fresh ? undefined : known);
+            }
+            if (s.op === "open" && r.ok) {
+              if (!r.fresh) r = ledger.renew(slot, r.gen, prefix, now, MAX_ALL, MAX_PREFIX);
+              if (r.ok) {
+                ledger.commit(slot, r.gen, now, outstanding(r.prefix), MAX_PREFIX);
+                held.set(slot, r.gen);
+              }
+            }
+            if (!r.ok) {
+              const { all, mine } = ledger.counts(now, prefix);
+              expect(mine === MAX_PREFIX || all === MAX_ALL).toBe(true);
+              refused[mine === MAX_PREFIX ? "prefix" : "relay"]++;
             }
           }
           // Two sockets met: the slot counts no more, but its tombstone stays for a while.
-          if (s.op === "use" && gen !== undefined) ledger.commit(slot, gen, now, { prefix, countMs: 0, keepMs: 60_000 }, MAX_PREFIX);
+          if (s.op === "use" && gen !== undefined) expect(ledger.commit(slot, gen, now, { prefix, countMs: 0, keepMs: 60_000 }, MAX_PREFIX).prefix).toBe(prefix);
           if (s.op === "forget") held.delete(slot);
-          if (s.op === "move" && gen !== undefined && ledger.get(slot)!.countUntil > now) ledger.commit(slot, gen, now, outstanding(prefix), MAX_PREFIX);
+          if (s.op === "move" && gen !== undefined && known!.countUntil > now) {
+            const room = ledger.counts(now, prefix).mine < MAX_PREFIX;
+            expect(ledger.commit(slot, gen, now, outstanding(prefix), MAX_PREFIX).prefix).toBe(room ? prefix : known!.prefix);
+          }
           if (s.op === "wait") now += s.ms;
-          for (const p of ["p0", "p1"]) {
+          for (const p of ["p0", "p1", "p2"]) {
             const { all, mine } = ledger.counts(now, p);
             expect(mine).toBeLessThanOrEqual(MAX_PREFIX);
             expect(all).toBeLessThanOrEqual(MAX_ALL);
@@ -132,5 +128,8 @@ describe("pairing limits", () => {
       }),
       { numRuns: 300 },
     );
+    // Both caps were reached.
+    expect(refused.prefix).toBeGreaterThan(0);
+    expect(refused.relay).toBeGreaterThan(0);
   });
 });

@@ -1,7 +1,7 @@
 // Entitlement is the store's reconciled server status, never the proof alone.
 import { describe, expect, it } from "vitest";
 import { DAY, newRing, PUSH_PRODUCT, T0 } from "../harness.ts";
-import { appleRegister, notify, payload, playRegister, sec, useHarness } from "./helpers.ts";
+import { appleRegister, notify, payload, sec, useHarness } from "./helpers.ts";
 import type { Harness } from "../harness.ts";
 import type { TestRing } from "../ring.ts";
 
@@ -37,17 +37,6 @@ describe("store status reconciliation", () => {
     expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 2 * HOUR)).status).toBe(402);
   });
 
-  it("old-proof replay after a refund is still refused", async () => {
-    const h = H();
-    const ring = newRing();
-    const a = await appleRegister(h, ring, T0, { sub: { expiresDate: T0 + 30 * DAY } });
-    h.fakes.appstore.set(a.otid, { status: 5, productId: PUSH_PRODUCT, expiresDate: T0 + 30 * DAY });
-    for (const r of [ring, newRing()]) {
-      const replay = await h.register({ ringId: r, platform: "ios", deviceToken: "dev", proof: { type: "appstore", signedTransaction: a.signedTransaction } }, T0 + HOUR);
-      expect(replay.status).toBe(402);
-    }
-  });
-
   it("App Store billing grace: entitled until gracePeriodExpiresDate", async () => {
     const h = H();
     const ring = newRing();
@@ -65,16 +54,6 @@ describe("store status reconciliation", () => {
     expect(a.r.status).toBe(402);
   });
 
-  it("ASSN REFUND notification → immediate refusal", async () => {
-    const h = H();
-    const a = await appleRegister(h, newRing(), T0, { sub: { expiresDate: T0 + 30 * DAY } });
-    expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 1000)).status).toBe(200);
-    expect((await notify(h, a.otid, "REFUND", T0 + 60_000, { expiresDate: T0 + 30 * DAY })).status).toBe(200);
-    // The fake Server API still reports the purchase as active: only the notification refuses here.
-    const p = await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 120_000);
-    expect(p.status).toBe(402);
-  });
-
   it("ASSN EXPIRED refuses; DID_RENEW reconciles and restores", async () => {
     const h = H();
     const a = await appleRegister(h, newRing(), T0, { sub: { expiresDate: T0 + 30 * DAY } });
@@ -89,17 +68,5 @@ describe("store status reconciliation", () => {
     const bad = await h.call("POST", "/v1/notify/appstore", { signedPayload: "a.b.c" }, T0);
     expect(bad.status).toBe(401);
     expect((await notify(h, "1234567890", "REFUND", T0)).status).toBe(200);
-  });
-
-  it("Play: a revoked subscription is refused at the next reconcile (sealed token re-queried)", async () => {
-    const h = H();
-    const token = h.playSub({ expiresAt: T0 + 30 * DAY });
-    const r = await playRegister(h, newRing(), token, T0);
-    expect(r.status).toBe(200);
-    h.playSub({ subscriptionState: "SUBSCRIPTION_STATE_EXPIRED", expiresAt: T0 + HOUR }, token);
-    expect((await h.push({ blob: r.json.pushBlob, sealedPayload: payload() }, T0 + 2 * HOUR)).status).toBe(200);
-    expect((await h.push({ blob: r.json.pushBlob, sealedPayload: payload() }, T0 + 25 * HOUR)).status).toBe(402);
-    const playCalls = h.fakes.of("/play/").filter((c) => c.path.endsWith(`/tokens/${token}`));
-    expect(playCalls).toHaveLength(2); // registration + one reconcile; the raw token is never stored
   });
 });

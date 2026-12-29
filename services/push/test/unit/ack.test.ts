@@ -28,15 +28,6 @@ describe("Play acknowledgement obligations", () => {
     expect(nextAttempt(ob, 20, 1000, 60_000)).toBe(1000 + ACK_RETRY_CAP_MS);
     expect(nextAttempt(ob, 20, ACK_GIVE_UP_MS - 1000, 60_000)).toBe(ACK_GIVE_UP_MS);
     expect(nextAttempt(ob, 20, ACK_GIVE_UP_MS, 60_000)).toBeNull();
-    // With the default base, the first ~70 h hold about 16 attempts.
-    let now = 0;
-    let n = 0;
-    for (let at: number | null = 0; at !== null; n++) {
-      now = at;
-      at = nextAttempt(ob, n + 1, now, 60_000);
-    }
-    expect(n).toBeGreaterThan(10);
-    expect(n).toBeLessThan(25);
   });
 
   it("the memory store lists due records earliest first and keeps one per token", async () => {

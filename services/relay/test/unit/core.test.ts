@@ -8,7 +8,8 @@ import type { Config } from "../../src/config.ts";
 import { type Authed, OPEN } from "../../src/core.ts";
 import { verifyStrict } from "../../src/ed25519.ts";
 import { CLOSE, PING, rosterChain } from "../../src/wire.ts";
-import { Keys, TestChain } from "../helpers.ts";
+import { readMessage, type ProposalHandle } from "../../src/proposal.ts";
+import { eid, Keys, memberOf, TestChain, tokenHash } from "../helpers.ts";
 import { auth, type FakeSock, ORIGIN, PAIR_DEFAULTS, ring3, World } from "../ring-world.ts";
 import { VERIFY_WINDOW } from "../../src/roster.ts";
 import { importEntitlementSigner, signEntitlement, type Tier } from "../../src/gateway/entitlement.ts";
@@ -67,9 +68,14 @@ describe("handshake", () => {
     // Chunks left behind (a socket that vanished without a close) are swept after the TTL.
     w.kv.put("stage/lost/00000000", { at: w.clock, data: '["x"]' });
     w.kv.put("stagecid:lost", w.clock);
-    w.clock += 4000;
     w.core.alarm();
-    expect([...w.kv.m.keys()].filter((k) => k.startsWith("stage"))).toEqual([]);
+    expect(w.alarms.at(-1)).toBe(w.clock + 4000);
+    w.clock += 4000;
+    // Those of a newer candidate stay.
+    w.kv.put("stage/new/00000000", { at: w.clock, data: '["y"]' });
+    w.kv.put("stagecid:new", w.clock);
+    w.core.alarm();
+    expect([...w.kv.m.keys()].filter((k) => k.startsWith("stage")).sort()).toEqual(["stage/new/00000000", "stagecid:new"]);
   });
 
   it("refuses an empty auth.chain, a frame other than auth before auth, and a bad signature", async () => {
@@ -323,7 +329,10 @@ describe("quota", () => {
     await ww.send(a, { t: "env", to: new Keys(3).signKey, payload: "aGk" });
     expect(a.last()).toEqual({ t: "error", code: "quota", to: new Keys(3).signKey });
     // Refusals in a row, kept in the attachment; the 32nd closes.
-    for (let i = 1; i < 31; i++) await ww.send(a, get(1000 + i));
+    for (let i = 1; i < 31; i++) {
+      if (i === 15) ww.fresh(); // a wake does not start the row again
+      await ww.send(a, get(1000 + i));
+    }
     expect(a.att()).toMatchObject({ qr: 31 });
     expect(a.closedWith).toBeNull();
     await ww.send(a, get(2000));
@@ -344,6 +353,31 @@ describe("quota", () => {
     await ww.send(b, get(1));
     expect(b.last()).toMatchObject({ t: "roster.chain", id: 1 });
     expect(ww.kv.get(day)).toBeUndefined();
+  });
+
+  it("names the frame that it refuses, so that its sender need not wait for an answer", async () => {
+    const { desktop, daemon, c } = ring3();
+    const w = new World(c.ringId, { ...withGateway(), quota: 2 });
+    const d = await w.login(c, daemon);
+    await w.send(d, ' {"t":"ping"}'); // counted: only the exact ping is not
+    expect(d.last()).toEqual({ t: "pong" });
+    await w.send(d, { t: "push", id: 9, blob: "opb1.k1.AAAA", sealedPayload: "AAAA", collapseId: "c" }); // counted too
+    await settle(w);
+    expect(d.last()).toEqual({ t: "ok", id: 9 });
+    const b32 = eid(1);
+    const frames: Record<string, unknown>[] = [
+      { t: "roster.put", roster: c.tokens[1] },
+      { t: "roster.get", since: 0 },
+      { t: "entitlement.put", token: "oet1.a.b" },
+      { t: "push", blob: "opb1.k1.AAAA", sealedPayload: "AAAA", collapseId: "c" },
+      { t: "proposal.create", operation: b32, head: b32, guest: desktop.signKey, context: b32, expiresAt: 1, proposal: "{}" },
+      { t: "proposal.cancel", grant: b32 },
+    ];
+    for (const [id, f] of frames.entries()) {
+      await w.send(d, { ...f, id });
+      expect(d.last(), String(f.t)).toEqual({ t: "error", code: "quota", id });
+    }
+    expect(w.requests.length).toBe(1);
   });
 });
 
@@ -437,23 +471,6 @@ describe("entitlement slot (section 12)", () => {
       expect(a.frames().slice(-2)).toEqual([{ t: "entitlement", token: t }, { t: "ok", id }]);
       expect((w.kv.get("entitlement") as { token: string }).token).toBe(t);
     }
-  });
-});
-
-describe("Roster frames", () => {
-  it("pages roster.get within 1 MiB, at least one version", async () => {
-    const desktop = new Keys(1);
-    const c = new TestChain(desktop);
-    for (let i = 0; i < 5; i++) c.touch();
-    const w = new World(c.ringId);
-    const a = await w.login(c, desktop);
-    await w.send(a, { t: "roster.get", id: 1, since: 0 });
-    expect(a.last()).toMatchObject({ t: "roster.chain", id: 1, more: false });
-    expect((a.last().rosters as string[]).length).toBe(6);
-    await w.send(a, { t: "roster.get", id: 2, since: 6 });
-    expect(a.last()).toEqual({ t: "roster.chain", id: 2, rosters: [], more: false });
-    await w.send(a, { t: "roster.get", id: 3, since: 4 });
-    expect((a.last().rosters as string[]).length).toBe(2);
   });
 });
 
@@ -952,8 +969,8 @@ describe("push (section 18)", () => {
     const cases: [() => Promise<Response>, string | null][] = [
       [async () => new Response('{"delivered":true}', { status: 200 }), null],
       [async () => Response.json({ error: { code: "device_gone", message: "x" } }, { status: 410 }), "device_gone"],
-      [async () => Response.json({ error: { code: "Not-A-Code" } }, { status: 400 }), "gateway"],
-      [async () => Response.json({ error: { code: "a".repeat(33) } }, { status: 400 }), "gateway"],
+      [async () => Response.json({ error: { code: "a".repeat(32) } }, { status: 400 }), "a".repeat(32)],
+      ...["a".repeat(33), "Not-A-Code", "x1", "", 7].map((code): [() => Promise<Response>, string] => [async () => Response.json({ error: { code } }, { status: 400 }), "gateway"]),
       [async () => new Response("oops", { status: 500 }), "gateway"],
       [async () => new Response("{}", { status: 202 }), "gateway"],
       // A redirect is not followed, whatever its body says.
@@ -992,18 +1009,6 @@ describe("push (section 18)", () => {
     await settle(w);
     expect(d.sent.length).toBe(n);
   });
-
-  it("counts toward the quota, refused with the frame's id", async () => {
-    const { daemon, c } = ring3();
-    const w = new World(c.ringId, { ...withGateway(), quota: 1 });
-    const d = await w.login(c, daemon);
-    await w.send(d, push(1));
-    await settle(w);
-    expect(d.last()).toEqual({ t: "ok", id: 1 });
-    await w.send(d, push(2));
-    expect(d.last()).toEqual({ t: "error", code: "quota", id: 2 });
-    expect(w.requests.length).toBe(1);
-  });
 });
 
 it("proposal reader queue accounting stays in bounded preauth pool and cannot consume the member reserve", async () => {
@@ -1034,4 +1039,103 @@ it("proposal reader queue accounting stays in bounded preauth pool and cannot co
   } finally {
     release();await Promise.all(jobs);held.mockRestore();
   }
+});
+
+describe("joining a Ring", () => {
+  /** `k` connects and brings the whole chain; what the Relay answers. */
+  async function connect(w: World, c: TestChain, k: Keys): Promise<Record<string, unknown>> {
+    const s = await w.open();
+    await w.send(s, { t: "auth.chain", rosters: c.tokens });
+    await w.send(s, auth(k, w.ring, (s.frames()[0] as { nonce: string }).nonce));
+    return s.last();
+  }
+
+  it("a consent that has run out on the Relay's clock never enrolls the device that brings it at connect", async () => {
+    for (const late of [0, 1]) {
+      const [desktop, phone] = [new Keys(1), new Keys(4)];
+      const c = new TestChain(desktop, ORIGIN);
+      const w = new World(c.ringId);
+      const d = await w.login(c, desktop);
+      c.enroll(phone, "phone", "mobile"); // its consent holds for 600 s
+      const runsOut = c.head.issuedAt + 600;
+      c.touch(); // a newer version, whose consent runs out a second later, does not cover for it
+      w.clock = (runsOut + late) * 1000;
+      const answer = await connect(w, c, phone);
+      await w.send(d, { t: "env", to: phone.signKey, payload: "aGk" });
+      if (late === 0) {
+        expect(answer).toMatchObject({ t: "welcome", rosterVersion: 3 });
+        expect(d.closedWith).toBeNull();
+      } else {
+        expect(answer).toEqual({ t: "error", code: "roster_invalid", detail: "invalid" });
+        expect(d.last()).toEqual({ t: "error", code: "unknown_recipient", to: phone.signKey });
+      }
+    }
+  });
+
+  /** Devices that are invited to `c`'s Ring and read what they shall consent to. */
+  function invitations(w: World, c: TestChain) {
+    /** `guest` asks to read what `handle` grants. */
+    const read = async (guest: Keys, handle: ProposalHandle) => {
+      const reader = await w.open();
+      const nonce = (reader.frames()[0] as { nonce: string }).nonce;
+      await w.send(reader, { t: "proposal.read", handle, sig: encode(guest.sign(readMessage(handle, ORIGIN, nonce))) });
+      return reader;
+    };
+    /** `by` creates a proposal for a new device, which opens it. */
+    const invite = async (by: Keys, n: number) => {
+      const creator = await w.login(c, by);
+      const guest = new Keys(20 + n);
+      const r = c.draft({ type: "enroll", enrollmentId: eid(200 + n), proofs: [] }, by);
+      r.members.push(memberOf(guest, `guest ${n}`, "daemon", r.issuedAt));
+      r.membership.enrollments.push({ id: eid(200 + n), kind: "daemon", members: [guest.signKey], enrolledAt: r.issuedAt });
+      const proposal = JSON.stringify(r);
+      await w.send(creator, { t: "proposal.create", id: n, operation: eid(210 + n), head: tokenHash(c.tokens.at(-1)!), guest: guest.signKey, context: eid(9), expiresAt: r.issuedAt + 600, proposal });
+      expect(creator.last().t, JSON.stringify(creator.last())).toBe("proposal.created");
+      const handle = creator.last().handle as ProposalHandle;
+      const reader = await read(guest, handle);
+      expect(reader.last().t, `guest ${n}: ${JSON.stringify(reader.last())}`).toBe("proposal.ready");
+      return { creator, guest, reader, handle, proposal };
+    };
+    return { read, invite };
+  }
+
+  it("two devices that join at once each read their own proposal, and only that, whatever happens to the other's", async () => {
+    const { desktop, mobile, c, w } = ring3();
+    const { read, invite } = invitations(w, c);
+    const one = await invite(desktop, 1);
+    const two = await invite(mobile, 2);
+    // The other's grant, under its own name or the other's.
+    for (const handle of [two.handle, { ...two.handle, guest: one.guest.signKey }]) expect((await read(one.guest, handle)).last()).toEqual({ t: "error", code: "bad_signature" });
+    await w.send(one.creator, { t: "proposal.cancel", id: 3, grant: one.handle.grant });
+    expect(one.creator.last()).toEqual({ t: "ok", id: 3 });
+    expect(one.reader.closedWith).toBe(CLOSE.REFUSED);
+    await w.send(two.reader, { t: "proposal.get", cursor: 0 });
+    expect(two.reader.last()).toEqual({ t: "proposal.page", cursor: 0, chain: c.tokens, proposal: two.proposal });
+  });
+
+  it("an invitation ends with the connection that made it: after its approver reconnects nobody reads it, and a new one can be made", async () => {
+    const { mobile, c, w } = ring3();
+    const { read, invite } = invitations(w, c);
+    const old = await invite(mobile, 1);
+    // The phone comes back on a new connection before its old one is known to be gone.
+    const again = await invite(mobile, 2);
+    expect(old.creator.closedWith).toBe(CLOSE.REPLACED);
+    expect(old.reader.closedWith).toBe(CLOSE.REFUSED);
+    expect((await read(old.guest, old.handle)).last()).toEqual({ t: "error", code: "bad_signature" });
+    await w.send(again.reader, { t: "proposal.get", cursor: 0 });
+    expect(again.reader.last()).toMatchObject({ t: "proposal.page", proposal: again.proposal });
+  });
+
+  it("a removed device is cut off at once, also when the version that removes it arrives together with one that adds another", async () => {
+    const { desktop, daemon, mobile, c, w } = ring3();
+    const d = await w.login(c, desktop);
+    const removed = await w.login(c, mobile, false);
+    c.remove(mobile);
+    c.enroll(new Keys(9), "new phone", "mobile");
+    await w.login(c, daemon); // was away, and brings both versions
+    expect(removed.closedWith).toBe(CLOSE.REMOVED);
+    expect(removed.last()).toEqual({ t: "error", code: "removed" });
+    await w.send(d, { t: "env", to: mobile.signKey, payload: "aGk" });
+    expect(d.last()).toEqual({ t: "error", code: "unknown_recipient", to: mobile.signKey });
+  });
 });

@@ -570,6 +570,26 @@ fn line_appended_while_subscribing_arrives_once() {
     assert!(quiet_for(&mut m, t, POLL * 6).is_empty());
 }
 
+/// A message that the agent is still writing when the conversation is opened is there once, as
+/// soon as it is complete.
+#[test]
+fn a_message_half_written_at_subscribe_arrives_once() {
+    let mut e = env();
+    let f = e.claude_file(SID);
+    append(&f, &agent("one"));
+    let line = format!("{}\n", agent("two"));
+    let (written, rest) = line.split_at(line.len() / 2);
+    let mut file = fs::OpenOptions::new().append(true).open(&f).unwrap();
+    file.write_all(written.as_bytes()).unwrap();
+    let t = e.open("claude", Some(SID));
+    let mut m = e.mobile();
+    let page = subscribe(&mut m, t).unwrap();
+    assert_eq!(texts(&page.items), ["a:one"]);
+    file.write_all(rest.as_bytes()).unwrap();
+    assert_eq!(texts(&next_append(&mut m, t).items), ["a:two"]);
+    assert!(quiet_for(&mut m, t, POLL * 6).is_empty());
+}
+
 #[test]
 fn unlinked_codex_then_linked() {
     let mut e = env();
@@ -659,6 +679,12 @@ fn a_rewind_resets_to_the_new_branch_and_pages_stay_on_it() {
     // Asked again with the same cursor: the same answer.
     let again = older(&mut m, t, a.gen, before).unwrap();
     assert_eq!(texts(&again.items), ["u:A", "a:a"]);
+    // Nor does one who opens the conversation only now see the abandoned branch.
+    let mut late = e.mobile();
+    let page = subscribe(&mut late, t).unwrap();
+    assert_eq!(texts(&page.items), want);
+    let p = older(&mut late, t, page.gen, page.before.unwrap()).unwrap();
+    assert_eq!(texts(&p.items), ["u:A", "a:a"]);
     // A normal next prompt on the new branch is an append, not another reset.
     append(&f, &node(user("D"), "p3", Some("c48")));
     e.report(t, AgentStatus::Finished);

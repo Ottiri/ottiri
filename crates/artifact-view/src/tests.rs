@@ -12,6 +12,7 @@ struct Fake {
     sent: Mutex<Vec<String>>,
     refuses: Mutex<Option<String>>,
     unseen: std::sync::atomic::AtomicBool,
+    ends: Mutex<Option<ReplyState>>,
 }
 
 impl Fake {
@@ -62,7 +63,12 @@ impl Source for Fake {
         Ok(ReplyState::Queued)
     }
     fn state(&self, _: Uuid) -> Result<ReplyState, String> {
-        Ok(ReplyState::Sent)
+        Ok(self
+            .ends
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(ReplyState::Sent))
     }
 }
 
@@ -204,6 +210,32 @@ fn only_the_bar_sends() {
         body(&browser.post(&send, &text)),
         json!({"error": NEEDS_YOU})
     );
+}
+
+/// "Sent" clears the text in the bar, so it is said only of a text that the agent got.
+#[test]
+fn only_a_text_that_arrived_is_called_sent() {
+    let (_server, fake, browser, bar) = open();
+    let state = format!("{bar}state?reply={}", Uuid::from_u128(1));
+    for (ends, want) in [
+        (ReplyState::Queued, "waiting"),
+        (ReplyState::Typing, "waiting"),
+        (ReplyState::Sent, "sent"),
+        (ReplyState::Unconfirmed, "back"),
+        (ReplyState::Unknown, "back"),
+        (
+            ReplyState::Returned {
+                reason: ReturnReason::Stopping,
+            },
+            "back",
+        ),
+    ] {
+        *fake.ends.lock().unwrap() = Some(ends.clone());
+        let told = body(&browser.get(&state))["reply"].clone();
+        assert_eq!(told["state"], want, "{ends:?}");
+        let reason = told["text"].as_str().unwrap_or_default();
+        assert_eq!(reason.is_empty(), want != "back", "{ends:?}: {told}");
+    }
 }
 
 #[test]

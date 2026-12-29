@@ -24,7 +24,7 @@ async function until(h: Harness, done: () => boolean, ms = 15_000): Promise<void
 }
 
 describe("acknowledgement scheduler", () => {
-  it("a failed acknowledgement with no further traffic is retried by the scheduler and succeeds", async () => {
+  it("a failed acknowledgement with no further traffic is retried by the scheduler, without a new store read, and succeeds", async () => {
     const h = H();
     const now = Date.now();
     const token = h.playSub({ acknowledgementState: PENDING, expiresAt: now + 30 * DAY });
@@ -32,7 +32,13 @@ describe("acknowledgement scheduler", () => {
     expect((await playRegister(h, newRing(), token, now)).status).toBe(200);
     expect(acks(h, token)).toHaveLength(1);
     // Still failing: the scheduler keeps trying with no request at all.
+    const gets = () => h.fakes.of("/play/").filter((r) => r.method === "GET" && r.path.endsWith(`/tokens/${token}`)).length;
+    const before = gets();
     await until(h, () => acks(h, token).length >= 2);
+    // Play's answer to two updates of one purchase at once is no refusal: it is tried again too.
+    h.fakes.playAck.set(token, { status: 409, body: { error: { code: 409, status: "ABORTED", message: "concurrentUpdate" } } });
+    const n409 = acks(h, token).length;
+    await until(h, () => acks(h, token).length > n409);
     h.fakes.playAck.delete(token);
     await until(h, () => state(h, token) === ACKED);
     // Done: the record is gone, nothing more is sent.
@@ -40,19 +46,6 @@ describe("acknowledgement scheduler", () => {
     await new Promise((r) => setTimeout(r, 1500));
     if (h.target === "memory") await h.tickAcks(Date.now() + DAY);
     expect(acks(h, token)).toHaveLength(n);
-  });
-
-  it("409 concurrentUpdate is retried later without a new store reconcile", async () => {
-    const h = H();
-    const now = Date.now();
-    const token = h.playSub({ acknowledgementState: PENDING, expiresAt: now + 30 * DAY });
-    h.fakes.playAck.set(token, { status: 409, body: { error: { code: 409, status: "ABORTED", message: "concurrentUpdate" } } });
-    expect((await playRegister(h, newRing(), token, now)).status).toBe(200);
-    const gets = () => h.fakes.of("/play/").filter((r) => r.method === "GET" && r.path.endsWith(`/tokens/${token}`)).length;
-    const before = gets();
-    h.fakes.playAck.delete(token);
-    await until(h, () => state(h, token) === ACKED);
-    expect(acks(h, token)).toHaveLength(2);
     expect(gets()).toBe(before);
   });
 

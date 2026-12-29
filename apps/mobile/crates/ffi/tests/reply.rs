@@ -20,7 +20,8 @@ use ottiri_ffi::{
     AgentState, ChatEvent, ChatItemView, ChatListener, FfiError, HostSession, LiveEvent,
     LiveListener, LiveState, ReplyListener, ReplyProgress, RingHandle, RingSnapshot, TerminalView,
 };
-use ottiri_host::server::{TestHook, TestPoint};
+use ottiri_host::server::{Config as DaemonConfig, TestHook, TestPoint};
+use ottiri_protocol::agent_control::{AgentOp, TerminalArg};
 use ottiri_protocol::msg::{AgentStatus, ClientMsg, OpenSpec, SUBMIT_NEEDS_YOU};
 use ottiri_protocol::LaunchSpec;
 use std::path::{Path, PathBuf};
@@ -299,6 +300,14 @@ fn env_hiding(hide: &[&str]) -> Env {
 }
 
 fn env_with_phone(hide: &[&str], tweak: impl FnOnce(&mut ottiri_ffi::Config)) -> Env {
+    env_built(hide, tweak, |_| {})
+}
+
+fn env_built(
+    hide: &[&str],
+    tweak: impl FnOnce(&mut ottiri_ffi::Config),
+    host: impl Fn(&mut DaemonConfig) + Send + Sync + 'static,
+) -> Env {
     let hold = Hold::default();
     let hook = hold.hook();
     let hide: Vec<String> = hide.iter().map(|s| s.to_string()).collect();
@@ -307,6 +316,7 @@ fn env_with_phone(hide: &[&str], tweak: impl FnOnce(&mut ottiri_ffi::Config)) ->
         c.prompt_grace = Duration::from_secs(1);
         c.test_hook = Some(hook.clone());
         c.hide_capabilities = hide.clone();
+        host(c);
     });
     reply_agents();
     let desk = w.desk();
@@ -644,6 +654,46 @@ fn reply_reaches_agent_and_shows_in_chat() {
     assert_eq!(e.reply(&c, "/status"), Ok(()));
     // The space keeps its command menu closed.
     c.expect_input(&typed("/status "));
+}
+
+/// A message of an agent that stayed in the input box is told to whoever opens the conversation
+/// later: a person who does not know of it would send it with their own words.
+#[test]
+fn a_message_left_in_the_input_is_told_to_a_conversation_opened_later() {
+    // The fake echoes nothing, so this Host does not press Enter.
+    let mut e = env_built(&[], |_| {}, |c| c.submit_settle = true);
+    let t = e.open("claude", "web");
+    let mut agent = Desk::surface(e.w.srv.as_ref().unwrap());
+    let mut user = |op| agent.request(&ClientMsg::AgentOp { caller: None, op });
+    let target = TerminalArg::new(t.id.clone());
+    let sent = user(AgentOp::Send {
+        target: target.clone(),
+        text: "deploy it".into(),
+    })
+    .expect("send");
+    let reply = sent["reply"].as_str().unwrap().to_string();
+    let waited = user(AgentOp::Wait {
+        target,
+        reply: Some(reply.parse().unwrap()),
+        after: None,
+        run: None,
+        timeout_s: Some(20),
+    })
+    .expect("wait");
+    assert_eq!(waited["leftInInput"], true, "{waited}");
+    // The phone has heard everything that the Host said so far.
+    e.barrier(&t);
+    for look in ["the note about the message", "the note again"] {
+        let chat = Arc::new(Chat::default());
+        let _h = e
+            .phone
+            .h
+            .open_chat(e.host.clone(), t.id.clone(), chat.clone())
+            .unwrap();
+        chat.wait(look, |ev| {
+            matches!(ev, ChatEvent::AgentSend { reply: r, left_in_input: true, .. } if *r == reply)
+        });
+    }
 }
 
 #[test]

@@ -2651,8 +2651,8 @@ mod tests {
         ]
     }
 
-    /// Every page from the end of `f`, carrying [`Page::back`] (or not), oldest first.
-    fn all_pages(f: &mut File, limit: usize, carry: bool, b: Bounds) -> Vec<String> {
+    /// Every page from the end of `f`, carrying [`Page::back`], oldest first.
+    fn all_pages(f: &mut File, limit: usize, b: Bounds) -> Vec<String> {
         let n = len(f);
         let mut upper = complete_end(f, n);
         let mut back = Back::Free;
@@ -2669,20 +2669,8 @@ mod tests {
                 }
                 None => return seen,
             }
-            back = if carry { pg.back } else { Back::Free };
+            back = pg.back;
         }
-    }
-
-    #[test]
-    fn a_rewind_shows_only_the_new_branch() {
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &rewound());
-        let n = len(&f);
-        let end = complete_end(&mut f, n);
-        let pg = page(&mut f, ChatAgent::Claude, 1, end, 50, Back::Free);
-        assert_eq!(texts(&pg.items), ["A", "a", "C", "c"]);
-        assert_eq!(pg.before, None);
-        assert_eq!(pg.newest.as_deref(), Some("a2"));
     }
 
     #[test]
@@ -2718,28 +2706,12 @@ mod tests {
             "done",
             "next",
         ];
-        assert_eq!(all_pages(&mut f, 50, true, BOUNDS), want);
+        assert_eq!(all_pages(&mut f, 50, BOUNDS), want);
         let n = len(&f);
         let fwd = read_forward(&mut f, ChatAgent::Claude, 1, 0, n, 50, None);
         assert!(!fwd.fork);
         assert_eq!(texts(&fwd.items), want);
         assert_eq!(fwd.last.as_deref(), Some("s1"));
-    }
-
-    #[test]
-    fn a_page_ending_at_the_new_prompt_hands_the_skip_to_the_next_page() {
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &rewound());
-        // Two items: `c` and `C`, then the page is full.
-        let n = len(&f);
-        let end = complete_end(&mut f, n);
-        let pg = page(&mut f, ChatAgent::Claude, 1, end, 2, Back::Free);
-        assert_eq!(texts(&pg.items), ["C", "c"]);
-        assert_eq!(pg.back, Back::Expect(Some("t0".into())));
-        assert_eq!(all_pages(&mut f, 2, true, BOUNDS), ["A", "a", "C", "c"]);
-        // Without the state the next page would show the abandoned branch.
-        let shown = all_pages(&mut f, 2, false, BOUNDS);
-        assert!(shown.contains(&"B".to_string()), "{shown:?}");
     }
 
     #[test]
@@ -2797,23 +2769,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_records_with_a_uuid_are_not_the_parent_a_prompt_follows() {
-        let lines = vec![
-            node(user("A"), "s0", None),
-            node(agent("a"), "a0", Some("s0")),
-            node(json!({"type": "progress", "data": {}}), "g0", Some("a0")),
-            node(user("B"), "p1", Some("a0")),
-        ];
-        let fx = Fixture::new();
-        let (_, mut f) = file_of(&fx, "r", &lines);
-        let n = len(&f);
-        let fwd = read_forward(&mut f, ChatAgent::Claude, 1, 0, n, 50, None);
-        assert!(!fwd.fork);
-        assert_eq!(texts(&fwd.items), ["A", "a", "B"]);
-        assert_eq!(all_pages(&mut f, 50, true, BOUNDS), ["A", "a", "B"]);
-    }
-
-    #[test]
     fn an_unreadable_parent_never_hides_the_conversation() {
         let tiny = Bounds {
             chunk: 1024,
@@ -2839,9 +2794,16 @@ mod tests {
         ];
         let fx = Fixture::new();
         let (_, mut f) = file_of(&fx, "r", &lines);
-        assert_eq!(all_pages(&mut f, 50, true, tiny), ["A", "call /x", "B"]);
+        assert_eq!(all_pages(&mut f, 50, tiny), ["A", "call /x", "B"]);
         let n = len(&f);
         let fwd = read_forward_with(&mut f, ChatAgent::Claude, 1, 0, n, 50, None, tiny);
+        assert!(!fwd.fork);
+        assert_eq!(texts(&fwd.items), ["A", "call /x", "B"]);
+        // The same where the line is short but broken.
+        let text = format!("{}\n{}\n{{broken\n{}\n", lines[0], lines[1], lines[3]);
+        let mut f = File::open(fx.write("s/broken.jsonl", text)).unwrap();
+        let n = len(&f);
+        let fwd = read_forward(&mut f, ChatAgent::Claude, 1, 0, n, 50, None);
         assert!(!fwd.fork);
         assert_eq!(texts(&fwd.items), ["A", "call /x", "B"]);
     }

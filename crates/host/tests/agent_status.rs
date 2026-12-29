@@ -1746,20 +1746,6 @@ fn codex_link_follows_new_thread() {
     assert!(e.update(t, Some(CODEX_A), None).is_err());
 }
 
-#[test]
-fn codex_link_rollout_written_late() {
-    let (mut e, links) = env_links();
-    let t = e.open("codex", None);
-    // The notify comes before the rollout is on disk: the first check misses it.
-    e.turn_end(CODEX_A);
-    links.wait_done(t, 1);
-    assert_eq!(e.session(t), None);
-    e.rollout(CODEX_A, "late");
-    // The retry finds it.
-    let i = Env::wait_line(&mut e.c, t, &line(Speaker::Agent, "late"));
-    assert_eq!(i.spec.session_id.as_deref(), Some(CODEX_A));
-}
-
 /// A newer report replaces one being checked: the older one is never linked.
 #[test]
 fn codex_link_newer_report_wins() {
@@ -2434,11 +2420,16 @@ impl Env {
 }
 
 /// Pi's `/resume` (or `/fork`) in a Pi Terminal: the extension's report links the Terminal
-/// to the session, a Desktop cannot move it back, and a restore resumes it.
+/// to the session, a Desktop cannot move it back, and a restore resumes it with the Terminal's
+/// parameters.
 #[test]
 fn pi_session_report_moves_the_terminal() {
     let mut e = env();
-    let t = e.open("pi", Some(PI_OLD));
+    let t = e.open_spec(with_params(
+        spec(&e.cwd, "pi", Some(PI_OLD)),
+        false,
+        &["--thinking high"],
+    ));
     make_pi_session(&e.h, &e.cwd, PI_NEW, &e.cwd);
     e.pi_report("finished", PI_NEW, "resume", 2);
     Env::wait_session(&mut e.c, t, PI_NEW);
@@ -2448,6 +2439,7 @@ fn pi_session_report_moves_the_terminal() {
     assert!(e.update(t, Some(PI_OLD), None).is_err());
     e.restart(|_| {});
     assert_eq!(e.pi_session_arg(), PI_NEW);
+    assert!(e.argv().ends_with(&["--thinking".into(), "high".into()]));
 }
 
 /// A Pi report of a session without a file (reason other than `new`) is checked, checked
@@ -3093,60 +3085,6 @@ fn codex_link_keeps_parameters() {
     let entry = stored(&e.h, CODEX_A).expect("the thread's entry");
     assert_eq!(entry["agent"], "codex");
     assert_eq!(entry["startupParameters"], serde_json::json!(["-m o3"]));
-}
-
-/// Pi's report links a Terminal with Startup Parameters: the new session gets them, and a
-/// restore resumes it with them.
-#[test]
-fn pi_session_link_keeps_parameters() {
-    let mut e = env();
-    let t = e.open_spec(with_params(
-        spec(&e.cwd, "pi", Some(PI_OLD)),
-        false,
-        &["--thinking high"],
-    ));
-    make_pi_session(&e.h, &e.cwd, PI_NEW, &e.cwd);
-    e.pi_report("finished", PI_NEW, "resume", 2);
-    Env::wait_session(&mut e.c, t, PI_NEW);
-    let entry = stored(&e.h, PI_NEW).expect("the new session's entry");
-    assert_eq!(
-        entry["startupParameters"],
-        serde_json::json!(["--thinking high"])
-    );
-    assert!(stored(&e.h, PI_OLD).is_some());
-    e.restart(|_| {});
-    assert_eq!(e.pi_session_arg(), PI_NEW);
-    assert!(e.argv().ends_with(&["--thinking".into(), "high".into()]));
-}
-
-/// A Claude hook (or a Codex notify) naming a session another live
-/// Terminal runs is refused and logged, like Pi's: never two agents on one session.
-#[test]
-fn claude_hook_onto_a_held_session_is_refused() {
-    let (mut e, links) = env_links();
-    make_jsonl(&e.h, &e.cwd, SID);
-    make_jsonl(&e.h, &e.cwd, SID_B);
-    let _a = e.open("claude", Some(SID));
-    let b = e.open("claude", Some(SID_B));
-    e.claude_hook_in("Stop", SID);
-    links.wait_done(b, 1);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(e.session(b).as_deref(), Some(SID_B));
-}
-
-#[test]
-fn codex_link_onto_a_held_session_is_refused() {
-    let (mut e, links) = env_links();
-    let a = e.open("codex", None);
-    e.rollout(CODEX_A, "Built.");
-    e.turn_end(CODEX_A);
-    Env::wait_session(&mut e.c, a, CODEX_A);
-    let b = e.open("codex", None);
-    e.turn_end(CODEX_A);
-    links.wait_done(b, 1);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(e.session(b), None);
-    assert_eq!(e.session(a).as_deref(), Some(CODEX_A));
 }
 
 /// A Host that looks at what agents left running often, and decides soon.

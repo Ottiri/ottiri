@@ -869,3 +869,56 @@ fn an_older_daemon_is_not_asked() {
         .wait("the next list", |s| s.hosts[0].list_revision > lists);
     assert!(s.hosts[0].terminals.iter().all(|t| t.rights.is_none()));
 }
+
+/// Dismissing the notice of an Artifact only takes the notice away, on every device; the Artifact
+/// goes only when the user deletes it.
+#[test]
+fn dismissing_an_artifact_never_deletes_it() {
+    let w = World::new();
+    let mut desk = w.desk();
+    let dir = w.home.project("web");
+    let id = desk.open_agent(&dir, "maker");
+    let phone = Phone::new();
+    w.pair(&phone);
+    phone.connect();
+    let page = dir.join("page.html");
+    std::fs::write(&page, "<h1>one</h1>").unwrap();
+    let claim = w.home.claim_of(&dir, &id);
+    let made = Desk::surface(w.srv.as_ref().unwrap())
+        .agent_op(
+            &claim,
+            AgentOp::ArtifactPublish {
+                path: page.to_string_lossy().into_owned(),
+                title: Some("Report".into()),
+                artifact: None,
+            },
+        )
+        .expect("publishes");
+    let artifact = made["artifact"].as_str().unwrap().to_string();
+    let shown = |s: &RingSnapshot| {
+        ready(s).then(|| {
+            let of = |t: &ottiri_ffi::TerminalView| t.id == id;
+            let t = s.hosts[0].terminals.iter().find(|t| of(t));
+            t.map_or(vec![], |t| {
+                t.artifacts
+                    .iter()
+                    .map(|a| (a.id.clone(), a.unseen))
+                    .collect()
+            })
+        })
+    };
+    let s = phone.rec.wait("the phone sees the notice", |s| {
+        shown(s) == Some(vec![(artifact.clone(), true)])
+    });
+    let host = s.hosts[0].member.sign_key.clone();
+    block_on(phone.h.dismiss_artifact(host.clone(), artifact.clone(), 1)).expect("dismisses");
+    phone
+        .rec
+        .wait("the notice is gone, the Artifact is not", |s| {
+            shown(s) == Some(vec![(artifact.clone(), false)])
+        });
+    block_on(phone.h.delete_artifact(host, artifact)).expect("deletes");
+    phone
+        .rec
+        .wait("the Artifact is gone", |s| shown(s) == Some(vec![]));
+}

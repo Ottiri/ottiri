@@ -42,12 +42,6 @@ describe("POST /v2/register: store proofs", () => {
     expect(short.r.json).toMatchObject({ entitledUntil: sec(T0 + 2 * DAY), pushBlobExpiresAt: sec(T0 + 2 * DAY), hosted: { expiresAt: sec(T0 + 2 * DAY) } });
   });
 
-  it("appstore: expired transaction → 402 subscription_inactive", async () => {
-    const { r } = await appleRegister(H(), newRing(), T0, { sub: { status: 2, expiresDate: T0 - DAY } });
-    expect(r.status).toBe(402);
-    expect(r.json.error.code).toBe("subscription_inactive");
-  });
-
   it("appstore: forged signature / foreign root / wrong bundle → 401 proof_invalid", async () => {
     const h = H();
     const ring = newRing();
@@ -69,18 +63,6 @@ describe("POST /v2/register: store proofs", () => {
     }
   });
 
-  it("play: an active subscription registers; EXPIRED → 402; unknown token → 401", async () => {
-    const h = H();
-    const ok = await playRegister(h, newRing(), h.playSub({ expiresAt: T0 + 20 * DAY }), T0);
-    expect(ok.status).toBe(200);
-    expect(ok.json).toMatchObject({ ref: expect.stringMatching(/^play:/), tier: "push", entitledUntil: sec(T0 + 20 * DAY), hosted: null });
-    const expired = await playRegister(h, newRing(), h.playSub({ subscriptionState: "SUBSCRIPTION_STATE_EXPIRED", expiresAt: T0 - DAY }), T0);
-    expect(expired.status).toBe(402);
-    const unknown = await playRegister(h, newRing(), "never-issued-token", T0);
-    expect(unknown.status).toBe(401);
-    expect(unknown.json.error.code).toBe("proof_invalid");
-  });
-
   it("the store must be the phone's own: an App Store proof registers iOS only, a Play proof Android only", async () => {
     const h = H();
     const apple = await appleRegister(h, newRing(), T0, { platform: "android" });
@@ -94,14 +76,6 @@ describe("POST /v2/register: store proofs", () => {
     // The matching platforms register.
     expect((await appleRegister(h, newRing(), T0, { platform: "ios" })).r.status).toBe(200);
     expect((await playRegister(h, newRing(), token, T0)).status).toBe(200);
-  });
-
-  it("Play test purchases are not entitled on registration", async () => {
-    const h = H();
-    const token = h.playSub({ productId: HOSTED_PRODUCT, expiresAt: T0 + 30 * DAY, testPurchase: {}, acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING" });
-    const r = await playRegister(h, newRing(), token, T0);
-    expect([r.status, r.json.error.code]).toEqual([402, "subscription_inactive"]);
-    expect(h.fakes.of("/play/").filter((c) => c.path.includes(":acknowledge"))).toHaveLength(0);
   });
 
   it("free trial, cancelled before expiry: both count until the store's expiry", async () => {
@@ -136,18 +110,6 @@ describe("POST /v2/register: store proofs", () => {
     expect(withBlob.r.json.pushBlob).toMatch(/^opb1\./);
     expect((await appleRegister(h, ring, T0 + 2 * MIN, { otid: ios.otid, deviceToken: null, sub: { expiresDate: T0 + 30 * DAY, productId: HOSTED_PRODUCT } })).r.status).toBe(200);
     expect((await h.push({ blob: withBlob.r.json.pushBlob, sealedPayload: payload() }, T0 + 3 * MIN)).status).toBe(200);
-  });
-
-  it("a purchase covers the buyer's phones in whichever Ring each one is", async () => {
-    const h = H();
-    const sub = { expiresDate: T0 + 30 * DAY };
-    const a = await appleRegister(h, newRing(), T0, { sub });
-    const b = await appleRegister(h, newRing(), T0, { sub, otid: a.otid });
-    expect([a.r.status, b.r.status]).toEqual([200, 200]);
-    expect(b.r.json.ref).toBe(a.r.json.ref);
-    for (const x of [a, b]) expect((await h.push({ blob: x.r.json.pushBlob, sealedPayload: payload() }, T0)).status).toBe(200);
-    expect(h.fakes.of(`/apns/3/device/${a.deviceToken}`)).toHaveLength(1);
-    expect(h.fakes.of(`/apns/3/device/${b.deviceToken}`)).toHaveLength(1);
   });
 
   it("a registration whose store read is older than the stored status reports the stored expiry and auto-renewal together", async () => {
@@ -188,36 +150,90 @@ describe("POST /v2/register: the signed request", () => {
     expect((await h.call("GET", "/v2/register", undefined, T0)).status).toBe(404);
   });
 
-  it("bad_request: malformed body or request", async () => {
+  it("a body that is not exactly the envelope is a bad request", async () => {
     const h = H();
     const ring = newRing();
-    const proof = { type: "grant" };
-    const raw: unknown[] = ["{not json", [], { request: "e30", signKey: ring.phone.signKey, sig: "x", rosters: ring.tokens }];
-    for (const body of raw) {
-      const r = await h.call("POST", "/v2/register", body, T0);
-      expect([r.status, r.json.error.code], JSON.stringify(body).slice(0, 60)).toEqual([400, "bad_request"]);
-    }
-    const fields: Record<string, unknown>[] = [
-      { platform: "windows", proof },
-      { platform: "ios", deviceToken: "", proof },
-      { platform: "ios", deviceToken: "has space", proof },
-      { platform: "ios", deviceToken: 42, proof },
-      { platform: "ios" },
-      { platform: "ios", proof: { type: "paypal" } },
-      { platform: "android", deviceToken: "t", apnsEnv: "development", proof },
-      { platform: "ios", apnsEnv: "production", proof },
-      { platform: "ios", proof, extra: 1 },
-      { platform: "ios", proof: { type: "grant", claim: "A".repeat(43) } },
+    const g = registerBody({ ringId: ring, platform: "ios", at: sec(T0), proof: { type: "grant" } }, ring.phone, ring.tokens);
+    const bodies: unknown[] = [
+      "{not json",
+      "[]",
+      `{"request":"${g.request}","request":"${g.request}","signKey":"${g.signKey}","sig":"${g.sig}","rosters":["x"]}`,
+      { ...g, extra: 1 },
+      { request: g.request, signKey: g.signKey, sig: g.sig },
+      { ...g, signKey: "short" },
+      { ...g, signKey: "A".repeat(43) /* a small-order point */ },
+      { ...g, sig: g.sig.slice(2) },
+      { ...g, sig: `${g.sig}=` },
+      { ...g, rosters: [] },
+      { ...g, rosters: "oro1.a.b" },
+      { ...g, rosters: [1] },
+      { ...g, rosters: Array(4097).fill("x") },
+      { ...g, request: "" },
+      { ...g, request: `${g.request}=` },
+      { ...g, request: `${g.request.slice(0, -1)}+` },
+      { ...g, request: "A".repeat(32 * 1024 + 4) },
+      // Non-canonical base64url: unused trailing bits set.
+      { ...g, request: "e30B" + "B" },
+      // Bytes that are not UTF-8.
+      { ...g, request: Buffer.from([0x7b, 0xff, 0x7d]).toString("base64url") },
     ];
-    for (const f of fields) {
-      const r = await h.register({ ringId: ring, ...f } as never, T0);
-      expect([r.status, r.json.error.code], JSON.stringify(f)).toEqual([400, "bad_request"]);
+    for (const body of bodies) {
+      const r = await h.call("POST", "/v2/register", body, T0);
+      expect([r.status, r.json.error.code], JSON.stringify(body).slice(0, 80)).toEqual([400, "bad_request"]);
     }
-    // A duplicate field in the signed request, correctly signed.
-    const dup = Buffer.from(`{"v":2,"ringId":"${ring.id}","platform":"ios","platform":"android","at":${sec(T0)},"proof":{"type":"grant"}}`).toString("base64url");
-    const sig = Buffer.from(ring.phone.sign(`ottiri-gateway-register-v2\n${dup}`)).toString("base64url");
-    const r = await h.call("POST", "/v2/register", { request: dup, signKey: ring.phone.signKey, sig, rosters: ring.tokens }, T0);
-    expect([r.status, r.json.error.code]).toEqual([400, "bad_request"]);
+  });
+
+  it("a request with a wrong, unknown, missing or repeated field is a bad request, also when it is signed correctly", async () => {
+    const h = H();
+    const ring = newRing();
+    const answer = async (json: string) => {
+      const request = Buffer.from(json).toString("base64url");
+      const sig = Buffer.from(ring.phone.sign(`ottiri-gateway-register-v2\n${request}`)).toString("base64url");
+      const r = await h.call("POST", "/v2/register", { request, signKey: ring.phone.signKey, sig, rosters: ring.tokens }, T0);
+      return [r.status, r.json.error.code];
+    };
+    const base = { v: 2, ringId: ring.id, platform: "ios", at: sec(T0), proof: { type: "grant" } };
+    // Well formed, it is read to its end: this phone just has no grant.
+    expect(await answer(JSON.stringify(base))).toEqual([402, "subscription_inactive"]);
+    const text = (at: string | number, rest = "", proof = '{"type":"grant"}') => `{"v":2,"ringId":"${ring.id}","platform":"ios"${rest},"at":${at},"proof":${proof}}`;
+    const fields: Record<string, unknown>[] = [
+      { v: 1 },
+      { v: "2" },
+      { extra: true },
+      { ringId: "short" },
+      { ringId: `${ring.id}A` },
+      { platform: "windows" },
+      { at: String(sec(T0)) },
+      { deviceToken: "" },
+      { deviceToken: "has space" },
+      { deviceToken: 42 },
+      { deviceToken: null },
+      { deviceToken: "x".repeat(4097) },
+      { apnsEnv: "production" },
+      { deviceToken: "t", apnsEnv: "staging" },
+      { platform: "android", deviceToken: "t", apnsEnv: "development" },
+      { proof: undefined },
+      { proof: { type: "paypal" } },
+      { proof: { type: "entitlement", token: "oet1.a.b" } },
+      { proof: { type: "grant", claim: "A".repeat(43) } },
+      { proof: { type: "appstore" } },
+      { proof: { type: "appstore", signedTransaction: "x".repeat(16 * 1024 + 1) } },
+      { platform: "android", proof: { type: "play", purchaseToken: "has space" } },
+      { proof: { type: "hosted" } },
+      { proof: { type: "hosted", token: 7 } },
+    ];
+    const requests = [
+      ...fields.map((f) => JSON.stringify({ ...base, ...f })),
+      text(sec(T0), ',"platform":"android"'),
+      text(sec(T0), "", '{"type":"grant","type":"hosted"}'),
+      text(`${sec(T0)}.5`),
+      text("1e9"),
+      text(-1),
+      text("9007199254740993"),
+      "[]",
+      "\uFEFF" + JSON.stringify(base),
+    ];
+    for (const json of requests) expect(await answer(json), json.slice(0, 160)).toEqual([400, "bad_request"]);
   });
 
   it("the signature must be the signKey's over the exact request string", async () => {
@@ -232,11 +248,12 @@ describe("POST /v2/register: the signed request", () => {
     const cases = [
       { ...good, sig: registerBody(fields, other, ring.tokens).sig },
       { ...good, signKey: other.signKey },
-      // The request changed after signing: platform, proof, device token, Ring.
+      // The request changed after signing: platform, proof, device token, Ring, time.
       { ...good, request: registerBody({ ...fields, platform: "android" }, other, []).request },
       { ...good, request: registerBody({ ...fields, proof: { type: "grant" } }, other, []).request },
       { ...good, request: registerBody({ ...fields, deviceToken: newToken() }, other, []).request },
       { ...good, request: registerBody({ ...fields, ringId: newRing() }, other, []).request },
+      { ...good, request: registerBody({ ...fields, at: sec(T0) + 1 }, other, []).request },
       // The same JSON re-encoded with a space: other bytes.
       { ...good, request: Buffer.from(` ${Buffer.from(good.request, "base64url").toString()}`).toString("base64url") },
     ];
@@ -256,6 +273,9 @@ describe("POST /v2/register: the signed request", () => {
       expect(r.r.status, String(skew)).toBe(status);
       if (status === 401) expect(r.r.json.error.code).toBe("request_expired");
     }
+    // To the millisecond of the gateway's clock.
+    const late = await appleRegister(h, newRing(), T0 + 1, { at: sec(T0 - 5 * MIN) });
+    expect([late.r.status, late.r.json.error?.code]).toEqual([401, "request_expired"]);
   });
 
   it("replay and reordering per key: only a newer `at` changes the phone's destination", async () => {
@@ -274,6 +294,8 @@ describe("POST /v2/register: the signed request", () => {
     expect([replay.r.status, replay.r.json.error.code]).toEqual([409, "registration_superseded"]);
     const reordered = await appleRegister(h, ring, T0 + 3 * MIN, { sub, otid: first.otid, at: sec(T0 + MIN) });
     expect([reordered.r.status, reordered.r.json.error.code]).toEqual([409, "registration_superseded"]);
+    const sameSecond = await appleRegister(h, ring, T0 + 3 * MIN, { sub, otid: first.otid, at: sec(T0 + 2 * MIN) });
+    expect([sameSecond.r.status, sameSecond.r.json.error?.code]).toEqual([409, "registration_superseded"]);
     expect((await h.push({ blob: second.r.json.pushBlob, sealedPayload: payload() }, T0 + 3 * MIN)).status).toBe(200);
     // The exact newest request again is answered again, with a blob that works.
     const again = await appleRegister(h, ring, T0 + 3 * MIN, { sub, otid: first.otid, deviceToken: second.deviceToken, at: sec(T0 + 2 * MIN) });

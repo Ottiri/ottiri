@@ -78,27 +78,6 @@ describe("concurrent registrations", () => {
 });
 
 describe("push against a change in flight", () => {
-  it("push vs eviction: a push that is reconciling when its phone is evicted is refused and sends nothing", async () => {
-    const ring = new TestRing({ phones: 11 });
-    const sub = { expiresDate: T0 + 90 * DAY };
-    const first = await appleRegister(h, ring, T0, { sub, by: ring.phones[0]! });
-    for (let i = 1; i < 10; i++) expect((await appleRegister(h, ring, T0 + i * 1000, { sub, otid: first.otid, by: ring.phones[i]! })).r.status).toBe(200);
-    const at = T0 + 25 * HOUR; // stale: the push will ask the App Store first
-    const barrier = h.fakes.hold((r) => r.path.endsWith(`/inApps/v1/subscriptions/${first.otid}`));
-    const pushing = h.push({ blob: first.r.json.pushBlob, sealedPayload: payload() }, at);
-    await barrier.reached;
-    // The 11th key registers and evicts the least recently registered: the first phone.
-    const eleventh = appleRegister(h, ring, at, { sub, otid: first.otid, by: ring.phones[10]! });
-    barrier.release();
-    expect((await eleventh).r.status).toBe(200);
-    const p = await pushing;
-    // Whichever finished first: after the eviction the old blob never sends again.
-    if (p.status !== 200) expect(p.json.error.code).toBe("phone_not_registered");
-    const after = await h.push({ blob: first.r.json.pushBlob, sealedPayload: payload() }, at + 1000);
-    expect([after.status, after.json.error.code]).toEqual([403, "phone_not_registered"]);
-    expect(h.fakes.of(`/apns/3/device/${first.deviceToken}`).length).toBe(p.status === 200 ? 1 : 0);
-  });
-
   it("push vs eviction, ordered: the eviction lands while the push waits for the store, and the push sends nothing", async () => {
     const ring = new TestRing({ phones: 11 });
     const sub = { expiresDate: T0 + 90 * DAY };
@@ -204,5 +183,7 @@ describe("push against a change in flight", () => {
     expect(r.status).toBe(402);
     expect(r.json.pushBlob).toBeUndefined();
     expect(r.json.hosted).toBeUndefined();
+    // The refused request changed nothing: the phone still has its old destination, and its push is refused for the refund.
+    expect((await h.push({ blob: a.r.json.pushBlob, sealedPayload: payload() }, T0 + 30_000)).json.error.code).toBe("subscription_inactive");
   });
 });

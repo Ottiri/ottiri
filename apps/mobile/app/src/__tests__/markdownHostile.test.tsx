@@ -28,12 +28,55 @@ const hostile: Record<string, string> = {
   'ticks': '`'.repeat(16_000) + 'x',
   'tick pairs': '`a'.repeat(16_000),
   '32K line': 'word '.repeat(6600),
+  'emphasis without an end': '*a '.repeat(10_000),
+  'links without an end': '[a '.repeat(10_000),
 };
+
+/** `text`, which throws once more than `limit` of its characters were read. */
+function counted(text: string, limit: number): string {
+  let read = 0;
+  const count = (n: number) => {
+    read += n;
+    if (read > limit) {
+      throw new Error(`more than ${limit} characters read for ${text.length}`);
+    }
+  };
+  const wrap = (s: string): string =>
+    new Proxy(Object(s) as object, {
+      get(whole, key) {
+        if (key === 'length') {
+          return s.length;
+        }
+        if (typeof key === 'string' && key >= '0' && key < ':') {
+          count(1);
+          return s[Number(key)];
+        }
+        if (key === 'indexOf') {
+          return (what: string, from = 0) => {
+            const at = s.indexOf(what, from);
+            count((at < 0 ? s.length : at) - from + 1);
+            return at;
+          };
+        }
+        if (key === 'slice') {
+          return (from: number, to?: number) => {
+            const part = s.slice(from, to);
+            count(part.length);
+            return wrap(part);
+          };
+        }
+        count(s.length);
+        const other = Reflect.get(whole, key, whole) as unknown;
+        return typeof other === 'function' ? other.bind(s) : other;
+      },
+    }) as unknown as string;
+  return wrap(text);
+}
 
 describe('Markdown against hostile input', () => {
   for (const [name, src] of Object.entries(hostile)) {
-    it(`parses and renders ${name} quickly and bounded`, () => {
-      const t0 = Date.now();
+    // A long message never freezes the app: each character is read a bounded number of times.
+    it(`parses and renders ${name} bounded`, () => {
       const blocks = parseMarkdown(src);
       expect(blockDepth(blocks)).toBeLessThanOrEqual(MAX_DEPTH);
       for (const b of blocks) {
@@ -42,11 +85,12 @@ describe('Markdown against hostile input', () => {
           spanText(b.spans);
         }
       }
-      expect(spanDepth(parseInline(src))).toBeLessThanOrEqual(MAX_DEPTH);
+      const spans = parseInline(counted(src, 100 * src.length));
+      expect(spans.length).toBeGreaterThan(0);
+      expect(spanDepth(spans)).toBeLessThanOrEqual(MAX_DEPTH);
       const r = render(<Markdown text={src} testID="md" />);
       expect(r.getByTestId('md')).toBeTruthy();
       r.unmount();
-      expect(Date.now() - t0).toBeLessThan(3000);
     });
   }
 

@@ -23,6 +23,7 @@ describe("quota", () => {
     expect(await s.consumeQuota("r", "d", limits, "a4")).toEqual({ ok: true });
     expect(await s.consumeQuota("r", "d", limits, "a5")).toEqual({ ok: false, reason: "attempts" });
     expect(s.quotas.get("r|d")).toMatchObject({ delivered: 2, attempts: 4 });
+    expect(decideConsume(null, "d", { deliveries: 0, attempts: 1 }, "x").result).toEqual({ ok: false, reason: "quota" });
   });
 
   it("a refund applies at most once per attempt id, and never after settling", async () => {
@@ -35,18 +36,6 @@ describe("quota", () => {
     expect(await s.refundQuota("r", "d", "a2")).toBe(false);
     expect(await s.refundQuota("r", "d", "never")).toBe(false);
     expect(s.quotas.get("r|d")).toMatchObject({ delivered: 1, pending: [] });
-  });
-
-  it("counters are per Ring and day: a delayed request for yesterday never touches today", async () => {
-    const s = new MemoryStore();
-    await s.consumeQuota("r", "d1", limits, "a1");
-    await s.consumeQuota("r", "d1", limits, "a2");
-    expect(await s.consumeQuota("r", "d2", limits, "b1")).toEqual({ ok: true });
-    expect(await s.consumeQuota("r", "d1", limits, "a3")).toEqual({ ok: false, reason: "quota" });
-    expect(await s.refundQuota("r", "d1", "a1")).toBe(true);
-    expect(await s.refundQuota("r", "d2", "a2")).toBe(false);
-    expect(s.quotas.get("r|d2")).toMatchObject({ delivered: 1, attempts: 1 });
-    expect(decideConsume(null, "d", { deliveries: 0, attempts: 1 }, "x").result).toEqual({ ok: false, reason: "quota" });
   });
 });
 

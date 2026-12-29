@@ -180,7 +180,10 @@ Deno.test("the grant book under contention: one Ring per code, no lost change, t
   assertEquals(await s.ringAccess("o"), { owner: true, endsAt: null });
   for (let i = 12; i < MAX_GRANTS; i++) if (!(await s.ownerOp("o", make(i), 100)).ok) throw new Error(`grant ${i}`);
   const list = await s.ownerOp("o", { type: "list" }, 100);
-  assertEquals(list.ok && [list.grants.length, list.grants[0]!.id, list.grants[MAX_GRANTS - 1]!.id], [MAX_GRANTS, `g${MAX_GRANTS - 1}`, "g0"]);
+  // The newest first. The first 12 were made at once, so any of them may be the oldest.
+  const ids = list.ok ? list.grants.map((g) => g.id) : [];
+  assertEquals(ids.slice(0, MAX_GRANTS - 12), Array.from({ length: MAX_GRANTS - 12 }, (_, i) => `g${MAX_GRANTS - 1 - i}`));
+  assertEquals(ids.slice(MAX_GRANTS - 12).sort(), grants.map((g) => g.id).sort());
   assertEquals(await s.ownerOp("o", make(MAX_GRANTS), 100), { ok: false, code: "too_many_grants" });
   await s.ownerOp("o", { type: "delete", id: "g500" }, 100);
   let left = 0;

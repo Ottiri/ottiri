@@ -122,7 +122,7 @@ proptest! {
     /// Bug: a process whose name is not UTF-8, or holds a bracket and spaces, could not be read.
     #[test]
     fn a_process_is_read_whatever_its_name(
-        name in prop::collection::vec(any::<u8>(), 0..16),
+        name in prop::collection::vec(prop_oneof![3 => any::<u8>(), 1 => prop::sample::select(b") (".to_vec())], 0..16),
         (pid, parent, session) in any::<(u32, u32, u32)>(),
     ) {
         let mut line = format!("{pid} (").into_bytes();
@@ -150,7 +150,14 @@ proptest! {
         match resolve_id(&ids, &name) {
             Ok(t) => prop_assert_eq!(fits, vec![&t]),
             Err(e) if take < 8 => prop_assert_eq!(e.code, ErrorCode::BadRequest),
-            Err(_) => prop_assert_ne!(fits.len(), 1),
+            Err(e) => {
+                let code = if fits.is_empty() { ErrorCode::UnknownTerminal } else { ErrorCode::AmbiguousTerminal };
+                prop_assert_ne!(fits.len(), 1);
+                prop_assert_eq!(e.code, code);
+            }
         }
+        // The whole id finds a Terminal only among those the caller sees.
+        let whole = resolve_id(&ids, &make(of).to_string());
+        prop_assert_eq!(whole.map_err(|e| e.code), ids.iter().find(|i| **i == make(of)).copied().ok_or(ErrorCode::UnknownTerminal));
     }
 }

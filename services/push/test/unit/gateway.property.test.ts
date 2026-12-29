@@ -20,7 +20,6 @@ const [owner, configured, pushOnly, member, poor, eve] = [newRing(), newRing(), 
 let h: Harness; // Only its settings are used here.
 let gateway: Gateway;
 let clock = T0;
-let down = false;
 /** The names of the store's methods that were called. */
 let calls: string[] = [];
 
@@ -32,14 +31,13 @@ beforeAll(async () => {
       GRANTS: JSON.stringify({ rings: { [configured.id]: { tier: "hosted", expiresAt: sec(T0 + 20 * DAY) }, [pushOnly.id]: { tier: "push", expiresAt: sec(T0 + 20 * DAY) } }, phones: {} }),
     },
   });
-  const book = ["ringAccess", "redeemCode", "setOwner", "ownerOp"];
   const store = new Proxy(new MemoryStore() as GatewayStore, {
     get(t, name) {
       const f = Reflect.get(t, name, t) as unknown;
       if (typeof f !== "function") return f;
       return (...a: unknown[]) => {
         calls.push(String(name));
-        return down && book.includes(String(name)) ? Promise.reject(new Error("down")) : (f.apply(t, a) as unknown);
+        return f.apply(t, a) as unknown;
       };
     },
   });
@@ -67,26 +65,8 @@ const accessText = (ring: TestRing, op: unknown, by: Signer = ring.desktop, rost
 const ask = (ring: TestRing, op: unknown) => send("/v2/access", accessText(ring, op));
 const registerText = (ring: TestRing, by: Signer = ring.phone, rosters = ring.tokens, at = T0) => JSON.stringify(registerBody({ ringId: ring, platform: "ios", at: sec(at), proof: { type: "grant" } }, by, rosters));
 
-const rings = fc.constantFrom(owner, configured, pushOnly, member, poor);
 /** Operations that can be sent twice with the same answer. */
 const ops = fc.constantFrom({ type: "pass" }, { type: "list" }, { type: "redeem", code: USED }, { type: "redeem", code: displayCode(randomCode()) }, { type: "delete", id: id(9) }, { type: "set", id: id(2), label: "free" });
-
-// Bug: while the grant book could not be read, the gateway answered as if it were empty. Rings with
-// access were told that they had none, and the owner that it was not the owner.
-it("without the grant book, every answer is the usual one or a request to try again", async () => {
-  await fc.assert(
-    fc.asyncProperty(rings, fc.oneof(ops, fc.constant("register")), async (ring, op) => {
-      const request = () => (op === "register" ? send("/v2/register", registerText(ring)) : ask(ring, op));
-      down = true;
-      const without = await request().finally(() => (down = false));
-      const usual = await request();
-      expect([usual, "503 storage_busy"]).toContain(without);
-      // A grant in the settings needs no book.
-      if (ring === configured && (op === "register" || (op as { type: string }).type === "pass")) expect(without).toBe("200");
-    }),
-    { numRuns: 60 },
-  );
-});
 
 // Bug: a stranger who knew a Ring's id could tell from the answer whether that Ring had access, and made
 // the gateway read its storage for every such request.

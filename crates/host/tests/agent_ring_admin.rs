@@ -78,7 +78,8 @@ fn assert_no_words(words: &str) {
 // ── A computer: Daemon, Desktop Ring, Manager with its Local Host ───────
 
 fn fast(c: &mut Config) {
-    c.ring_admin_wait.nonce = Duration::from_secs(3);
+    // Every operation needs a nonce, also on a busy computer.
+    c.ring_admin_wait.nonce = WAIT;
     c.ring_admin_wait.status = Duration::from_secs(8);
 }
 
@@ -863,7 +864,10 @@ fn a_removal_held_past_its_deadline_publishes_nothing() {
     let hook = gate.hook();
     let a = desktop_with(
         &relay,
-        |c| c.ring_admin_wait.remove = Duration::from_secs(1),
+        |c| {
+            c.ring_admin_wait.nonce = Duration::from_secs(3);
+            c.ring_admin_wait.remove = Duration::from_secs(1)
+        },
         move |c| c.adoption_test_hook = Some(hook),
     );
     let x = ask_removal(&a, &relay);

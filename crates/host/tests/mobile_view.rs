@@ -283,40 +283,52 @@ fn mobile_control_frames_not_delayed() {
     assert!(m.at[i] - sent < ms(300), "list after {:?}", m.at[i] - sent);
 }
 
+/// A phone gets the last output before the exit, also when it fell behind and what it had
+/// missed was dropped.
 #[test]
 fn mobile_exit_follows_all_output() {
-    let mut e = env(
-        "read x\ni=0\nwhile [ $i -lt 2000 ]; do echo \"line $i\"; i=$((i+1)); done\n\
-         echo LAST\nexit 3\n",
-    );
-    let mut m = e.mobile();
-    attach_at(&mut m, e.t);
-    e.desk.attach(e.t);
-    e.desk.input(e.t, "\n");
-    m.expect_msg(
-        "term.exit",
-        |x| matches!(x, ServerMsg::TermExit { terminal, code: 3 } if *terminal == e.t),
-    );
-    m.drain_for(ms(300));
-    let exit = m
-        .log
-        .iter()
-        .position(|x| matches!(x, Ev::Msg(ServerMsg::TermExit { .. })))
-        .unwrap();
-    let before: Vec<u8> = m.log[..exit]
-        .iter()
-        .filter_map(|x| match x {
-            Ev::Out(t, d) if *t == e.t => Some(d.clone()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    assert!(find(&before, b"line 1999").is_some());
-    assert!(find(&before, b"LAST").is_some());
-    assert!(
-        !m.log[exit..].iter().any(|x| matches!(x, Ev::Out(..))),
-        "output after term.exit"
-    );
+    for behind in [false, true] {
+        let mut e = env_with(
+            "read x\ni=0\nwhile [ $i -lt 2000 ]; do echo \"line $i\"; i=$((i+1)); done\n\
+             echo LAST\nexit 3\n",
+            |c| {
+                if behind {
+                    c.conn_output_cap = 8 * 1024;
+                    c.mobile_frame_idle = Duration::from_secs(60);
+                    c.mobile_replay_cap = 4 * 1024;
+                }
+            },
+        );
+        let mut m = e.mobile();
+        attach_at(&mut m, e.t);
+        e.desk.attach(e.t);
+        e.desk.input(e.t, "\n");
+        m.expect_msg(
+            "term.exit",
+            |x| matches!(x, ServerMsg::TermExit { terminal, code: 3 } if *terminal == e.t),
+        );
+        m.drain_for(ms(300));
+        let exit = m
+            .log
+            .iter()
+            .position(|x| matches!(x, Ev::Msg(ServerMsg::TermExit { .. })))
+            .unwrap();
+        let before: Vec<u8> = m.log[..exit]
+            .iter()
+            .filter_map(|x| match x {
+                Ev::Out(t, d) if *t == e.t => Some(d.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(find(&before, b"line 1000").is_none(), behind);
+        assert!(find(&before, b"line 1999").is_some(), "behind: {behind}");
+        assert!(find(&before, b"LAST").is_some(), "behind: {behind}");
+        assert!(
+            !m.log[exit..].iter().any(|x| matches!(x, Ev::Out(..))),
+            "output after term.exit"
+        );
+    }
 }
 
 // ---- Size -----------------------------------------------------------------------------------

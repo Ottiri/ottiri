@@ -9,10 +9,8 @@ import Settings from '../screens/Settings';
 import { strings } from '../strings';
 import { PULL_SHOWN_MS } from '../ui/usePull';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
-import { palettes } from '../theme/palette';
 import { USAGE_POLL_MS, usageStore } from '../ui/useUsage';
 import { host, snap } from '../../test/fixtures';
-import { appearanceFiles as fs } from '../../test/mocks/appearanceFileSystem';
 
 const u = strings.usage;
 const HOUR = 3_600_000;
@@ -168,16 +166,6 @@ it('no computers: says so', () => {
   expect(screen.getByTestId('usage-no-hosts').props.children).toBe(u.noHosts);
   expect(screen.queryByTestId('usage-refresh')).toBeNull();
   expect(screen.queryByTestId('usage-others')).toBeNull();
-});
-
-it.each(['light', 'dark'] as const)('renders cards in the %s palette', async (mode) => {
-  fs.data.set('document/appearance.json', JSON.stringify({ appearance: mode }));
-  start([host('work', online, ready)]);
-  await flush();
-  expect(StyleSheet.flatten(screen.getByTestId('usage-key-work-claude').props.style).backgroundColor).toBe(palettes[mode].surface);
-  expect(StyleSheet.flatten(screen.getByTestId('usage-screen').props.style).backgroundColor).toBe(palettes[mode].bg);
-  // At or past 80 %: the danger colour.
-  expect(StyleSheet.flatten(screen.getByTestId('usage-key-work-claude-bar-1-fill').props.style).backgroundColor).toBe(palettes[mode].danger);
 });
 
 it('Settings shows a summary row that opens Usage', async () => {

@@ -534,6 +534,35 @@ mod tests {
         assert_eq!(whole(&store, &two, 30), page("2"));
     }
 
+    /// A change that cannot be kept leaves the version before as it was, also after a new start,
+    /// whichever of its files could not be written.
+    #[test]
+    fn a_change_that_fails_keeps_the_version_before() {
+        for end in ["json", "2.bundle"] {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("a");
+            let store = Store::open(at.clone());
+            let me = owner(Some("s"));
+            let one = store.publish(&me, None, Some("x"), &page("1"), 10).unwrap();
+            // Something that no file can replace, whoever runs this test.
+            let blocked = at.join(format!("{}.{end}", one.id));
+            let aside = dir.path().join("aside");
+            let _ = fs::rename(&blocked, &aside);
+            fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+            let failed = store.publish(&me, Some(one.id), None, &page("2"), 20);
+            assert!(failed.is_err(), "{end}: {failed:?}");
+            assert_eq!(store.list(&me), vec![one.clone()], "{end}");
+            assert_eq!(whole(&store, &one, 30), page("1"), "{end}");
+            fs::remove_dir_all(&blocked).unwrap();
+            let _ = fs::rename(&aside, &blocked);
+            let store = Store::open(at.clone());
+            assert_eq!(store.list(&me).len(), 1, "{end}");
+            assert_eq!(whole(&store, &one, 30), page("1"), "{end}");
+            let left = fs::read_dir(&at).unwrap().count();
+            assert_eq!(left, 2, "{end}: nothing of the other stays");
+        }
+    }
+
     #[test]
     fn a_full_host_lets_go_of_the_oldest() {
         let dir = tempfile::tempdir().unwrap();
@@ -608,9 +637,19 @@ mod tests {
             .unwrap();
         assert!(!store.sweep(31 * DAY_MS));
         store.opened(made.id, 31 * DAY_MS).unwrap();
+        let store = Store::open(dir.path().join("a"));
         assert!(!store.sweep(61 * DAY_MS));
         assert!(store.sweep(61 * DAY_MS + 1));
         assert!(store.list(&me).is_empty());
+        // A change is a use too, also of one that nobody opens.
+        let made = store
+            .publish(&me, None, Some("x"), &page("1"), DAY_MS)
+            .unwrap();
+        store
+            .publish(&me, Some(made.id), None, &page("2"), 20 * DAY_MS)
+            .unwrap();
+        assert!(!store.sweep(50 * DAY_MS));
+        assert!(store.sweep(50 * DAY_MS + 1));
     }
 
     #[test]

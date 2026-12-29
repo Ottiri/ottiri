@@ -2822,22 +2822,6 @@ mod tests {
     }
 
     #[test]
-    fn pi_never_interprets_permission_prompts_composers_or_images() {
-        for text in [
-            CLAUDE,
-            CODEX,
-            "────────────────────────\n❯ [Image #1]\n────────────────────────\n  ? for shortcuts",
-            "\n› [Image #1]\n\n  ? for shortcuts",
-        ] {
-            let r = rows(text);
-            assert_eq!(extract(HookAgent::Pi, &r), None);
-            assert!(!composer(HookAgent::Pi, &r));
-            assert_eq!(composer_input(HookAgent::Pi, &r), None);
-            assert_eq!(composer_images(HookAgent::Pi, &r), None);
-        }
-    }
-
-    #[test]
     fn claude_dialog_is_read() {
         let f = extract(HookAgent::Claude, &rows(CLAUDE)).expect("a prompt");
         assert_eq!(

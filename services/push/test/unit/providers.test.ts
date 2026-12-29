@@ -152,7 +152,9 @@ describe("Google OAuth, FCM and Play", () => {
     const tiers = { push: "push", hosted: "hosted" } as const;
     const iso = (ms: number) => new Date(ms).toISOString();
     const s = (state: string, items: [string, number][]) => ({ subscriptionState: state, lineItems: items.map(([productId, t]) => ({ productId, expiryTime: iso(t) })) });
-    expect(mapPlayStatus(s("SUBSCRIPTION_STATE_ACTIVE", [["hosted", NOW + DAY], ["push", NOW + 5 * DAY]]), tiers, NOW)).toMatchObject({ tier: "hosted", subExpiresAt: NOW + DAY });
+    for (const items of [[["hosted", NOW + DAY], ["push", NOW + 5 * DAY]], [["push", NOW + 5 * DAY], ["hosted", NOW + DAY]]] as [string, number][][]) {
+      expect(mapPlayStatus(s("SUBSCRIPTION_STATE_ACTIVE", items), tiers, NOW)).toMatchObject({ tier: "hosted", subExpiresAt: NOW + DAY });
+    }
     expect(mapPlayStatus(s("SUBSCRIPTION_STATE_ACTIVE", [["hosted", NOW - 1], ["push", NOW + 5 * DAY]]), tiers, NOW)).toMatchObject({ tier: "push", subExpiresAt: NOW + 5 * DAY });
     expect(mapPlayStatus(s("SUBSCRIPTION_STATE_ON_HOLD", [["push", NOW + 5 * DAY]]), tiers, NOW).subExpiresAt).toBe(0);
     expect(mapPlayStatus(s("SUBSCRIPTION_STATE_ACTIVE", [["other", NOW + 5 * DAY]]), tiers, NOW).subExpiresAt).toBe(0);

@@ -20,7 +20,8 @@ use ottiri_protocol::ring::{RosterChain, SignKey};
 use serde_json::Value;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-pub(super) const WAIT: Duration = Duration::from_secs(15);
+/// Ends only a test that hangs: starting a process takes seconds on a busy computer.
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct Events {
     pub(super) available: Mutex<Vec<Vec<AvailableHost>>>,

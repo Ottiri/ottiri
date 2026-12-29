@@ -74,7 +74,9 @@ fn session(ops: &[Op]) -> (Vec<String>, Vec<bool>, Vec<String>) {
                 json!({"type": "system", "subtype": "turn_duration", "uuid": id, "parentUuid": parent})
             }
             Op::Snapshot => json!({"type": "file-history-snapshot", "messageId": id}),
-            Op::Progress => json!({"type": "progress", "uuid": id, "parentUuid": parent}),
+            Op::Progress => {
+                json!({"type": "progress", "uuid": id, "parentUuid": parent, "data": {}})
+            }
             Op::Compact => {
                 let edge = format!("edge{n}");
                 let line = json!({"type": "system", "subtype": "compact_boundary", "uuid": edge,

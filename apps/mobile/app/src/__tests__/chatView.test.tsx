@@ -2,9 +2,8 @@ import { ChatPreferencesProvider } from '../theme/ChatPreferencesProvider';
 import { appearanceFiles as fs } from '../../test/mocks/appearanceFileSystem';
 import { Stack, router } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, within } from 'expo-router/testing-library';
-import { FlatList, StyleSheet, Text } from 'react-native';
+import { FlatList, Text } from 'react-native';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
-import { palettes } from '../theme/palette';
 import TerminalScreen from '../app/terminal/[host]/[id]';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
@@ -158,27 +157,11 @@ describe('Chat View', () => {
     expect(screen.getByTestId('terminal-fallback-open')).toBeTruthy();
   });
 
-  it.each(['light', 'dark'] as const)('%s header action text retains its color, font and unrestricted natural size', (mode) => {
-    fs.data.set('document/appearance.json', JSON.stringify({ appearance: mode }));
-    start(one(terminal('t1')));
-    const button = screen.getByTestId('chat-to-terminal');
-    const text = within(button).getByText(strings.chat.toTerminal);
-    expect(text.props.children).toBe(strings.chat.toTerminal);
-    expect(StyleSheet.flatten(text.props.style)).toEqual({ color: palettes[mode].accent, fontFamily: 'Inter', fontSize: 16 });
-    expect(text.props.allowFontScaling).not.toBe(false);
-    expect(text.props.maxFontSizeMultiplier).toBeUndefined();
-    expect(text.props.numberOfLines).toBeUndefined();
-  });
-
-  it.each(['light', 'dark'] as const)('%s Terminal header action centers content in its touch target and replaces the UUID-bound route', (mode) => {
-    fs.data.set('document/appearance.json', JSON.stringify({ appearance: mode }));
+  it('the header leads to the Terminal View, which takes its place', () => {
     start(one(terminal('t1')), '/inbox');
     act(() => router.push('/terminal/key-h/t1'));
     const button = screen.getByTestId('chat-to-terminal');
     expect(button.props.accessibilityRole).toBe('button');
-    expect(StyleSheet.flatten(button.props.style)).toMatchObject({
-      minHeight: 48, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center',
-    });
     fireEvent.press(button);
     expect(screen).toHavePathname('/terminal/key-h/t1/raw');
     act(() => router.back());

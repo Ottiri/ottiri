@@ -255,7 +255,7 @@ proptest! {
             prop_assert_eq!(changed, was != Some(now), "{:?}", step);
             prop_assert_eq!(t.waits(), left, "{:?}", step);
         }
-        t.on_exit();
+        prop_assert!(t.on_exit() && !t.on_exit());
         for s in [Working, NeedsYou, Finished] {
             prop_assert_eq!(t.on_event(s), Ok(false));
         }

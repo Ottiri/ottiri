@@ -75,11 +75,13 @@ proptest! {
 
     /// The same for the list of a project's sessions, where Codex titles are read.
     #[test]
-    fn a_phones_list_of_codex_sessions_has_no_hidden_sender(sender in "[A-Z]{4,20}") {
+    fn a_phones_list_of_codex_sessions_has_no_hidden_sender(
+        sender in "[A-Z]{4,20}", order in proptest::collection::vec(any::<bool>(), 1..5),
+    ) {
         let fx = Fixture::new();
         fx.write_jsonl(ROLLOUT, &codex(&format!("§{sender}§ hello")));
         let list = || crate::sessions::get_sessions(&fx.ctx(), "-p".into()).into_iter().map(|s| s.title).collect();
-        check(&[true], &sender, list)?;
+        check(&order, &sender, list)?;
     }
 
     /// Bug: and for Pi's sessions, whose titles also came from what the computer had read before.

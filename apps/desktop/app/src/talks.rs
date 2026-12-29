@@ -512,6 +512,15 @@ mod tests {
         let ids: Vec<_> = talk.replies.iter().map(|reply| reply.id).collect();
         assert_eq!(ids, [first, second]);
         assert_eq!(talk.replies[0].stand, Stand::Queued);
+
+        // Both read one draft. One goes on with it, and the other sends it as it was.
+        one.edit(&at(2)).draft = "begun".into();
+        one.save().unwrap();
+        let mut two = root.load();
+        two.edit(&at(2)).draft = "begun, and more".into();
+        two.save().unwrap();
+        send(&mut one, &at(2), "begun");
+        assert_eq!(root.load().get(&at(2)).unwrap().draft, "begun, and more");
     }
 
     #[test]

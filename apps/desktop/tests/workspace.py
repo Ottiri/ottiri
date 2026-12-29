@@ -248,6 +248,39 @@ def daily(desk):
     desk.shot('small')
     print(f'PASS: copy, paste, resize to {small[1]}x{small[0]} cells')
 
+    known = set(desk.listing())
+    # The clipboard answers only after another session was opened: neither gets the text.
+    late = desk.tmp/'late'
+    late.write_bytes(b'touch late')
+    owner = sp.Popen(['xclip', '-quiet', '-selection', 'clipboard', '-i', str(late)], env=desk.env, stderr=sp.DEVNULL)
+    wait_for(lambda: sp.run(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5, capture_output=True).stdout
+             == b'touch late', 'the slow clipboard', desk.window)
+    owner.send_signal(signal.SIGSTOP)
+    desk.xd('key', 'ctrl+v', 'Return', 'sleep', '.3', 'key', 'ctrl+Page_Down', 'sleep', '.3')
+    owner.send_signal(signal.SIGCONT)
+    time.sleep(1)
+    assert desk.shell() == a
+    desk.xd('key', 'ctrl+Page_Up', 'sleep', '.3')
+    assert desk.shell() == b
+    assert not (first/'late').exists() and not (second/'late').exists()
+    stop(owner)
+    print('PASS: a paste that comes late goes to no other session')
+
+    # Several lines wait for an answer, and their session ends. Its neighbour does not get them.
+    third, = folders(desk.tmp, 'harbour')
+    desk.create(third)
+    c = desk.shell()
+    ends, = set(desk.listing()) - known
+    sp.run(['xclip', '-selection', 'clipboard', '-i'], input=b'touch lines\ntouch lines\n', env=desk.env, check=True, timeout=5)
+    desk.xd('key', 'ctrl+v')
+    desk.says('Paste 2 lines?')
+    sp.run(desk.command + ['end', ends], env=desk.env | {'DISPLAY': ''}, timeout=20, stdout=sp.DEVNULL, check=True)
+    wait_for(lambda: set(desk.listing()) == known, 'the end of the asking session', desk.window)
+    desk.xd('sleep', '.6', 'key', 'Tab', 'key', 'Return', 'sleep', '.4')
+    assert desk.shell() == b != c
+    assert not any((folder/'lines').exists() for folder in (first, second, third))
+    print('PASS: several lines that waited for an answer go to no other session')
+
     stop(desk.window)
     desk.open()
     reopened = set()

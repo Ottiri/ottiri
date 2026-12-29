@@ -820,6 +820,61 @@ fn roster_removal_cuts_a_request_in_flight() {
     });
 }
 
+/// The other Host works on a request for longer than an unused link stays open: the link waits
+/// for the answer. When the connection is lost instead, the caller hears that a change may have
+/// been done, so that nobody does it twice.
+#[test]
+fn a_request_in_flight_keeps_its_link_and_a_lost_one_leaves_a_change_uncertain() {
+    let held = Uuid::new_v4();
+    let hold = Arc::new(AtomicBool::new(true));
+    let idle = Duration::from_millis(200);
+    let hook = holding(held, hold.clone());
+    let t = two_with(
+        |c| c.peer_idle_initiator = idle,
+        |c| c.test_hook = Some(hook),
+    );
+    let kb = t.kb.to_b64();
+    let send = |op: AgentOp| {
+        let msg = ClientMsg::PeerOp {
+            caller: Some(caller(held)),
+            write: None,
+            op,
+        };
+        t.a.peer_send(&kb, msg, T, &AtomicBool::new(false))
+    };
+    let send_text = AgentOp::Send {
+        target: ottiri_protocol::agent_control::TerminalArg::new(Uuid::new_v4().to_string()),
+        text: "go on".into(),
+    };
+    let open = AgentOp::Open {
+        agent: "claude".into(),
+        project: "/w".into(),
+        params: vec![],
+        first_message: None,
+        shell: false,
+        skip_permissions: None,
+    };
+    for (op, want) in [
+        (send_text, ErrorCode::Indeterminate),
+        (open, ErrorCode::Indeterminate),
+        (AgentOp::Whoami, ErrorCode::HostOffline),
+    ] {
+        hold.store(true, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| send(op));
+            wait_until("B works on it", T, || t.b().peer_workers() == 1);
+            std::thread::sleep(idle * 5);
+            assert!(!asked.is_finished(), "closed while B worked on it");
+            t.b().peer_abort_inbound();
+            assert_eq!(asked.join().unwrap().unwrap_err().code, want);
+        });
+        hold.store(false, Ordering::SeqCst);
+        wait_until("B is done with it", T, || t.b().peer_workers() == 0);
+        wait_until("the lost link is gone", T, || t.a.peer_links() == 0);
+    }
+    unsupported(send(AgentOp::Whoami));
+}
+
 /// A call given up before it is sent sends nothing; a change sent and not answered is
 /// `indeterminate` (a read: `host_offline`); a link that leaves requests unanswered three times in
 /// a row is retired and its Host backed off.
@@ -877,7 +932,16 @@ fn unanswered_and_cancelled_calls() {
         t.a.peer_send(&kb, op(held, AgentOp::Whoami), ms, &no)
             .unwrap_err();
     assert_eq!(e.code, ErrorCode::HostOffline, "{e:?}");
-    assert_eq!(t.a.peer_links(), 1);
+    // An answer in between: the count starts again.
+    let links = ClientMsg::PeerLinks { holders: vec![] };
+    t.a.peer_send(&kb, links, T, &no).unwrap();
+    for _ in 0..2 {
+        let e =
+            t.a.peer_send(&kb, op(held, AgentOp::Whoami), ms, &no)
+                .unwrap_err();
+        assert_eq!(e.code, ErrorCode::HostOffline, "{e:?}");
+        assert_eq!(t.a.peer_links(), 1);
+    }
     // The third in a row: the link is retired and B backed off, without a dial.
     let e =
         t.a.peer_send(&kb, op(held, AgentOp::Whoami), ms, &no)

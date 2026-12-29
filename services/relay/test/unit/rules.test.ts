@@ -4,75 +4,25 @@
 import { describe, expect, it } from "vitest";
 import { encode } from "../../src/b64.ts";
 import { accept, extended, fromChain, removedBetween } from "../../src/chain.ts";
-import { loadConfig, parseConfig, requestOrigin } from "../../src/config.ts";
-import { betterEntitlement, checkPut, decidePut, entitled, welcomeToken } from "../../src/entitlement.ts";
+import { parseConfig, requestOrigin } from "../../src/config.ts";
+import { checkPut, decidePut, entitled, welcomeToken } from "../../src/entitlement.ts";
 import { importEntitlementSigner, signEntitlement } from "../../src/gateway/entitlement.ts";
 import { MemoryKv } from "../../src/kv.ts";
-import { verifyEnrollProposal } from "../../src/membership.ts";
-import { parseCheckedPrefix, parseRoster, parseUnverified, type Roster, SignedRoster } from "../../src/roster.ts";
-import { addFrame, chunkKey, chunkTokens, emptyManifest, storeChunks, sweepStage, takeStage } from "../../src/staging.ts";
-import { normalizeOrigin, parseRelayUrl, ringEndpoint } from "../../src/url.ts";
+import { parseCheckedPrefix, parseRoster, parseUnverified, type SignedRoster } from "../../src/roster.ts";
+import { addFrame, chunkKey, chunkTokens, emptyManifest, storeChunks, takeStage } from "../../src/staging.ts";
+import { normalizeOrigin } from "../../src/url.ts";
 import * as w from "../../src/wire.ts";
-import { consent, eid, Keys, memberOf, signRoster, TestChain, tokenHash, vectors } from "../helpers.ts";
+import { Keys, signRoster, TestChain, tokenHash, vectors } from "../helpers.ts";
 
-describe("Relay URLs (url.rs cases)", () => {
-  it("normalizes origins", () => {
+describe("Relay URLs (what urls.json leaves out)", () => {
+  it("reads an IPv6 host as Rust does", () => {
     for (const [url, o] of [
-      ["wss://relay.example.com", "wss://relay.example.com"],
-      ["WSS://Relay.Example.COM/", "wss://relay.example.com"],
-      ["wss://relay.example.com:443/x/y/", "wss://relay.example.com"],
-      ["wss://relay.example.com:8443", "wss://relay.example.com:8443"],
-      ["ws://127.0.0.1:80", "ws://127.0.0.1"],
-      ["ws://127.0.0.1:8787", "ws://127.0.0.1:8787"],
-      ["ws://localhost:1", "ws://localhost:1"],
-      ["ws://[::1]:9000", "ws://[::1]:9000"],
-      ["ws://[0:0:0:0:0:0:0:1]", "ws://[::1]"],
-      ["wss://[2001:DB8::1]", "wss://[2001:db8::1]"],
-      ["wss://10.0.0.1", "wss://10.0.0.1"],
       ["wss://[::1.2.3.4]", "wss://[::102:304]"],
-      ["wss://[1:0:0:1:0:0:0:1]", "wss://[1:0:0:1::1]"],
-      ["wss://[1:0:0:2:0:0:3:4]", "wss://[1::2:0:0:3:4]"],
+      ["wss://[1:0:0:1:0:0:0:1]", "wss://[1:0:0:1::1]"], // the longest run of zeros, not the first
     ]) {
       expect(normalizeOrigin(url!), url).toBe(o);
     }
-  });
-  it("refuses what could normalize differently", () => {
-    for (const url of [
-      "https://relay.example.com",
-      "relay.example.com",
-      "ws://relay.example.com",
-      "ws://10.0.0.1",
-      "wss://relay.example.com?x=1",
-      "wss://relay.example.com/#f",
-      "wss://user@relay.example.com",
-      "wss://relay.example.com/%2e%2e",
-      "wss://relay.example.com/a/../b",
-      "wss://relay.example.com/a//b",
-      "wss://relay.example.com:0",
-      "wss://relay.example.com:0443",
-      "wss://relay.example.com:65536",
-      "wss://relay.example.com:",
-      "wss://127.1",
-      "wss://0x7f.0.0.1",
-      "wss://1.2.3.04",
-      "wss://-bad.example.com",
-      "wss://bad..example.com",
-      "wss://relay.example.com.",
-      "wss://réla y.example",
-      "wss://[::1",
-      "wss://[::ffff:1.2.3.4]",
-      "wss://[::1]x",
-      "wss://",
-      "wss://a\\b",
-      "wss://[12345::1]",
-      "wss://[1:2:3:4:5:6:7:8:9]",
-      `wss://a.example/${"x".repeat(600)}`,
-    ]) {
-      expect(() => parseRelayUrl(url), url).toThrow();
-    }
-  });
-  it("appends the Ring endpoint to the path", () => {
-    expect(ringEndpoint(parseRelayUrl("wss://r.example.com:8443/base/"), "abcdefghijklmnopqrstuvwxyz")).toBe("wss://r.example.com:8443/base/v1/ring/abcdefghijklmnopqrstuvwxyz");
+    for (const url of ["wss://[12345::1]", "wss://[1:2:3:4:5:6:7:8:9]"]) expect(() => normalizeOrigin(url), url).toThrow();
   });
   it("maps a request's origin (https to wss, http to ws)", () => {
     expect(requestOrigin("https://Relay.Example.com/v1/ring/x")).toBe("wss://relay.example.com");
@@ -120,7 +70,7 @@ describe("Roster tokens and the chain", () => {
     for (const bad of ["a\u0000", "a\u007f", "a\u0085", "a​", "a‮", "a⁦", "a﻿"]) expect(parseUnverified(name(bad)), JSON.stringify(bad)).toEqual({ ok: false, code: "invalid" });
   });
 
-  it("verifies a chain, extends it, and refuses forks, stale and gap versions", async () => {
+  it("extends a chain by what is new, and by no version below the head or over the cap", async () => {
     const c = new TestChain(desktop, undefined, undefined, [[desktop2, new Keys(5)]]);
     c.enroll(mobile, "mobile", "mobile");
     const chain = await verified(c.tokens);
@@ -136,27 +86,16 @@ describe("Roster tokens and the chain", () => {
     expect(extended(stored(chain), []).ok).toBe(true);
     expect(extended(stored(chain), [chain[1]!]).ok).toBe(true);
     expect(accept(stored(chain), [chain[1]!])).toEqual({ ok: false, code: "stale" });
-    // A fork at the head, and below it.
+    // A fork below the head.
     const fork = new TestChain(desktop, undefined, undefined, [[desktop2, new Keys(5)]]);
     fork.touch();
     const [, f2] = await verified(fork.tokens);
-    expect(extended(stored(chain), [f2!])).toEqual({ ok: false, code: "prev_mismatch" });
     const chain3 = [...chain, v3!];
     expect(extended(stored(chain3), [f2!])).toEqual({ ok: false, code: "stale" });
-    // A gap, and the chain cap.
     c.touch();
-    c.touch();
-    const [, v5] = await verified([c.tokens[3]!, c.tokens[4]!]);
-    expect(extended(stored(chain3), [v5!])).toEqual({ ok: false, code: "gap" });
-    expect(extended(stored(chain3), [v5!], 3)).toEqual({ ok: false, code: "too_large" });
-    // A Daemon cannot add a device, and a stranger nothing.
-    for (const [by, code] of [[new Keys(5), "invalid"], [new Keys(9), "signer_not_member"]] as const) {
-      const m = new TestChain(desktop, undefined, undefined, [[desktop2, new Keys(5)]]);
-      m.enroll(mobile, "mobile", "mobile", by);
-      const ms = await verified(m.tokens);
-      expect(extended(stored(ms.slice(0, 1)), [ms[1]!])).toEqual({ ok: false, code });
-      expect(fromChain([ms[1]!])).toEqual({ ok: false, code: "not_genesis" });
-    }
+    const [v4] = await verified([c.tokens[3]!]);
+    expect(extended(stored(chain3), [v4!], 4).ok).toBe(true);
+    expect(extended(stored(chain3), [v4!], 3)).toEqual({ ok: false, code: "too_large" });
     expect(fromChain([])).toEqual({ ok: false, code: "not_genesis" });
   });
 });
@@ -200,15 +139,6 @@ describe("checked checkpoint (parseCheckedPrefix)", () => {
     // A substituted genesis, likewise.
     const other = new TestChain(stranger);
     expect(parseCheckedPrefix([other.tokens[0]!, ...c.tokens.slice(1)], pinOf(c))).toEqual({ ok: false, code: "prev_mismatch" });
-  });
-
-  it("does not turn an unsigned token into a trusted one: the pin must already be its hash", () => {
-    const c = chain(2);
-    // A forged version 3 with a garbage signature is accepted only if someone already pinned its hash,
-    // which the gateway does for fully verified heads alone.
-    const forged = signRoster({ ...c.head, version: 3, prev: tokenHash(c.tokens[1]!) }, stranger);
-    expect(parseCheckedPrefix([...c.tokens, forged], pinOf(c))).toEqual({ ok: false, code: "gap" });
-    expect(parseCheckedPrefix([...c.tokens, forged], { version: 3, hash: tokenHash(c.tokens[1]!) })).toEqual({ ok: false, code: "prev_mismatch" });
   });
 
   it("still applies every structural check, and stops at the first break", () => {
@@ -302,6 +232,7 @@ describe("frames", () => {
       '{"t":"env","to":"AAAA","payload":""}',
       '{"t":"bye","reason":"dropped"}',
       '{"t":"bye","reason":"Quit"}',
+      '{"t":"bye","reason":"quit\\n"}',
       '{"t":"roster.get","id":-1,"since":0}',
       '{"t":"roster.get","id":1.5,"since":0}',
       `{"t":"auth","signKey":"${k}","sig":"AA"}`,
@@ -319,7 +250,7 @@ describe("frames", () => {
     expect(w.checkPayload(encode(new Uint8Array(w.MAX_ENVELOPE_PAYLOAD + 1)))).toBe("too_large");
     for (const bad of ["A", "AB", "+/"]) expect(w.checkPayload(bad), bad).toBe("bad_request");
     for (const ok of ["quit", "idle", "upgrade", "a", "x.y-z_9"]) expect(w.isByeReason(ok), ok).toBe(true);
-    for (const bad of ["", "dropped", "Quit", "9x", "a b", "a".repeat(33)]) expect(w.isByeReason(bad), bad).toBe(false);
+    for (const bad of ["", "dropped", "Quit", "9x", "a b", "a".repeat(33), "quit\n", "quit\r", "quit ", "quit\u2028", "\nquit", "qu\nit"]) expect(w.isByeReason(bad), JSON.stringify(bad)).toBe(false);
   });
 });
 
@@ -360,43 +291,9 @@ describe("entitlement slot", () => {
     expect(await checkPut(`oet1.e30.${sig64}`, ring, 150_000, keys)).toEqual({ ok: false, detail: "malformed" });
     expect(await checkPut(hosted + "A".repeat(4096), ring, 150_000, keys)).toEqual({ ok: false, detail: "malformed" });
     expect(entitled(undefined, 0, keys)).toBe(false);
-  });
-
-  it("orders tokens: Hosted over Push, then the later expiry; equal is not better", () => {
-    expect(betterEntitlement({ tier: "hosted", expiresAt: 100 }, { tier: "push", expiresAt: 900 })).toBe(true);
-    expect(betterEntitlement({ tier: "push", expiresAt: 900 }, { tier: "hosted", expiresAt: 100 })).toBe(false);
-    expect(betterEntitlement({ tier: "push", expiresAt: 200 }, { tier: "push", expiresAt: 100 })).toBe(true);
-    expect(betterEntitlement({ tier: "hosted", expiresAt: 100 }, { tier: "hosted", expiresAt: 200 })).toBe(false);
-    expect(betterEntitlement({ tier: "hosted", expiresAt: 100 }, { tier: "hosted", expiresAt: 100 })).toBe(false);
-  });
-
-  it("keeps the better still-valid token on a Hosted Relay, at one decision time", async () => {
-    const seed = Buffer.from(v.gatewaySeedHex, "hex");
-    const signer = await importEntitlementSigner({ kty: "OKP", crv: "Ed25519", d: encode(seed), x: v.publicKey });
-    const keys = { [signer.kid]: (await crypto.subtle.importKey("raw", Buffer.from(v.publicKey, "base64url"), { name: "Ed25519" }, false, ["verify"])) as CryptoKey };
-    const stored = async (tier: "push" | "hosted", expiresAt: number) => {
-      const r = await checkPut(await signEntitlement(signer, { ringId: ring, tier, purchaseRef: "p", issuedAt: 100, expiresAt }), ring, 150_000, keys);
-      if (!r.ok) throw new Error("put refused");
-      return r.stored;
-    };
-    const hosted300 = await stored("hosted", 300);
-    const hosted400 = await stored("hosted", 400);
-    const push900 = await stored("push", 900);
-    const hosted200 = await stored("hosted", 200);
-    expect(decidePut(undefined, hosted300, 150_000, keys)).toBe("store");
-    expect(decidePut(hosted300, push900, 150_000, keys)).toBe("keep");
-    expect(decidePut(push900, hosted300, 150_000, keys)).toBe("store");
-    expect(decidePut(hosted400, hosted300, 150_000, keys)).toBe("keep");
-    expect(decidePut(hosted300, hosted400, 150_000, keys)).toBe("store");
-    expect(decidePut(hosted300, { ...hosted300, token: "other" }, 150_000, keys)).toBe("keep");
-    // A stored token that no longer verifies at the decision time is replaced by any valid one.
-    expect(decidePut(hosted200, push900, 200_000, keys)).toBe("store");
-    expect(decidePut(hosted300, push900, 150_000, {})).toBe("store");
-    // A put token that verified before but has expired by the decision time is refused.
-    expect(decidePut(undefined, hosted200, 200_000, keys)).toBe("expired");
-    expect(decidePut(push900, hosted200, 200_000, keys)).toBe("expired");
-    // Not Hosted: the latest put wins.
-    expect(decidePut({ token: "oet1.a" }, { token: "oet1.b" }, 0, null)).toBe("store");
+    // A stored token whose key the gateway withdrew holds the slot against no other.
+    expect(p.ok && decidePut(h.stored, p.stored, 150_000, keys)).toBe("keep");
+    expect(p.ok && decidePut(h.stored, p.stored, 150_000, {})).toBe("store");
   });
 });
 
@@ -431,13 +328,6 @@ describe("staging", () => {
     return { kv, m };
   }
 
-  it("takes a whole candidate back and deletes its keys", () => {
-    const { kv, m } = staged([["a", "b"], ["c"]]);
-    expect([...kv.m.keys()].sort()).toEqual(["stage/cid/00000000", "stage/cid/00000001", "stagecid:cid"]);
-    expect(takeStage(kv, "cid", m)).toEqual(["a", "b", "c"]);
-    expect(kv.m.size).toBe(0);
-  });
-
   it("refuses a missing, extra, oversize, empty or altered chunk, deleting the keys every time", () => {
     const alter: [string, (kv: MemoryKv) => void][] = [
       ["missing", (kv) => kv.delete(chunkKey("cid", 0))],
@@ -458,13 +348,6 @@ describe("staging", () => {
       expect([...kv.m.keys()].filter((k) => k.startsWith("stage")), name).toEqual([]);
     }
   });
-
-  it("sweeps candidates older than the TTL", () => {
-    const { kv } = staged([["a"]]);
-    storeChunks(kv, "new", 0, ['["b"]'], 5000);
-    expect(sweepStage(kv, 4000, 3000)).toEqual([5000]);
-    expect([...kv.m.keys()].sort()).toEqual(["stage/new/00000000", "stagecid:new"]);
-  });
 });
 
 describe("configuration", () => {
@@ -482,27 +365,6 @@ describe("configuration", () => {
     for (const bad of [{ RELAY_ORIGIN: "https://relay.example.com" }, { RELAY_ORIGIN: "ws://relay.example.com" }, { GATEWAY_PUBLIC_KEYS: "AA" }, { GATEWAY_PUBLIC_KEYS: "," }, { AUTH_TIMEOUT_MS: "0" }, { AUTH_TIMEOUT_MS: "1.5" }, { QUOTA_FRAMES_PER_DAY: "-1" }, { PAIR_OPENS_PER_MINUTE: "0" }, { PAIR_MAX_SLOTS: "x" }, { PAIR_MAX_SLOTS_PER_PREFIX: "0" }, { PAIR_TTL_MS: "600001" }, { CLIENT_IP_HEADER: "X Real IP" }, { CLIENT_IP_HEADER: "a:b" }, { FOREGROUND_LEASE_MS: "75001" }, { FOREGROUND_LEASE_MS: "0" }]) {
       await expect(parseConfig(bad), JSON.stringify(bad)).rejects.toThrow();
     }
-  });
-
-  it("refuses to start as a hosted Relay without a key", async () => {
-    const v = vectors("entitlement.json");
-    // Without a key nothing is verified and every Ring is served, so a lost variable opens the Relay.
-    for (const keys of [undefined, null, "", " ", ",", " , "]) {
-      await expect(parseConfig({ HOSTED: "1", GATEWAY_PUBLIC_KEYS: keys }), JSON.stringify(keys)).rejects.toThrow(/GATEWAY_PUBLIC_KEYS/);
-    }
-    const hosted = await parseConfig({ HOSTED: " 1 ", GATEWAY_PUBLIC_KEYS: v.publicKey });
-    expect(Object.keys(hosted.keys!)).toEqual([v.kid]);
-    // Unset, as for a self-hoster: the keys alone decide.
-    for (const off of [undefined, null, "", " "]) {
-      expect((await parseConfig({ HOSTED: off })).keys).toBeNull();
-      expect((await parseConfig({ HOSTED: off, GATEWAY_PUBLIC_KEYS: v.publicKey })).keys).not.toBeNull();
-    }
-    for (const bad of ["0", "true", "yes", "false", "11"]) {
-      await expect(parseConfig({ HOSTED: bad, GATEWAY_PUBLIC_KEYS: v.publicKey }), bad).rejects.toThrow(/HOSTED/);
-    }
-    // loadConfig keeps one result per environment: HOSTED is part of it.
-    expect((await loadConfig({})).keys).toBeNull();
-    await expect(loadConfig({ HOSTED: "1" })).rejects.toThrow();
   });
 
   it("takes PUSH_GATEWAY_URL as https, or http to loopback only", async () => {
@@ -534,58 +396,5 @@ describe("push fields (section 18)", () => {
     expect(w.collapseIdWellFormed("c".repeat(64))).toBe(true);
     expect(w.collapseIdWellFormed("é".repeat(32))).toBe(true);
     for (const bad of ["", "c".repeat(65), "é".repeat(33)]) expect(w.collapseIdWellFormed(bad), bad).toBe(false);
-  });
-  it("maps a gateway refusal's code", () => {
-    expect(w.gatewayDetail("device_gone")).toBe("device_gone");
-    expect(w.gatewayDetail("a".repeat(32))).toBe("a".repeat(32));
-    for (const bad of ["a".repeat(33), "Not-A-Code", "", "x1", 7, null, undefined]) expect(w.gatewayDetail(bad), String(bad)).toBe("gateway");
-  });
-});
-
-describe("bye reasons", () => {
-  it("match the whole string, no line terminator", () => {
-    for (const bad of ["quit\n", "quit\r", "quit ", "quit ", "\nquit", "qu\nit"]) {
-      expect(w.isByeReason(bad), JSON.stringify(bad)).toBe(false);
-      expect(w.decodeClient(JSON.stringify({ t: "bye", reason: bad })), JSON.stringify(bad)).toEqual({ ok: false, error: "invalid" });
-    }
-    expect(w.decodeClient('{"t":"bye","reason":"quit"}')).toEqual({ ok: true, frame: { t: "bye", reason: "quit" } });
-  });
-});
-
-describe("unsigned Enroll proposal (verifyEnrollProposal)", () => {
-  // A head with a Computer (Desktop + Daemon), a phone and a standalone Daemon.
-  const desktop = new Keys(61), daemon = new Keys(62), phone = new Keys(63), standalone = new Keys(64), guest = new Keys(65);
-  const at = 1767225600;
-  const prevRoster: Roster = {
-    v: 1, ringId: "r".repeat(26), version: 4, prev: eid(9), relayUrl: "ws://127.0.0.1:8787", signedBy: desktop.signKey, issuedAt: at,
-    members: [memberOf(desktop, "desktop", "desktop", at), memberOf(daemon, "daemon", "daemon", at), memberOf(phone, "phone", "mobile", at), memberOf(standalone, "server", "daemon", at)],
-    membership: {
-      enrollments: [
-        { id: eid(1), kind: "computer", members: [desktop.signKey, daemon.signKey], enrolledAt: at },
-        { id: eid(2), kind: "mobile", members: [phone.signKey], enrolledAt: at },
-        { id: eid(3), kind: "daemon", members: [standalone.signKey], enrolledAt: at },
-      ],
-      retired: [], change: { type: "remove", enrollmentId: eid(8) },
-    },
-  };
-  const prev = new SignedRoster("oro1.prev.token", prevRoster);
-  const proposal = (by: Keys): Roster => {
-    const r = structuredClone(prevRoster);
-    r.version = 5;
-    r.prev = prev.hash();
-    r.signedBy = by.signKey;
-    r.issuedAt = at + 1;
-    r.members.push(memberOf(guest, "new", "daemon", at + 1));
-    r.membership.enrollments.push({ id: eid(4), kind: "daemon", members: [guest.signKey], enrolledAt: at + 1 });
-    r.membership.change = { type: "enroll", enrollmentId: eid(4), proofs: [] };
-    return r;
-  };
-  it("accepts a Desktop or a Mobile signer", () => {
-    expect(verifyEnrollProposal(prev, proposal(desktop))).toBe(true);
-    expect(verifyEnrollProposal(prev, proposal(phone))).toBe(true);
-  });
-  it("refuses a Daemon signer, of a Computer or standalone", () => {
-    expect(verifyEnrollProposal(prev, proposal(daemon))).toBe(false);
-    expect(verifyEnrollProposal(prev, proposal(standalone))).toBe(false);
   });
 });

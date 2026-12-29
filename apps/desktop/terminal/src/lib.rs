@@ -1034,6 +1034,7 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::SharedString;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -1088,6 +1089,22 @@ mod tests {
         event.modifiers.shift = true;
         event.text = Key::Delete.into();
         assert_eq!(key_bytes(&event, false), b"\x1b[3;6~");
+
+        // With Alt a key is another one: in an agent Alt+Enter is a new line and does not send.
+        event.modifiers.control = false;
+        event.modifiers.alt = true;
+        for (shift, text, bytes) in [
+            (false, SharedString::from(Key::Return), "\x1b\r"),
+            (false, Key::Backspace.into(), "\x1b\x7f"),
+            (false, "b".into(), "\x1bb"),
+            (false, ".".into(), "\x1b."),
+            (true, "B".into(), "\x1bB"),
+            (false, Key::LeftArrow.into(), "\x1b[1;3D"),
+        ] {
+            event.modifiers.shift = shift;
+            event.text = text;
+            assert_eq!(key_bytes(&event, false), bytes.as_bytes());
+        }
     }
 
     /// A session of 20 x 5 cells that shows `text`, and what it does.
@@ -1331,24 +1348,6 @@ mod tests {
         let recording = recording.lock().unwrap();
         assert!(recording.input.is_empty());
         assert!(recording.sizes.is_empty());
-    }
-
-    #[test]
-    fn the_last_screen_stays_until_a_new_one_begins() {
-        let recording = Arc::new(Mutex::new(Recording {
-            events: vec![
-                Event::Size(80, 24),
-                Event::Output(b"before".to_vec()),
-                Event::Reset,
-            ],
-            ..Recording::default()
-        }));
-        let mut session = Session::new(Box::new(Fake(recording.clone())));
-        assert!(session.drain());
-        assert_eq!(session.lines()[0][0].text, "before");
-        recording.lock().unwrap().events = vec![Event::Size(80, 24)];
-        assert!(session.drain());
-        assert!(session.lines().iter().all(Vec::is_empty));
     }
 
     #[test]

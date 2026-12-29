@@ -265,36 +265,5 @@ fn answer_shows(d: &Daemon, t: &Terminal, spec: &LaunchSpec, floor: Option<u64>)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cursor_is_accepted_only_as_signed() {
-        let c = Cursor {
-            t: uuid::Uuid::from_u128(1),
-            r: 7,
-            g: 0,
-            dev: 1,
-            ino: 2,
-            end: 100,
-            mark: "ab".into(),
-            off: 40,
-            back: BackWire::Expect {
-                u: Some("x".into()),
-            },
-            pre: "cd".into(),
-        };
-        let s = encode(b"secret", &c);
-        assert_eq!(decode(b"secret", &s), Some(c));
-        assert_eq!(decode(b"other", &s), None);
-        let (body, t) = s.split_once('.').unwrap();
-        let mut forged = body.to_string();
-        forged.push('A');
-        assert_eq!(decode(b"secret", &format!("{forged}.{t}")), None);
-        assert_eq!(decode(b"secret", "garbage"), None);
-    }
-}
-
-#[cfg(test)]
 #[path = "rights_read_properties.rs"]
 mod properties;

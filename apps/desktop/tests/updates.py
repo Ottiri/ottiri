@@ -19,7 +19,9 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
+from host_client import ProtocolClient
 from pair import state_of, stop, wait_for
 from ring import Machine, Relay, below, form
 from settings import build, host_program, update, window_program
@@ -116,13 +118,37 @@ def reaches(one, two, folder, work, what, wait=60):
     return pid
 
 
+class Agent:
+    """A session of an agent on this computer. Its program does nothing; the test reports for it."""
+    def __init__(self, desk):
+        folder, = folders(desk.tmp, 'agent')
+        self.host = ProtocolClient(desk.profile/'xdg/runtime/ottirid.sock')
+        self.id = str(uuid.uuid4())
+        self.host.request(1, {'t': 'term.open', 'spec': {
+            'terminal': self.id, 'cwd': str(folder), 'agent': 'claude', 'shellMode': 'claude', 'cols': 80, 'rows': 24,
+            'meta': {}}})
+        wait_for((folder/'run').exists, 'the agent', desk.window)
+        self.run = int((folder/'run').read_text().rsplit('.', 1)[1])
+
+    def says(self, status):
+        self.host.request(2, {'t': 'term.event', 'terminal': self.id, 'run': self.run, 'status': status})
+
+    def end(self):
+        self.host.request(3, {'t': 'term.close', 'terminal': self.id})
+        self.host.close()
+
+
 def ring(tmp, viewer, daemon, shots):
     server, relay, machines = Server(tmp), Relay(tmp), []
+    idle, = folders(tmp, 'agents')
+    (idle/'claude').write_text('#!/bin/sh\necho $OTTIRI_TERMINAL_ID > run.new; mv run.new run\nexec sleep 1000\n')
+    (idle/'claude').chmod(0o755)
     try:
         for name in ('one', 'two'):
             (tmp/name).mkdir(mode=0o700)
             machines.append(Machine(relay, tmp/name, viewer, daemon, shots and shots/name))
             machines[-1].env['OTTIRI_LOCAL_UPDATES'] = server.setting
+            machines[-1].env['PATH'] = f'{idle}:{machines[-1].env["PATH"]}'
         one, two = machines
         source = one.daemon.parent
         builds, = folders(tmp, 'builds')
@@ -195,12 +221,23 @@ def ring(tmp, viewer, daemon, shots):
         # Nobody has internet: a folder put beside this build is the new version, everywhere.
         third = build(source, one.tmp/'by-hand', b'3333333333aa', 15000)
         shutil.rmtree(server.root/'v1')
+        agent = Agent(one)
         look(one, 'u9-by-hand')
-        press(one, 1, 'u10')
+        press_all(one, 'u10')
+        # Nobody was asked about this one: it had nothing to do when the updates began.
+        agent.says('working')
         one.xd('key', 'Escape')
-        reaches(one, two, two.tmp/'3333333333aa', work, 'the build put beside this one', wait=120)
-        time.sleep(3)
+        wait_for(lambda: host_program(two) == two.tmp/'3333333333aa/ottirid', 'the build put beside this one', one.window,
+                 seconds=120)
+        try:
+            one.says('This computer is not updated yet: sessions work here now.')
+        finally:
+            assert host_program(one) == one.tmp/'2222222222aa/ottirid', 'the update interrupted an agent without a question'
+        one.shot('u10-works-here')
+        reaches(one, two, two.tmp/'3333333333aa', work, 'the build put beside this one')
+        agent.end()
         print('PASS: without a server, a build put beside this one reaches the other computer')
+        print('PASS: Update all leaves this computer alone when an agent started to work here meanwhile')
 
         # One that does not come up there: before it moved the profile, and right after.
         shutil.rmtree(third)

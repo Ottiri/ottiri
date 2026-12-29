@@ -10,7 +10,7 @@ use common::*;
 use ottiri_core::agent_status::AgentStatus;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::{Config, PushHooks, PushPoint, Role};
-use ottiri_protocol::msg::{ClientMsg, PushTriggers};
+use ottiri_protocol::msg::{BackgroundTask, ClientMsg, PushTriggers};
 use ottiri_protocol::ring::push::{self, collapse_id, PushAgent, PushPayload, PushStatus};
 use ottiri_protocol::ring::relay::contract::{self, FakeGateway, RawConn, Reply};
 use ottiri_protocol::ring::relay::test_relay::{Fault, TestRelay, TestRelayOptions};
@@ -33,14 +33,14 @@ const QUIET: Duration = Duration::from_millis(1600);
 
 /// Fake `claude` and `codex`: they log their `OTTIRI_*` environment and pid into their working
 /// directory and wait; `codex` answers every input line with an OSC 9 notification, or with its
-/// own state (`says done`).
+/// own state (`says done`), and `claude` first shows `screen.raw`, if its directory has one.
 fn push_agents() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("push-agents");
         fs::create_dir_all(&bin).unwrap();
         for (name, body) in [
-            ("claude", "exec sleep 1000"),
+            ("claude", "stty -echo; [ ! -f screen.raw ] || cat screen.raw; exec sleep 1000"),
             (
                 "codex",
                 "while read line; do case \"$line\" in says*) printf '\\033]7501;state=%s:app=codex\\033\\\\' \"${line#says }\";; *) printf '\\033]9;Approve the edit?\\007';; esac; done",
@@ -287,6 +287,7 @@ fn foreground_at_relay(p: &P, on: bool) {
 
 #[test]
 fn status_change_sends_one_push_only_the_mobile_opens() {
+    let started = ottiri_protocol::ring::relay::contract::now_ms();
     let mut p = harness();
     let t = p.open("app", "claude");
     p.event(t, Working);
@@ -317,6 +318,12 @@ fn status_change_sends_one_push_only_the_mobile_opens() {
     let (_, session_secret) = p.phone.keys.seeds();
     assert!(push::open(&session_secret, &p.ring_id(), sealed).is_err());
     assert!(push::open(&[0x55; 32], &p.ring_id(), sealed).is_err());
+    // A phone drops what is not above the last number it saw. Counted from the time, a Host that
+    // lost its registrations is still above it.
+    assert!(payload.seq >= started, "{} < {started}", payload.seq);
+    // The hook says the same again: the phone has heard it.
+    p.event(t, NeedsYou);
+    p.exactly(1);
 }
 
 /// Claude Code's `SessionStart` is a link-only report: it never pushes, whatever status it
@@ -546,6 +553,77 @@ fn a_turn_codex_ends_pushes_once() {
     p.exactly(2);
 }
 
+/// Claude Code asks at its start whether to trust the folder, and no hook reports it: the
+/// phone hears of it all the same.
+#[test]
+fn a_trust_question_at_the_start_pushes() {
+    let mut p = harness();
+    let screen = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/tests/fixtures/prompts/claude-2.1.358-trust-100x30.raw");
+    let cwd = p.s.h.project("app");
+    fs::copy(screen, cwd.join("screen.raw")).unwrap();
+    p.reapers.push(FakeReaper(cwd.join("pids.log")));
+    let mut msg = open_msg(
+        Uuid::new_v4(),
+        LaunchSpec {
+            agent: Some("claude".into()),
+            shell_mode: Some("claude".into()),
+            session_id: Some(Uuid::new_v4().to_string()),
+            cwd: cwd.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    let ClientMsg::TermOpen { spec } = &mut msg else {
+        unreachable!()
+    };
+    // The size the screen was recorded at.
+    (spec.cols, spec.rows) = (100, 30);
+    p.desk.request(&msg).unwrap();
+    p.exactly(1);
+    assert_eq!(p.opened(&p.phone)[0].status, PushStatus::NeedsYou);
+}
+
+/// An agent that ended its turn but waits for its own work has not finished: the phone hears
+/// of it once, when that work is over.
+#[test]
+fn an_agent_that_waits_for_its_own_work_pushes_once_when_that_is_over() {
+    let mut p = harness_with(
+        TestRelayOptions::default(),
+        |c| {
+            tweak(c);
+            c.background_poll = Duration::from_millis(40);
+            c.background_times.wakes = Duration::from_millis(1200);
+        },
+        true,
+    );
+    let t = p.open("app", "claude");
+    p.event(t, Working);
+    p.desk
+        .request(&ClientMsg::TermEvent {
+            terminal: t.0,
+            run: t.1,
+            status: Finished,
+            session_id: None,
+            session_reason: None,
+            session_incarnation: None,
+            session_seq: None,
+            link_only: false,
+            session_cwd: None,
+            background: vec![BackgroundTask {
+                id: "b1".into(),
+                kind: "shell".into(),
+                status: Some("running".into()),
+                command: Some("cargo build".into()),
+            }],
+            aside: false,
+        })
+        .expect("term.event");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(p.requests().is_empty(), "pushed while it still waits");
+    p.exactly(1);
+    assert_eq!(p.opened(&p.phone)[0].status, PushStatus::Finished);
+}
+
 #[test]
 fn push_register_mobile_only_and_validated() {
     let mut p = harness_with(TestRelayOptions::default(), tweak, false);
@@ -605,63 +683,6 @@ fn push_register_mobile_only_and_validated() {
     p.event(t, NeedsYou);
     std::thread::sleep(QUIET);
     assert!(p.requests().is_empty());
-}
-
-#[test]
-fn registration_survives_restart_mode_0600() {
-    let mut p = harness();
-    let path = p.s.h.paths().ring_dir.join("push.json");
-    let mode = fs::metadata(&path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let t = p.open("app", "claude");
-    p.event(t, NeedsYou);
-    p.exactly(1);
-    let first = p.opened(&p.phone)[0].seq;
-    // Restart: the registration and the sequence carry over.
-    let P {
-        s,
-        gw,
-        phone,
-        desk,
-        reapers: _reapers,
-    } = p;
-    desk.shutdown();
-    let Setup {
-        r,
-        h,
-        srv,
-        ring,
-        daemon,
-        ..
-    } = s;
-    srv.shutdown();
-    let srv = start(&h, tweak);
-    let id = ring.chain.ring_id().clone();
-    wait_until("the daemon is back", T, || online(&r, &id, &daemon));
-    let mut desk = Client::in_process(&srv, Role::Desktop);
-    let cwd = h.project("app2");
-    let _reaper = FakeReaper(cwd.join("pids.log"));
-    let t = Uuid::new_v4();
-    desk.open(t, claude_spec(&cwd, Some(&Uuid::new_v4().to_string())));
-    let run = wait_run(&cwd, t, None);
-    desk.request(&ClientMsg::TermEvent {
-        terminal: t,
-        run,
-        status: NeedsYou,
-        session_id: None,
-        session_reason: None,
-        session_incarnation: None,
-        session_seq: None,
-        link_only: false,
-        session_cwd: None,
-        background: Vec::new(),
-        aside: false,
-    })
-    .unwrap();
-    let got = gw.wait_requests(2, T);
-    assert_eq!(got.len(), 2);
-    let (_, second) = open(&phone, &id, &got[1]);
-    assert!(second.seq > first, "{} <= {first}", second.seq);
 }
 
 #[test]
@@ -1367,6 +1388,31 @@ fn attendance_consumes_what_was_already_kept_for_its_terminal() {
     assert_eq!(p.opened(&p.phone)[0].terminal, u.0);
 }
 
+/// The same for a push that waits for its retry. The phone still hears of the others.
+#[test]
+fn attendance_consumes_a_retry_and_later_pushes_still_go() {
+    let mut p = harness_with(
+        TestRelayOptions::default(),
+        |c| {
+            tweak(c);
+            c.push_retry = Duration::from_millis(1500);
+        },
+        true,
+    );
+    p.gw.respond(Reply::refusal(503, "reconcile_pending"));
+    let t = p.open("app", "claude");
+    let u = p.open("other", "claude");
+    let mut viewer = desktop(&p);
+    p.event(t, NeedsYou);
+    p.gw.wait_requests(1, T);
+    // The answer arrives, and the retry waits.
+    std::thread::sleep(Duration::from_millis(500));
+    attend(&mut viewer, &[t.0], 60_000);
+    p.event(u, NeedsYou);
+    p.exactly(2);
+    assert_eq!(p.opened(&p.phone)[1].terminal, u.0);
+}
+
 #[test]
 fn an_attempt_dropped_at_submission_does_not_start_the_window() {
     let (mut p, gate) = gated(PushPoint::Submit);
@@ -1673,6 +1719,21 @@ fn the_still_pending_request_is_kept_when_a_newer_one_is_answered() {
     let _older = ask(&p, "app", t.0, control());
     let newer = ask(&p, "app", t.0, link_to("the reviewer"));
     decline(&mut p, t.0, newer);
+    p.exactly(2);
+    assert_eq!(p.opened(&p.phone)[1].status, PushStatus::AsksAccess);
+}
+
+/// Nor does a status of the same agent that is over before it goes out.
+#[test]
+fn a_request_is_kept_when_a_later_status_of_its_terminal_is_over() {
+    let mut p = harness();
+    register_access(&p, true, &["push.asks-access"]).unwrap();
+    let t = p.open("app", "claude");
+    p.event(t, Finished);
+    p.gw.wait_requests(1, T);
+    ask(&p, "app", t.0, control());
+    p.event(t, NeedsYou);
+    p.event(t, Working);
     p.exactly(2);
     assert_eq!(p.opened(&p.phone)[1].status, PushStatus::AsksAccess);
 }

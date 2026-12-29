@@ -4,6 +4,7 @@ use super::super::property_kit::{agent, bench, few, host, id, join, list, shell,
 use super::super::terminal::Terminal;
 use super::*;
 use ottiri_protocol::agent_control::{InboundLink, Link, RemovedLink, RequestState};
+use ottiri_protocol::msg::{Step, StepKind};
 use ottiri_protocol::ring_admin::RemovalMember;
 use proptest::prelude::*;
 use serde_json::json;
@@ -175,6 +176,7 @@ proptest! {
         ts[0].set_rights(r.clone());
         let mut title = String::new();
         let mut items = Vec::new();
+        let mut quoted = Vec::new();
         for (n, (who, broken, known)) in texts.iter().enumerate() {
             let line = line_of(&ts, *who, *broken);
             title.push_str(&format!("{line}\n"));
@@ -184,14 +186,33 @@ proptest! {
                 text: text.clone(), truncated: false, from,
             }});
             items.push(ChatEntry { id: format!("1:{n}.1"), at_ms: None, item: ChatItem::Agent {
-                text, truncated: false,
+                text: text.clone(), truncated: false,
             }});
+            // Wherever else a conversation can quote it.
+            for item in [
+                ChatItem::ToolCall {
+                    call: None, name: "Bash".into(), summary: text.clone(), input: Some(text.clone()),
+                    truncated: false, step: Some(Step {
+                        kind: StepKind::Run, target: text.clone(), about: Some(text.clone()),
+                        added: None, removed: None,
+                    }),
+                },
+                ChatItem::ToolResult {
+                    call: None, text: text.clone(), error: false, truncated: false, declined: false,
+                },
+                ChatItem::CommandFailed { command: text.clone() },
+                ChatItem::Compacted { summary: text, truncated: false },
+            ] {
+                quoted.push(ChatEntry { id: format!("2:{n}"), at_ms: None, item });
+            }
         }
         ts[0].set_record(ts[0].spec(), json!({ "customTitle": "open 0", "title": title }).as_object().unwrap().clone());
         let reg = b.d.reg.lock().unwrap();
         let shown = Shown::of(&reg);
         shown.entries(&mut items);
         keeps_the_secret(&serde_json::to_string(&items).unwrap())?;
+        shown.entries(&mut quoted);
+        keeps_the_secret(&serde_json::to_string(&quoted).unwrap())?;
         let frame = b.d.terminals_frame(&reg, Role::Mobile).unwrap();
         let text = String::from_utf8_lossy(&frame[5..]).into_owned();
         keeps_the_secret(&text)?;

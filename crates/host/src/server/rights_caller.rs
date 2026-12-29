@@ -350,38 +350,6 @@ mod tests {
         assert!(stat_fields(me).is_some_and(|s| s.parent > 0));
         assert_eq!(session_of(u32::MAX), None);
     }
-
-    /// A command name that is not UTF-8 (and holds a parenthesis and spaces) is
-    /// still read.
-    #[test]
-    fn a_process_name_that_is_not_utf8_is_read() {
-        let mut stat = b"4242 (we\xff\xfe ird) name) S 77 4242 4242 34816 4242 4194560".to_vec();
-        stat.extend_from_slice(b" 0 0 0 0\n");
-        assert_eq!(
-            parse_stat(&stat),
-            Some(Stat {
-                parent: 77,
-                session: 4242
-            })
-        );
-        assert_eq!(parse_stat(b"4242 (no close S 1 2 3"), None);
-    }
-
-    /// A prefix resolves among the given ids only.
-    #[test]
-    fn a_prefix_resolves_among_the_candidates_only() {
-        let a = Uuid::parse_str("aaaaaaaa-0000-4000-8000-000000000001").unwrap();
-        let b = Uuid::parse_str("aaaaaaaa-0000-4000-8000-000000000002").unwrap();
-        assert_eq!(resolve_id(&[a], "aaaaaaaa").unwrap(), a);
-        assert_eq!(
-            resolve_id(&[a, b], "aaaaaaaa").unwrap_err().code,
-            ErrorCode::AmbiguousTerminal
-        );
-        assert_eq!(
-            resolve_id(&[a], &b.to_string()).unwrap_err().code,
-            ErrorCode::UnknownTerminal
-        );
-    }
 }
 
 #[cfg(test)]

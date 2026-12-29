@@ -193,6 +193,8 @@ mod tests {
         // The same question goes on, and a repeated send types nothing new.
         assert!(inbox.look(T, 1, None, false, now).0.is_empty());
         assert_eq!(send(a, now), Ok(ReplyState::Typing));
+        // Pi has it, so nobody can take it back and send it again.
+        assert_eq!(inbox.cancel(T, a), Some(ReplyState::Typing));
         let (more, changes) = inbox.look(T, 1, Some(&[a]), false, now);
         assert!(more.is_empty());
         assert_eq!(
@@ -245,5 +247,11 @@ mod tests {
         assert_eq!(state(3, now + LISTENING), back);
         let later = now + LISTENING * 2;
         assert!(inbox.look(T, 2, Some(&[]), false, later).0.is_empty());
+        // Also when nobody asked about the message meanwhile.
+        let unasked = Uuid::from_u128(4);
+        inbox.submit(T, 2, unasked, "x".into(), later).unwrap();
+        let later = later + LISTENING;
+        assert!(inbox.look(T, 2, None, false, later).0.is_empty());
+        assert_eq!(state(4, later), back);
     }
 }

@@ -888,41 +888,47 @@ fn a_revoked_link_stops_the_message_before_its_paste() {
 
 // ── Wait ─────────────────────────────────────────────────────────────────
 
-/// A finished status from before the message was typed does not count.
+/// A wait for a message ends with the turn that the message started, never with an earlier one,
+/// also when it timed out before the message was typed and goes on with what it gave back.
 #[test]
 fn wait_counts_only_statuses_after_the_message() {
+    let resumed = |w: &Value, timeout_s: u64| {
+        let r = &w["resume"];
+        AgentOp::Wait {
+            target: serde_json::from_value(r["target"].clone()).unwrap(),
+            reply: serde_json::from_value(r["reply"].clone()).unwrap(),
+            after: r["after"].as_u64(),
+            run: r["run"].as_u64(),
+            timeout_s: Some(timeout_s),
+        }
+    };
     let mut e = env();
     let a = e.open("claude");
-    let b = e.ready();
+    let b = e.open("claude");
     e.link(&a, &b, false);
+    // The turn before; its composer does not show yet, so the message waits in line.
     e.status(&b, AgentStatus::Finished);
     let r = e.op(Some(&a), send(&b, "next")).unwrap();
+    assert_eq!(r["state"], json!("queued"), "{r}");
     let reply = reply_of(&r);
+    let w = e.op(Some(&a), wait(&b, Some(reply), 1)).unwrap();
+    assert_eq!(w["outcome"], json!("timeout"), "{w}");
+    assert_eq!(w["done"], json!(false));
+    let w = e.op(Some(&a), resumed(&w, 1)).unwrap();
+    assert_eq!(w["outcome"], json!("timeout"), "not typed yet: {w}");
+    b.show("claude-composer-idle");
     let me = e.op(None, AgentOp::Whoami).unwrap();
     let host = me["hostName"].as_str().unwrap();
     let id8 = &a.id.simple().to_string()[..8];
     b.expect_input(&typed(&format!(
         "From Ottiri Terminal \"unnamed\" (claude, {host}, {id8}):\nnext"
     )));
-    let w = e.op(Some(&a), wait(&b, Some(reply), 1)).unwrap();
-    assert_eq!(w["outcome"], json!("timeout"), "{w}");
-    assert_eq!(w["done"], json!(false));
-    // Resumed with what it gave back, after the turn ends.
+    let w = e.op(Some(&a), resumed(&w, 1)).unwrap();
+    assert_eq!(w["outcome"], json!("timeout"), "typed, not answered: {w}");
+    // Resumed after the turn ends.
     e.status(&b, AgentStatus::Working);
     e.status(&b, AgentStatus::Finished);
-    let resume = &w["resume"];
-    let w = e
-        .op(
-            Some(&a),
-            AgentOp::Wait {
-                target: serde_json::from_value(resume["target"].clone()).unwrap(),
-                reply: Some(reply),
-                after: resume["after"].as_u64(),
-                run: resume["run"].as_u64(),
-                timeout_s: Some(5),
-            },
-        )
-        .unwrap();
+    let w = e.op(Some(&a), resumed(&w, 5)).unwrap();
     assert_eq!(w["outcome"], json!("finished"), "{w}");
     assert_eq!(w["done"], json!(true));
     // A reply this Daemon never sent to B.
@@ -2617,7 +2623,8 @@ fn an_artifact_returns_with_its_session() {
     assert_eq!(fetched(&mut phone, id).unwrap(), "<p>");
 }
 
-/// Pi gets the user's messages through its extension, each one once.
+/// Pi gets the user's messages through its extension, each one once. Whoever sent one can ask
+/// what became of it, and take it back until Pi has it.
 #[test]
 fn a_message_reaches_pi_through_its_inbox() {
     let mut e = env();
@@ -2654,5 +2661,34 @@ fn a_message_reaches_pi_through_its_inbox() {
     for device in [&mut phone, &mut e.desk] {
         assert_eq!(device.request(&submit).unwrap(), json!({"state": "sent"}));
     }
+
+    let second = Uuid::new_v4();
+    let submit = ClientMsg::TermSubmit {
+        terminal: pi.id,
+        reply: second,
+        text: "never mind".into(),
+        files: vec![],
+        handled_completion_id: None,
+    };
+    phone.request(&submit).unwrap();
+    let ask = ClientMsg::TermSubmitStatus {
+        terminal: pi.id,
+        replies: vec![reply, second],
+    };
+    let take_back = |reply| ClientMsg::TermSubmitCancel {
+        terminal: pi.id,
+        reply,
+    };
+    assert_eq!(
+        phone.request(&ask).unwrap(),
+        json!([{"reply": reply, "state": "sent"}, {"reply": second, "state": "queued"}])
+    );
+    let back = json!({"state": "returned", "reason": "cancelled"});
+    assert_eq!(phone.request(&take_back(second)).unwrap(), back);
+    let late = phone.request(&take_back(reply)).unwrap();
+    assert_eq!(late, json!({"state": "sent"}));
+    let none = e.op(Some(&pi), look(vec![], 0)).unwrap();
+    assert_eq!(none, json!({"messages": []}), "Pi never gets it");
+    assert_eq!(phone.request(&submit).unwrap(), back);
     assert!(pi.input().is_empty(), "nothing is typed");
 }

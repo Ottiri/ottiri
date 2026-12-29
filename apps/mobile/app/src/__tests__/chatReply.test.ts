@@ -4,7 +4,6 @@ import {
   failureSaysNotSent,
   pendingAppend,
   pendingOutcome,
-  pendingQueued,
   pendingReset,
   replyFailureOf,
   replyFailureText,
@@ -48,30 +47,6 @@ describe('pending replies (pure)', () => {
   const out = (ps: PendingReply[], key: string, f: RingFailure | null) =>
     pendingOutcome(ps, key, ps.find((p) => p.key === key)!.attempt, f);
 
-  it('sending → sent → removed by a user message', () => {
-    let ps = [sending('r1')];
-    ps = out(ps, 'r1', null);
-    expect(states(ps)).toEqual(['r1:sent']);
-    ps = pendingAppend(ps, 0);
-    expect(states(ps)).toEqual(['r1:sent']);
-    expect(pendingAppend(ps, 1)).toEqual([]);
-  });
-
-  it('messages take the oldest first; not-sent and unknown replies take none', () => {
-    let ps = [sending('r1'), sending('r2'), sending('r3')];
-    ps = out(ps, 'r1', null);
-    ps = out(ps, 'r2', { kind: 'host-offline' });
-    ps = out(ps, 'r3', { kind: 'indeterminate', reason: 'ended' });
-    expect(states(ps)).toEqual(['r1:sent', 'r2:not-sent', 'r3:unknown']);
-    ps = pendingAppend(ps, 1);
-    expect(states(ps)).toEqual(['r2:not-sent', 'r3:unknown']);
-    // A message matched by order alone never dismisses an unknown outcome's warning; one with its
-    // text does (a reset).
-    ps = pendingAppend(ps, 3);
-    expect(states(ps)).toEqual(['r2:not-sent', 'r3:unknown']);
-    expect(states(pendingReset(ps, [user('r3', 'u3')]))).toEqual(['r2:not-sent']);
-  });
-
   it('a message during sending is applied when the outcome comes', () => {
     const ps = pendingAppend([sending('r1')], 1);
     expect(states(ps)).toEqual(['r1:sending*']);
@@ -83,34 +58,6 @@ describe('pending replies (pure)', () => {
     expect(pendingOutcome(byText, 'r9', byText[0].attempt, { kind: 'indeterminate', reason: 'timeout' })).toEqual([]);
     // Pasted but not submitted, nothing seen: unknown.
     expect(states(out([sending('r2')], 'r2', { kind: 'indeterminate', reason: 'unconfirmed' }))).toEqual(['r2:unknown']);
-  });
-
-  it('a credited reply that proves not sent passes its credit on', () => {
-    // r1 sending, r2 sent (typed), r3 sending: the message is r2's but r1 is older.
-    let ps = [sending('r1'), sending('r2'), sending('r3')];
-    ps = out(ps, 'r2', null);
-    ps = pendingAppend(ps, 1);
-    expect(states(ps)).toEqual(['r1:sending*', 'r2:sent', 'r3:sending']);
-    ps = out(ps, 'r1', { kind: 'reply-refused', reason: 'not-ready', returned: true });
-    // The credit goes to r2 (sent): it is shown.
-    expect(states(ps)).toEqual(['r1:not-sent', 'r3:sending']);
-    // And to a reply still sending, provisionally.
-    let qs = [sending('a'), sending('b')];
-    qs = pendingAppend(qs, 2);
-    expect(states(qs)).toEqual(['a:sending*', 'b:sending*']);
-    qs = out(qs, 'a', { kind: 'busy' });
-    // b already holds a credit; a's has nobody else to go to.
-    expect(states(qs)).toEqual(['a:not-sent', 'b:sending*']);
-    qs = out(qs, 'b', null);
-    expect(states(qs)).toEqual(['a:not-sent']);
-  });
-
-  it('only the latest attempt\'s outcome counts', () => {
-    const ps = [sending('r1')];
-    const old = ps[0].attempt;
-    const again = [{ ...ps[0], attempt: old + 100 }];
-    expect(pendingOutcome(again, 'r1', old, null)).toBe(again);
-    expect(pendingOutcome(again, 'nope', old, null)).toBe(again);
   });
 
   it('queued replies are not credited by a message: they were not typed', () => {
@@ -129,28 +76,12 @@ describe('pending replies (pure)', () => {
     expect(states(out(q, 'q3', { kind: 'reply-refused', reason: 'expired', returned: true }))).toEqual(['q3:not-sent']);
   });
 
-  it('queued (again) takes back a credit by order and passes it on', () => {
-    // The message came while r1 was sending; then the computer said it waits: not r1's.
-    let ps = pendingAppend([sending('r1'), sending('r2')], 1);
-    expect(states(ps)).toEqual(['r1:sending*', 'r2:sending']);
-    ps = pendingQueued(ps, 'r1', ps[0].attempt);
-    expect(states(ps)).toEqual(['r1:queued', 'r2:sending*']);
-    // A requeue (typing, then queued again) does the same.
-    let qs = pendingAppend([{ ...sending('q1'), state: 'sending' as const }], 1);
-    qs = pendingQueued(qs, 'q1', qs[0].attempt);
-    expect(states(qs)).toEqual(['q1:queued']);
-    // Then unconfirmed: the warning shows, nothing took it away.
-    qs = out(qs, 'q1', { kind: 'indeterminate', reason: 'unconfirmed' });
-    expect(states(qs)).toEqual(['q1:unknown']);
-    // An old attempt's queued changes nothing.
-    expect(pendingQueued(ps, 'r2', -1)).toBe(ps);
-  });
-
   it('a reset whose page has the reply\'s text drops it; others stay', () => {
-    let ps = [sending('r1', 'fix it\r\n'), sending('r2', 'other'), sending('r3', 'fix it'), sending('r4', 'pending')];
+    let ps = [sending('r1', 'fix it\r\n'), sending('r2', 'other'), sending('r3', 'fix it'), sending('r4', 'pending'), sending('r5', 'pending')];
     ps = out(ps, 'r1', null);
     ps = out(ps, 'r2', null);
     ps = out(ps, 'r3', { kind: 'host-offline' });
+    ps = out(ps, 'r5', { kind: 'indeterminate', reason: 'ended' });
     ps = pendingReset(ps, [user('fix it', 'u1'), user('pending', 'u2'), agent('x', 'a')]);
     expect(states(ps)).toEqual(['r2:sent', 'r3:not-sent', 'r4:sending*']);
   });

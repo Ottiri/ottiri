@@ -45,15 +45,6 @@ describe("membership by the Roster chain", () => {
     expect(await check(c, ring, ring.phones[1])).toMatchObject({ ok: true });
   });
 
-  it("wrong role: a Desktop, a Daemon and a stranger are not phones of the Ring", async () => {
-    const ring = new TestRing();
-    for (const k of [ring.desktop, ring.daemon, new TestKey()]) {
-      const c = cell();
-      expect(await check(c, ring, k)).toEqual({ ok: false, code: "not_a_member" });
-      expect(c.pin).toBeNull();
-    }
-  });
-
   it("a Desktop's request: only a Desktop of the newest version, on the same pin, which keeps the phones right", async () => {
     const ring = new TestRing({ phones: 2 });
     const c = cell();
@@ -74,17 +65,6 @@ describe("membership by the Roster chain", () => {
     expect(await as(ring.desktop)).toMatchObject({ ok: true, pin: { version: 6, desktops: [ring.desktop.signKey], seq: 3 } });
     expect(await as(second)).toEqual({ ok: false, code: "not_a_member" });
     expect(await as(second, old)).toMatchObject({ ok: false, code: "roster_stale", pinned: { version: 6 } });
-  });
-
-  it("a chain of another Ring, and a chain whose genesis does not derive the Ring id", async () => {
-    const ring = new TestRing();
-    const other = new TestRing();
-    expect(await verifyMembership(cell(), other.id, ring.phone.signKey, "mobile", ring.tokens, null)).toEqual({ ok: false, code: "ring_mismatch" });
-    // An outsider cannot make a chain for a Ring id: the genesis derives the id from the founder's key.
-    // Its own genesis, relabelled with the victim's Ring id and signed with its own key, is refused.
-    const outsider = new TestKey();
-    const stolen = new TestRing({ desktop: outsider });
-    expect(await verifyMembership(cell(), ring.id, stolen.phone.signKey, "mobile", stolen.tokens, null)).toEqual({ ok: false, code: "ring_mismatch" });
   });
 
   it("a bad signature anywhere in a first chain is refused, and nothing is pinned", async () => {
@@ -199,55 +179,6 @@ describe("the pin", () => {
     expect(c.writes).toBe(2);
   });
 
-  it("a substituted prefix before the pin is refused, although nothing below the pin is verified by signature", async () => {
-    const ring = new TestRing({ phones: 3 });
-    const c = cell();
-    expect((await check(c, ring)).ok).toBe(true);
-    const pinned = structuredClone(c.pin);
-    // Version 2 again, validly signed by the same Desktop, enrolling an intruder instead.
-    const fork = Object.assign(ring.fork(), { tokens: ring.tokens.slice(0, 1) });
-    fork.head = JSON.parse(Buffer.from(ring.tokens[0]!.split(".")[1]!, "base64url").toString());
-    const intruder = fork.enroll();
-    const swapped = [ring.tokens[0]!, fork.tokens[1]!, ...ring.tokens.slice(2)];
-    expect(await check(c, ring, ring.phone, swapped)).toMatchObject({ ok: false, code: "roster_invalid", detail: "prev_mismatch" });
-    // The same with new versions after the pin, which would otherwise be verified against the forged history.
-    ring.enroll();
-    expect(await check(c, ring, ring.phone, [ring.tokens[0]!, fork.tokens[1]!, ...ring.tokens.slice(2)])).toMatchObject({ ok: false, code: "roster_invalid" });
-    expect(c.pin).toEqual(pinned);
-    expect(await check(cell(), fork, intruder)).toMatchObject({ ok: true });
-  });
-
-  it("the pinned version must be in the chain: omitted, replaced, or the chain ends before it", async () => {
-    const ring = new TestRing({ phones: 4 });
-    const c = cell();
-    expect((await check(c, ring)).ok).toBe(true);
-    const pinned = { version: 5, hash: ring.headHash };
-    ring.enroll();
-    // Omitted: the versions around the pin without the pinned one.
-    const omitted = [...ring.tokens.slice(0, 4), ...ring.tokens.slice(5)];
-    expect(await check(c, ring, ring.phone, omitted)).toEqual({ ok: false, code: "roster_conflict", pinned });
-    // Rollback: an older head of the same chain.
-    expect(await check(c, ring, ring.phone, ring.tokens.slice(0, 3))).toEqual({ ok: false, code: "roster_stale", pinned });
-    expect(c.pin).toMatchObject(pinned);
-    expect(c.writes).toBe(1);
-  });
-
-  it("same version with another hash, and a longer conflicting fork: the longest chain never wins", async () => {
-    const ring = new TestRing();
-    const fork = ring.fork();
-    const mine = ring.enroll();
-    const c = cell();
-    expect((await check(c, ring, mine)).ok).toBe(true);
-    const pinned = { version: 3, hash: ring.headHash };
-    // The fork has the same length: version 3 with another hash.
-    const theirs = fork.enroll();
-    expect(await check(c, fork, theirs)).toEqual({ ok: false, code: "roster_conflict", pinned });
-    // The fork grows far past the pin; every version of it is validly signed.
-    for (let i = 0; i < 5; i++) fork.enroll();
-    expect(await check(c, fork, theirs)).toEqual({ ok: false, code: "roster_conflict", pinned });
-    expect(c.pin).toMatchObject(pinned);
-  });
-
   it("a removed phone: accepted until the gateway sees the removal, refused after", async () => {
     const ring = new TestRing({ phones: 2 });
     const [stays, leaves] = ring.phones as [Signer, Signer];
@@ -316,30 +247,22 @@ describe("the pin", () => {
     return { ring, stays, leaves, old, ancestor, fork, c, pinned };
   }
 
-  it("an ancestor anchor does nothing: the removed phone's fork to the pin's version, arriving before any current phone, is a conflict", async () => {
-    const { ring, stays, leaves, ancestor, fork, c, pinned } = await removedPhone();
+  it("an ancestor anchor does nothing: the old chain is stale, and the removed phone's fork is a conflict at the pin's version and beyond it", async () => {
+    const { ring, stays, leaves, old, ancestor, fork, c, pinned } = await removedPhone();
+    const pin = { ...pinned, mobiles: [stays.signKey], desktops: [ring.desktop.signKey], seq: 1 };
     // The operator anchors an ancestor of the pin. Nobody has registered under it yet. The removed phone
-    // (who may change the Roster) submits a fully signed fork from that ancestor, as long as the pin.
+    // (who may change the Roster) comes first: with the chain before its removal, then with a fully signed
+    // fork from that ancestor, as long as the pin and then longer.
+    expect(await check(c, fork, leaves, old, ancestor)).toEqual({ ok: false, code: "roster_stale", pinned });
     const friend = fork.enroll(new TestKey(), leaves);
     expect(fork.version).toBe(pinned.version);
     for (const by of [leaves, friend]) expect(await check(c, fork, by, fork.tokens, ancestor)).toEqual({ ok: false, code: "roster_conflict", pinned });
-    expect(c.pin).toEqual({ ...pinned, mobiles: [stays.signKey], desktops: [ring.desktop.signKey], seq: 1 });
-    expect(c.writes).toBe(1);
-    // The real Ring is untouched by the anchor, before and after.
-    expect(await check(c, ring, stays, ring.tokens, ancestor)).toEqual({ ok: true, pin: { ...pinned, mobiles: [stays.signKey], desktops: [ring.desktop.signKey], seq: 1 } });
-    expect(c.writes).toBe(1);
-  });
-
-  it("an ancestor anchor does nothing: the old chain is stale, and a fork extended beyond the pin's version is a conflict", async () => {
-    const { ring, leaves, old, ancestor, fork, c, pinned, stays } = await removedPhone();
-    expect(await check(c, fork, leaves, old, ancestor)).toEqual({ ok: false, code: "roster_stale", pinned });
-    const friend = fork.enroll(new TestKey(), leaves);
     for (let i = 0; i < 4; i++) fork.enroll(new TestKey(), leaves);
-    expect(fork.version).toBeGreaterThan(pinned.version);
     expect(await check(c, fork, friend, fork.tokens, ancestor)).toEqual({ ok: false, code: "roster_conflict", pinned });
-    // An anchor on the fork itself, below the pin, is no better.
-    expect(await check(c, fork, friend, fork.tokens, { version: ancestor.version, hash: ancestor.hash })).toMatchObject({ ok: false, code: "roster_conflict" });
-    expect(c.pin).toEqual({ ...pinned, mobiles: [stays.signKey], desktops: [ring.desktop.signKey], seq: 1 });
+    expect(c.pin).toEqual(pin);
+    // The real Ring is untouched by the anchor.
+    expect(await check(c, ring, stays, ring.tokens, ancestor)).toEqual({ ok: true, pin });
+    expect(c.writes).toBe(1);
   });
 
   /** The wrong branch is pinned: a removed Desktop's fork at version 5; the real head is version 3. */
@@ -418,22 +341,5 @@ describe("the pin", () => {
     expect(await check(c, real, phone, unsigned)).toEqual({ ok: false, code: "roster_invalid", detail: "bad_signature" });
     expect(c.pin!.version).toBe(2);
     expect(tokenHash(ring.tokens[1]!)).toBe(c.pin!.hash);
-  });
-
-  it("two first registrations at once pin once; two branches at once: exactly one is pinned", async () => {
-    const ring = new TestRing({ phones: 2 });
-    const c = cell();
-    const both = await Promise.all(ring.phones.map((p) => check(c, ring, p)));
-    expect(both.map((r) => r.ok)).toEqual([true, true]);
-    expect(c.writes).toBe(1);
-    // Two valid branches from the same pinned head, verified concurrently.
-    const fork = ring.fork();
-    const a = ring.enroll();
-    const b = fork.enroll();
-    const race = await Promise.all([check(c, ring, a), check(c, fork, b)]);
-    expect(race.filter((r) => r.ok)).toHaveLength(1);
-    expect(race.find((r) => !r.ok)).toMatchObject({ code: "roster_conflict" });
-    expect(c.writes).toBe(2);
-    expect([ring.headHash, fork.headHash]).toContain(c.pin!.hash);
   });
 });

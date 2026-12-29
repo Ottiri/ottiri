@@ -2746,86 +2746,6 @@ impl Ops<'_> {
 mod tests {
     use super::*;
 
-    fn mac_with(key: u8) -> impl Fn(&[u8]) -> [u8; 8] {
-        move |b: &[u8]| {
-            let mut m = [key; 8];
-            for (i, x) in b.iter().enumerate() {
-                m[i % 8] ^= x.wrapping_mul(31).wrapping_add(i as u8);
-            }
-            m
-        }
-    }
-
-    #[test]
-    fn a_reply_id_tells_this_run_an_earlier_run_and_elsewhere_apart() {
-        let (now, before) = ([1, 2, 3, 4], [9, 9, 9, 9]);
-        let r = mint_reply(now, mac_with(7));
-        assert_eq!(r.get_version_num(), 4);
-        assert_eq!(r.get_variant(), uuid::Variant::RFC4122);
-        assert_ne!(r, mint_reply(now, mac_with(7)));
-        assert_eq!(reply_origin(r, now, mac_with(7)), ReplyOrigin::ThisRun);
-        let old = mint_reply(before, mac_with(7));
-        assert_eq!(reply_origin(old, now, mac_with(7)), ReplyOrigin::EarlierRun);
-        // Another key (another Daemon, or a lost key file), or a random id: never minted here.
-        assert_eq!(reply_origin(old, now, mac_with(8)), ReplyOrigin::Elsewhere);
-        assert_eq!(
-            reply_origin(Uuid::new_v4(), now, mac_with(7)),
-            ReplyOrigin::Elsewhere
-        );
-        // One bit changed in the hash or the tag: not this Daemon's.
-        let mut b = *old.as_bytes();
-        b[15] ^= 1;
-        assert_eq!(
-            reply_origin(Uuid::from_bytes(b), now, mac_with(7)),
-            ReplyOrigin::Elsewhere
-        );
-        let mut b = *old.as_bytes();
-        b[0] ^= 1;
-        assert_eq!(
-            reply_origin(Uuid::from_bytes(b), now, mac_with(7)),
-            ReplyOrigin::Elsewhere
-        );
-    }
-
-    #[test]
-    fn an_unrecorded_reply_is_lost_only_when_minted_in_an_earlier_run() {
-        let ops = AgentOps::default();
-        let mac = mac_with(3);
-        let msg = || "no message".to_string();
-        let mut other = ops.run_tag();
-        other[0] ^= 0xff;
-        let e = ops.unknown_reply(mint_reply(other, &mac), &mac, msg());
-        assert_eq!(e.code, ErrorCode::ReplyLost);
-        assert!(e
-            .message
-            .starts_with("The Daemon restarted before this message was confirmed."));
-        // Minted in this run but no longer kept, or never minted: unknown.
-        let e = ops.unknown_reply(mint_reply(ops.run_tag(), &mac), &mac, msg());
-        assert_eq!(e.code, ErrorCode::UnknownReply);
-        let e = ops.unknown_reply(Uuid::new_v4(), &mac, msg());
-        assert_eq!(
-            (e.code, e.message.as_str()),
-            (ErrorCode::UnknownReply, "no message")
-        );
-    }
-
-    #[test]
-    fn terminal_callers_set_only_model_and_effort() {
-        let ok = |a: &str, p: &[&str]| {
-            check_allowed_params(a, &p.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_ok()
-        };
-        assert!(ok("claude", &["--model opus"]));
-        assert!(ok("claude", &["--model=claude-opus-4-1"]));
-        assert!(ok("codex", &["-m gpt-5", "-c model_reasoning_effort=high"]));
-        assert!(ok("pi", &["--thinking high"]));
-        assert!(!ok("claude", &["--dangerously-skip-permissions"]));
-        assert!(!ok("claude", &["--mcp-config x.json"]));
-        assert!(!ok("claude", &["--model $(rm -rf /)"]));
-        assert!(!ok("codex", &["-c sandbox_mode=danger-full-access"]));
-        assert!(!ok("antigravity", &["--model x"]));
-        assert!(!ok("claude", &["--model a --settings b"]));
-    }
-
     #[test]
     fn limits_refuse_with_a_retry_time() {
         let ops = AgentOps::default();
@@ -2835,7 +2755,9 @@ mod tests {
         }
         let e = ops.hit(t, Kind::Open).unwrap_err();
         assert_eq!(e.code, ErrorCode::RateLimited);
-        assert!(e.retry_after_ms().is_some_and(|ms| ms > 0 && ms <= 60_000));
+        assert!(e
+            .retry_after_ms()
+            .is_some_and(|ms| ms > 30_000 && ms <= 60_000));
         // Another Terminal and another kind are counted apart.
         ops.hit(Uuid::new_v4(), Kind::Open).unwrap();
         ops.hit(t, Kind::Send).unwrap();

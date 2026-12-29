@@ -982,6 +982,11 @@ pub(crate) mod tests {
                 ..ok.clone()
             },
             raw_shell(&cwd.to_string_lossy()),
+            // The launcher starts a shell for it, whatever agent it names.
+            LaunchSpec {
+                shell_mode: Some("raw".into()),
+                ..ok.clone()
+            },
         ] {
             let e = check_open(&ctx, &s).unwrap_err();
             assert!(e.starts_with(FORBIDDEN), "{s:?}: {e}");
@@ -1322,6 +1327,9 @@ pub(crate) mod tests {
 
     pub(crate) fn daemon(dir: &Path) -> Arc<Daemon> {
         let paths = crate::paths::resolve(dir, None, None);
+        // The Store refuses a home that others may write, which a loose umask makes of `dir`.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
         let ownership =
             match crate::server::ring::ownership::StoreOwnershipLease::acquire(&paths.ring_dir)
                 .unwrap()

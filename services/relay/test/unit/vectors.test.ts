@@ -2,12 +2,12 @@
 import { describe, expect, it } from "vitest";
 import { decode, decodeArray } from "../../src/b64.ts";
 import { fromChain } from "../../src/chain.ts";
-import { verifyStrict } from "../../src/ed25519.ts";
+import { signatureShapeOk, verifyStrict } from "../../src/ed25519.ts";
 import { verifyEntitlement, importEntitlementPublicKey } from "../../src/gateway/entitlement.ts";
 import { deriveRingId, isNoiseKey, isSignKey } from "../../src/keys.ts";
 import { parseRoster, parseRosters } from "../../src/roster.ts";
 import { accept } from "../../src/chain.ts";
-import { normalizeOrigin, origin, parseRelayUrl, ringEndpoint } from "../../src/url.ts";
+import { origin, parseRelayUrl, ringEndpoint } from "../../src/url.ts";
 import { authMessage, decodeClient } from "../../src/wire.ts";
 import { vectors } from "../helpers.ts";
 
@@ -34,8 +34,10 @@ describe("ed25519.json", () => {
   });
   it("verifies signatures as verify_strict does", async () => {
     for (const s of v.signatures) {
-      const ok = await verifyStrict(s.key, enc.encode(s.message), decodeArray(s.sig, 64)!);
-      expect(ok, s.name).toBe(s.ok);
+      const sig = decodeArray(s.sig, 64)!;
+      expect(await verifyStrict(s.key, enc.encode(s.message), sig), s.name).toBe(s.ok);
+      // Refused by its shape, whatever the runtime's own verify thinks of it.
+      if (["s_plus_l", "small_order_r"].includes(s.name)) expect(signatureShapeOk(sig), s.name).toBe(false);
     }
   });
 });
@@ -49,9 +51,6 @@ describe("auth.json", () => {
     for (const o of v.mustNotVerifyFor) {
       expect(await verifyStrict(v.signKey, authMessage(o.origin, v.ringId, v.nonce, v.signKey), decodeArray(v.sig, 64)!), o.why).toBe(false);
     }
-  });
-  it("normalizes origins", () => {
-    for (const [url, o] of v.origins) expect(normalizeOrigin(url), url).toBe(o);
   });
 });
 

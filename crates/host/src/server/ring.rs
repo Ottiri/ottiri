@@ -2206,7 +2206,16 @@ mod tests {
         assert!(ring.life.try_lock().is_ok());
         assert!(ring.persist.chain.try_lock().is_ok());
         let owner = ring.lock_life().joined.as_ref().unwrap().connector.clone();
-        assert!(owner.try_accepted_install().is_some());
+        // The connector itself holds it for a moment at each attempt to reach the Relay.
+        let end = Instant::now() + Duration::from_secs(30);
+        while owner.try_accepted_install().is_none() {
+            if Instant::now() >= end {
+                // Ending the Ring would wait for the same lock.
+                std::mem::forget((ring, owner));
+                panic!("the owner's chain stays locked");
+            }
+            std::thread::yield_now();
+        }
         drop(file);
         ring.stop(ByeReason::quit());
     }

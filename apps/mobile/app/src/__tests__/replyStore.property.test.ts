@@ -221,6 +221,24 @@ describe('replies from the phone', () => {
     );
   });
 
+  // Only Edit may let a photo go: it says so on the row.
+  it('a photo is in the box or with its reply until it may have been sent', async () => {
+    const photoAlone: Op[] = [{ op: 'type' }, { op: 'send' }, { op: 'attach' }, { op: 'settle', at: 0, end: 'refused' }];
+    await fc.assert(
+      fc.asyncProperty(ops, async (list) => {
+        await play(list.filter((o) => o.op !== 'edit'), ({ out, photos }) => {
+          const s = getReplies('h', 't');
+          const kept = new Set([s.photo?.uri, ...s.pending.map((p) => p.photo?.uri)]);
+          photos.forEach((uri) => {
+            const gone = out.some((d) => d.photo === uri && d.end === 'sent');
+            expect([uri, gone || kept.has(uri)]).toEqual([uri, true]);
+          });
+        });
+      }),
+      { numRuns: 200, examples: [[photoAlone]] },
+    );
+  });
+
   // Bug: a late answer of an earlier attempt changed the reply that was already on its way
   // again, and a cancelled reply still showed as waiting.
   it('a row says what became of its last delivery', async () => {
@@ -312,12 +330,13 @@ describe('which reply a message in the conversation belongs to', () => {
           const e = open[order[n % order.length] % open.length].shift() as Ev;
           if (e.what === 'queued') {
             pending = pendingQueued(pending, `${e.i}`, e.i);
+            expect(pending.find((p) => p.key === `${e.i}`)?.state).toBe('queued');
             // The computer types it before its outcome.
             pending = pending.map((p) => (p.key === `${e.i}` ? { ...p, state: 'sending' } : p));
           } else if (e.what === 'shows') {
             pending = pendingAppend(pending, 1);
           } else {
-            pending = pendingOutcome(pending, `${e.i}`, e.i, lives[e.i].typed ? null : FAILURES.refused);
+            pending = pendingOutcome(pending, `${e.i}`, e.i, lives[e.i].typed ? null : e.i % 2 ? FAILURES.refused : FAILURES['not-ready']);
           }
         }
         expect(pending.map((p) => p.key)).toEqual(lives.flatMap((l, i) => (l.typed ? [] : [`${i}`])));
@@ -327,14 +346,19 @@ describe('which reply a message in the conversation belongs to', () => {
   });
 
   // Bug: any message that came in dismissed the warning of a reply whose outcome was unknown.
-  it('a message matched by its order alone leaves unknown and unsent replies alone', () => {
+  it('messages matched by their order alone go to the oldest replies that may show, and leave unknown and unsent ones alone', () => {
     const states = fc.constantFrom<PendingReply['state']>('sending', 'queued', 'sent', 'unknown', 'not-sent');
     fc.assert(
       fc.property(fc.array(states, { maxLength: 8 }), fc.nat(10), (list, users) => {
         const pending = list.map((state, i): PendingReply => ({ key: `${i}`, text: `${i}`, state, attempt: i }));
         const after = pendingAppend(pending, users);
-        const quiet = (ps: PendingReply[]) => ps.filter((p) => ['unknown', 'not-sent', 'queued'].includes(p.state));
-        expect(quiet(after)).toEqual(quiet(pending));
+        let left = users;
+        const want = pending.flatMap((p) => {
+          if (!['sending', 'sent'].includes(p.state) || left === 0) return [p];
+          left -= 1;
+          return p.state === 'sent' ? [] : [{ ...p, seen: 'order' as const }];
+        });
+        expect(after).toEqual(want);
       }),
     );
   });
