@@ -249,6 +249,7 @@ fn serve(root: PathBuf, user: bool) -> i32 {
     let original = capture_original_environment();
     let local_relay = std::env::var_os(LOCAL_RELAY_ENV);
     let local_feed = std::env::var_os(LOCAL_FEED_ENV);
+    ottiri_platform::process::many_files();
     let prepared = match ottiri_profile::prepare(&root) {
         Ok(profile) => profile,
         Err(error) => {
@@ -423,6 +424,7 @@ fn start(root: PathBuf, user: bool, original: OriginalEnvironment) -> i32 {
     std::env::remove_var(INTERNAL_LOCAL_FEED);
     let setting = local_feed.as_ref().and_then(|value| value.to_str());
     ottiri_pair::feed::restrict(setting.map(str::to_owned), local_relay.is_some());
+    ottiri_platform::process::many_files();
     let prepared = match ottiri_profile::prepare(&root) {
         Ok(profile) => profile,
         Err(error) => {

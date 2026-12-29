@@ -1002,6 +1002,9 @@ struct Queue {
     asked: Option<(u16, u16)>,
     sized: bool,
     closed: bool,
+    /// A program printed faster than this window reads. Nothing more is taken until the
+    /// window asks the Host for the screen as it is then.
+    behind: bool,
 }
 
 /// Output of one attachment, from the link thread to the window.
@@ -1047,11 +1050,15 @@ impl Output {
 impl TermSink for Output {
     fn data(&self, bytes: &[u8]) -> bool {
         self.push(|queue| {
+            if queue.behind {
+                return;
+            }
             if queue.bytes + bytes.len() > OUTPUT_LIMIT {
-                queue.closed = true;
-                queue
-                    .events
-                    .push(Event::Closed("Display fell behind; open it again".into()));
+                queue.behind = true;
+                queue.bytes = 0;
+                queue.events.clear();
+                // It also wakes the window.
+                queue.events.push(Event::Reset);
                 return;
             }
             if !queue.sized {
@@ -1088,6 +1095,7 @@ impl TermSink for Output {
             queue.events.clear();
             queue.bytes = 0;
             queue.sized = false;
+            queue.behind = false;
             queue.events.push(Event::Reset);
         });
         (self.wake)();
@@ -1113,6 +1121,32 @@ fn access(manager: &Manager, id: &str) -> Result<HostAccess, HostError> {
 }
 
 impl Remote {
+    /// Attach again. The Host sends its screen and history as they are now.
+    fn catch_up(&mut self) {
+        let _ = self.attached.term_detach(self.id);
+        let output = Output::new(self.output.wake.clone());
+        let asked = self.output.queue.lock().unwrap().asked;
+        output.queue.lock().unwrap().asked = asked;
+        self.output = output.clone();
+        match access(&self.manager, &self.host) {
+            Ok(host) => self.attached = host,
+            Err(error) => return output.close(&error.message),
+        }
+        let result = output.clone();
+        self.attached.term_attach(
+            self.id,
+            output,
+            Box::new(move |reply| {
+                if let Err(error) = reply {
+                    result.close(&error.message);
+                }
+            }),
+        );
+        if let Some((cols, rows)) = asked {
+            let _ = self.attached.term_resize(self.id, cols, rows);
+        }
+    }
+
     fn notice(&self, message: String) {
         self.output
             .push(|queue| queue.events.push(Event::Status(message)));
@@ -1139,7 +1173,15 @@ impl Transport for Remote {
     fn drain(&mut self) -> Vec<Event> {
         let mut queue = self.output.queue.lock().unwrap();
         queue.bytes = 0;
-        std::mem::take(&mut queue.events)
+        let events = std::mem::take(&mut queue.events);
+        let behind = queue.behind;
+        drop(queue);
+        if behind {
+            self.catch_up();
+            // What came after it, such as the end of the session, comes again.
+            return vec![Event::Reset];
+        }
+        events
     }
 
     fn input(&mut self, data: &[u8]) {
@@ -1261,12 +1303,23 @@ mod tests {
     }
 
     #[test]
-    fn falling_behind_closes_instead_of_dropping_bytes() {
-        let (output, _) = output();
+    fn falling_behind_drops_everything_until_the_screen_comes_anew() {
+        let (output, wakes) = output();
         assert!(output.data(&vec![0; OUTPUT_LIMIT]));
-        assert!(!output.data(b"x"));
-        assert!(!output.data(b"y"));
-        assert!(matches!(events(&output).last(), Some(Event::Closed(_))));
+        assert!(output.data(b"x") && output.data(b"y"));
+        assert!(output.queue.lock().unwrap().behind);
+        assert_eq!(events(&output), [Event::Reset]);
+        // Also when nothing was waiting: the window has to hear of it.
+        output.generation_reset();
+        events(&output);
+        let before = wakes.load(Ordering::SeqCst);
+        assert!(output.data(&vec![0; OUTPUT_LIMIT + 1]));
+        assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
+        // A new connection brings the screen by itself.
+        output.generation_reset();
+        output.data(b"replay");
+        let kept = events(&output);
+        assert_eq!(kept.last(), Some(&Event::Output(b"replay".to_vec())));
     }
 
     #[test]

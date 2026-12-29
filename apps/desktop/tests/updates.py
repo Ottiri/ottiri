@@ -420,7 +420,7 @@ def ssh(tmp, viewer, daemon, shots):
             except (OSError, ValueError, IndexError):
                 return None
         pid = wait_for(moved, 'the update by hand', desk.window, seconds=60)
-        desk.hosts.append(os.pidfd_open(pid))
+        desk.watch(pid)
         now = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
         assert b'FROM_SESSION=1' not in now and b'LANG=C.UTF-8' in now, 'the environment of the session'
         start = time.monotonic()
@@ -446,7 +446,7 @@ def main():
     SIGN = args.sign
     if args.shots:
         args.shots.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='ou-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='ou-', dir=Path('/tmp').resolve()) as tmp:
         globals()[args.part](Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
 
 

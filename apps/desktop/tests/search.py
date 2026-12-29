@@ -72,7 +72,7 @@ def search(desk):
         keys = desk.tmp/'keys'
         desk.submit(f'stty raw; dd bs=1 count=1 of={keys} 2>/dev/null; stty sane')
         time.sleep(.5)
-        desk.xd('key', 'ctrl+k')
+        desk.xd('key', 'control+k')
         wait_for(lambda: keys.exists() and keys.read_bytes(), 'Ctrl+K in the terminal', desk.window)
         assert keys.read_bytes() == b'\x0b'
         desk.xd('key', 'ctrl+1', 'sleep', '.4', 'key', 'ctrl+k', 'sleep', 1.5)
@@ -162,7 +162,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='os-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='os-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             search(desk)

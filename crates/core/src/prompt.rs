@@ -2110,6 +2110,11 @@ const CLAUDE_INTERRUPTED: &str = "⎿ Interrupted · What should Claude do inste
 /// change (`⎿  Rejected write to notes.txt`, `⎿  Rejected update to notes.txt`).
 const CLAUDE_REJECTED: &[&str] = &["⎿ Rejected write to ", "⎿ Rejected update to "];
 
+/// The dot that Claude Code puts before what it did. It has another one on a Mac.
+fn claude_dot(c: char) -> bool {
+    matches!(c, '●' | '⏺')
+}
+
 /// Whether the screen says that Claude Code's turn ended with a refusal or an interruption
 /// and that it waits for the next prompt: that is the last thing above its chat composer (a
 /// hint or notice right above the box aside), and its footer offers nothing to interrupt. A
@@ -2153,7 +2158,7 @@ pub fn claude_refused_on(m: &ScreenModel) -> bool {
     else {
         return false;
     };
-    above[tool].starts_with("● ")
+    above[tool].starts_with(claude_dot)
         && above.get(tool + 1).is_some_and(|r| {
             let r = words(&[r]);
             CLAUDE_REJECTED.iter().any(|start| r.starts_with(start))
@@ -2208,7 +2213,8 @@ pub fn trust_question_on(agent: HookAgent, m: &ScreenModel) -> bool {
         return false;
     };
     if m.pending()
-        || !last.eq_ignore_ascii_case(keys)
+        // Codex writes ⌃ on a Mac.
+        || !last.replace('⌃', "^").eq_ignore_ascii_case(keys)
         || above.iter().filter(|r| asks(r)).count() != 1
     {
         return false;
@@ -2548,7 +2554,13 @@ fn claude_agent_panel(r: &[&str], g: Grid) -> usize {
         .take_while(|row| is_claude_agent_row(row))
         .count();
     let main = r.len().saturating_sub(agents + 1);
-    if agents == 0 || main < 2 || r[main] != "  ● main" || !r[main - 1].is_empty() {
+    if agents == 0
+        || main < 2
+        || !r[main]
+            .strip_prefix("  ")
+            .is_some_and(|r| r.starts_with(claude_dot) && &r[3..] == " main")
+        || !r[main - 1].is_empty()
+    {
         return 0;
     }
     let footer = r[main - 2];
@@ -4021,6 +4033,7 @@ $ ";
             (100, format!("\n{r100}\n❯\n{r100}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · /tasks to see subagents")),
             (60, format!("\n{r60}\n❯\n{r60}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to ma…{panel}")),
             (60, format!("\n{r60}\n❯\n{r60}\n  ⏵⏵ bypass permissions on{panel}\n  ◯ Explore  Find files  2m 5s · ↓ 900 tokens")),
+            (60, format!("\n{r60}\n❯\n{r60}\n  ⏵⏵ bypass permissions on{}", panel.replace('●', "⏺"))),
         ];
         for (cols, s) in &ok {
             assert!(on(*cols, s), "{s}");

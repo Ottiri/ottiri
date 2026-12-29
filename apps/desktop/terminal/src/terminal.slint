@@ -1,6 +1,9 @@
 import "../fonts/jetbrains-mono-400.ttf";
 import "../fonts/jetbrains-mono-700.ttf";
 
+/// A filled part of one cell, in eighths of it.
+export struct CellPart { x: int, y: int, width: int, height: int }
+
 export struct CellRun {
     column: int,
     cells: int,
@@ -12,6 +15,8 @@ export struct CellRun {
     italic: bool,
     underline: bool,
     strike: bool,
+    // A block character. Drawn here, because a font leaves gaps between two of them.
+    parts: [CellPart],
 }
 
 /// One live terminal. The embedding window owns its place, title and lifetime.
@@ -31,7 +36,7 @@ export component TerminalView inherits Rectangle {
     in property <string> status;
     in property <string> closed-reason;
     in property <int> cursor-column: -1;
-    // Ctrl is held over something that a click opens.
+    // Ctrl (Cmd on a Mac) is held over something that a click opens.
     in property <bool> leads;
     in property <int> cursor-row;
     // Another viewer can give the session more rows than fit. This many are hidden above.
@@ -55,8 +60,10 @@ export component TerminalView inherits Rectangle {
     callback paste(string);
     callback selection(int, int) -> string;
     // 0 down, 1 up, 2 move; button 0 none, 1 left, 2 right, 3 middle; cell; nearest cell border;
-    // Shift, Ctrl, Alt.
-    callback mouse(int, int, int, int, int, bool, bool, bool);
+    // Shift, the key for shortcuts, Ctrl, Alt. The two in the middle are one key, except on a Mac.
+    callback mouse(int, int, int, int, int, bool, bool, bool, bool);
+    // On a Mac Slint calls Cmd `control` and Ctrl `meta`.
+    private property <bool> mac: Platform.os == OperatingSystemType.macos;
     // Larger, smaller, or 0 for the usual size.
     callback zoom(int);
     // Ctrl+V. The owner answers with `paste-clipboard` or reads the clipboard itself.
@@ -98,9 +105,17 @@ export component TerminalView inherits Rectangle {
                 x: parent.left * root.cell-width; width: (parent.right - parent.left) * root.cell-width;
                 background: #405e65;
             }
+            for run in line: Rectangle {
+                x: run.column * root.cell-width; width: root.cell-width;
+                for part in run.parts: Rectangle {
+                    x: parent.width * part.x / 8; width: parent.width * part.width / 8;
+                    y: parent.height * part.y / 8; height: parent.height * part.height / 8;
+                    background: run.ink;
+                }
+            }
             for run in line: Text {
                 x: run.column * root.cell-width; y: 0; height: root.cell-height;
-                text: run.text; color: run.ink; vertical-alignment: center;
+                text: run.parts.length > 0 ? "" : run.text; color: run.ink; vertical-alignment: center;
                 font-family: root.mono-face; font-size: root.font-size;
                 font-weight: run.bold ? 700 : 400; font-italic: run.italic;
                 if run.underline: Rectangle { x: 0; y: parent.height - 2px; width: run.cells * root.cell-width; height: 1px; background: run.ink; }
@@ -119,7 +134,7 @@ export component TerminalView inherits Rectangle {
             triggered => {
                 let past = touch.mouse-y < 0px ? -touch.mouse-y : screen.height - touch.mouse-y;
                 root.drag-past(past > 0px ? min(ceil(past / root.cell-height), 10) : max(floor(past / root.cell-height), -10));
-                touch.report(2, 0, false, false, false);
+                touch.report(2, 0, false, false, false, false);
             }
         }
         touch := TouchArea {
@@ -131,14 +146,14 @@ export component TerminalView inherits Rectangle {
                 if event.modifiers.control { root.zoom(event.delta-y > 0px ? 1 : -1); return accept; }
                 root.wheel(delta / 40px, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
                     self.line,
-                    event.modifiers.shift, event.modifiers.control, event.modifiers.alt);
+                    event.modifiers.shift, root.mac && event.modifiers.meta, event.modifiers.alt);
                 return accept;
             }
             private property <int> line: clamp(floor(self.mouse-y / root.cell-height), 0, root.rows - 1) + root.lift;
             private property <int> cell: self.line * root.columns + clamp(round(self.mouse-x / root.cell-width), 0, root.columns);
-            function report(kind: int, button: int, shift: bool, control: bool, alt: bool) {
+            function report(kind: int, button: int, shift: bool, shortcut: bool, control: bool, alt: bool) {
                 root.mouse(kind, button, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
-                    self.line, self.cell, shift, control, alt);
+                    self.line, self.cell, shift, shortcut, control, alt);
             }
             pointer-event(event) => {
                 let button = event.button == PointerEventButton.left ? 1 : event.button == PointerEventButton.right ? 2
@@ -146,7 +161,8 @@ export component TerminalView inherits Rectangle {
                 let kind = event.kind == PointerEventKind.down ? 0 : event.kind == PointerEventKind.move ? 2 : 1;
                 if kind == 0 { keys.focus(); }
                 if kind == 2 || button != 0 || event.kind == PointerEventKind.cancel {
-                    self.report(kind, button, event.modifiers.shift, event.modifiers.control, event.modifiers.alt);
+                    self.report(kind, button, event.modifiers.shift, event.modifiers.control,
+                        root.mac ? event.modifiers.meta : event.modifiers.control, event.modifiers.alt);
                 }
             }
         }

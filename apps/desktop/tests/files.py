@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from pair import stop, wait_for
-from workspace import Desk, add_host, folders, links, second_host
+from workspace import MAC, Desk, add_host, folders, links, second_host
 
 GIT = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@localhost', 'GIT_COMMITTER_NAME': 't',
        'GIT_COMMITTER_EMAIL': 't@localhost', 'GIT_CONFIG_GLOBAL': '/dev/null'}
@@ -25,7 +25,7 @@ def project(at):
     (at/'gone.txt').write_text('was here\n')
     (at/'run.sh').write_text('#!/bin/sh\necho no\n')
     (at/'run.sh').chmod(0o755)
-    (at/'Notes.desktop').write_text('[Desktop Entry]\nExec=touch started\n')
+    (at/('Notes.command' if MAC else 'Notes.desktop')).write_text('[Desktop Entry]\nExec=touch started\n')
     (at/'blob.bin').write_bytes(bytes(range(256)))
     git('init', '-q', '-b', 'main')
     git('add', '.')
@@ -196,7 +196,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='of-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='of-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             files(desk, Path(tmp))

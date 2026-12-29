@@ -68,5 +68,5 @@ if __name__ == '__main__':
         raise SystemExit('Enable assertions')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('daemon', type=Path)
-    with tempfile.TemporaryDirectory(prefix='o1-pin-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-pin-', dir=Path('/tmp').resolve()) as tmp:
         run(Path(tmp), parser.parse_args().daemon.resolve(strict=True))

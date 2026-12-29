@@ -3107,7 +3107,8 @@ impl Env {
     fn background(&self, id: &str, command: &str) -> i32 {
         fs::create_dir_all(self.cwd.join("tasks")).unwrap();
         self.run(&format!(
-            "setsid sh -c {} > tasks/{id}.output 2>&1 < /dev/null & echo $! > {id}.pid",
+            "{} sh -c {} > tasks/{id}.output 2>&1 < /dev/null & echo $! > {id}.pid",
+            SETSID,
             posix_quote(&format!("{command}\ntrue"))
         ));
         let pid = fs::read_to_string(self.cwd.join(format!("{id}.pid"))).unwrap();
@@ -3228,7 +3229,7 @@ fn a_helper_that_listens_does_not_make_a_build_a_server() {
     let serve = "import socket,time; s=socket.create_server((\"127.0.0.1\",0)); print(1,flush=True); time.sleep(4)";
     let build = e.background(
         "b1",
-        &format!("setsid python3 -c '{serve}' | cat; sleep 1000"),
+        &format!("{SETSID} python3 -c '{serve}' | cat; sleep 1000"),
     );
     e.claude_stops(serde_json::json!([shell_task(
         "b1",

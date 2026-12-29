@@ -3593,7 +3593,7 @@ mod tests {
         let broker = Broker::new("old-projection".into(), &manager);
         let out = Outbox::new(broker.assembly.clone());
         let session = broker.session(out.clone());
-        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -3738,7 +3738,7 @@ mod tests {
         sink.exit(7, 0);
         let second = Uuid::new_v4();
         sink.subscribe(&session, second).unwrap();
-        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -3785,7 +3785,7 @@ mod tests {
         let manager = Arc::new(Manager::new(test_config(Arc::new(NullObserver))));
         let broker = Broker::new("test-profile".into(), &manager);
         let read_all = |out: Arc<Outbox>, n: usize| {
-            let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
             reader
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -4241,7 +4241,7 @@ mod rights_tests {
         let broker = Broker::new("rights".into(), &manager);
         let out = Outbox::new(broker.assembly.clone());
         let session = broker.session(out.clone());
-        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -4352,7 +4352,7 @@ mod rights_tests {
         let broker = Broker::new("rights".into(), &manager);
         let out = Outbox::new(broker.assembly.clone());
         let session = broker.session_from(out.clone(), Origin::Process(Some(4242)));
-        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -4400,13 +4400,13 @@ mod rights_tests {
                 },
             }))
         };
-        let next_reply = |reader: &mut std::os::unix::net::UnixStream| loop {
+        let next_reply = |reader: &mut ottiri_platform::local::Stream| loop {
             let e: Event = broker_ipc::read(reader, &broker.assembly).unwrap();
             if matches!(e, Event::Reply { .. }) {
                 return e;
             }
         };
-        let refused = |reader: &mut std::os::unix::net::UnixStream, want: u64| {
+        let refused = |reader: &mut ottiri_platform::local::Stream, want: u64| {
             let reply = next_reply(reader);
             let Event::Reply {
                 request_id,
@@ -4541,7 +4541,7 @@ mod rights_tests {
         // A window whose pid the transport did not tell: refused without asking.
         let out2 = Outbox::new(broker.assembly.clone());
         let blind = broker.session_from(out2.clone(), Origin::Process(None));
-        let (mut reader2, mut writer2) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader2, mut writer2) = ottiri_platform::local::pair().unwrap();
         reader2
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -4958,7 +4958,7 @@ mod conversation_tests {
         let broker = Broker::new("talk".into(), &manager);
         let out = Outbox::new(broker.assembly.clone());
         let session = broker.session(out.clone());
-        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = ottiri_platform::local::pair().unwrap();
         reader.set_read_timeout(Some(T5)).unwrap();
         let queue = out.clone();
         let writing = std::thread::spawn(move || queue.write_to(&mut writer));

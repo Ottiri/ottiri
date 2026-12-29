@@ -128,8 +128,9 @@ fn bridge(d: Arc<Daemon>, inc: Incoming) -> io::Result<()> {
                         match from_session.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                // `conn` has ended. Why may still be on its way out, and the
+                                // session ends after it.
                                 if w.write_all(&buf[..n]).is_err() {
-                                    from_session.close("disconnected");
                                     break;
                                 }
                             }

@@ -2,7 +2,7 @@
 // the keys.
 import { ScrollView } from "std-widgets.slint";
 import { Field } from "field.slint";
-import { Tone, Theme, Icons, Icon, Action, Buttons, Check, Choice, Dialog } from "parts.slint";
+import { Tone, Theme, Shortcut, Icons, Icon, Action, Buttons, Check, Choice, Dialog } from "parts.slint";
 import { RingState, RingStanding, RingDoing, RingLine, RingStart, RingAdd, RingWait, RingCode, RingMessage, GivenRow, GivenList, GivenLine, Note, Heading } from "ring.slint";
 
 export struct ComputerRow {
@@ -205,7 +205,7 @@ export component SettingsDialog inherits Dialog {
                 spacing: 16px; alignment: start; vertical-stretch: 1;
                 HorizontalLayout {
                     spacing: 8px;
-                    VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 3px; Heading { text: "Text size"; } Note { text: "In the terminal. Ctrl+Plus and Ctrl+Minus do the same."; } }
+                    VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 3px; Heading { text: "Text size"; } Note { text: "In the terminal. " + Shortcut.key + "+Plus and " + Shortcut.key + "+Minus do the same."; } }
                     Action { text: "−"; name: "Smaller text"; clicked => { root.zoom(-1); } }
                     Text { width: 46px; text: round(root.text-size / 1px) + " px"; color: Theme.fg; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                     Action { text: "+"; name: "Larger text"; clicked => { root.zoom(1); } }
@@ -234,21 +234,21 @@ export component SettingsDialog inherits Dialog {
                 keys := VerticalLayout {
                     x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; spacing: 8px; alignment: start;
                     for entry in [
-                        { keys: "Ctrl+1, 2, 3", what: "Board, Inbox, Terminals" },
-                        { keys: "Ctrl+Tab, Ctrl+PageDown", what: "Next session; with Shift, or PageUp, the one before" },
-                        { keys: "Ctrl+Shift+T", what: "New session" },
-                        { keys: "Ctrl+Shift+W", what: "End the session" },
-                        { keys: "Ctrl+Shift+K", what: "Search sessions and projects" },
-                        { keys: "Ctrl+Shift+E", what: "Files and changes" },
-                        { keys: "Ctrl+Shift+B", what: "The buttons beside the terminal; then the arrow keys" },
-                        { keys: "Ctrl+Shift+M", what: "Conversation, and back to the terminal" },
+                        { keys: Shortcut.key + "+1, 2, 3", what: "Board, Inbox, Terminals" },
+                        { keys: "Ctrl+Tab, " + Shortcut.key + "+PageDown", what: "Next session; with Shift, or PageUp, the one before" },
+                        { keys: Shortcut.key + "+Shift+T", what: "New session" },
+                        { keys: Shortcut.key + "+Shift+W", what: "End the session" },
+                        { keys: Shortcut.key + "+Shift+K", what: "Search sessions and projects" },
+                        { keys: Shortcut.key + "+Shift+E", what: "Files and changes" },
+                        { keys: Shortcut.key + "+Shift+B", what: "The buttons beside the terminal; then the arrow keys" },
+                        { keys: Shortcut.key + "+Shift+M", what: "Conversation, and back to the terminal" },
                         { keys: "Escape", what: "From the Conversation to the terminal" },
-                        { keys: "Ctrl+,", what: "Settings" },
-                        { keys: "Ctrl+C, Ctrl+V", what: "Copy what is selected, paste" },
+                        { keys: Shortcut.key + "+,", what: "Settings" },
+                        { keys: Shortcut.key + "+C, " + Shortcut.key + "+V", what: "Copy what is selected, paste" },
                         { keys: "Shift+PageUp, PageDown", what: "Look through earlier output" },
                         { keys: "Shift+Home, End", what: "Its start, and the newest output" },
-                        { keys: "Ctrl+Plus, Minus, 0", what: "Text size" },
-                        { keys: "Ctrl+click", what: "Open a link or a file" },
+                        { keys: Shortcut.key + "+Plus, Minus, 0", what: "Text size" },
+                        { keys: Shortcut.key + "+click", what: "Open a link or a file" },
                         { keys: "Shift with the mouse", what: "Select in a program that uses the mouse" },
                     ]: HorizontalLayout {
                         Text { width: 180px; text: entry.keys; color: Theme.fg; font-size: 13px; font-weight: 600; }

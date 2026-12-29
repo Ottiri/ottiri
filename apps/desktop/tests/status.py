@@ -719,7 +719,7 @@ def main():
     parser.add_argument('--raw', type=Path, help='keep what the agents printed here')
     args = parser.parse_args()
     for size in (100, 30), (60, 40):
-        with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
             host = Host(Path(tmp), args.daemon.resolve(strict=True))
             Model.commands = {'run-it-long': 'for n in 1 2 3 4 5 6 7 8 9; do sleep 1; done; touch made-too-long', 'run-it': 'touch made-by-codex',
                               **{f'run-long-{n}': f'sleep 6; touch made-long-{n}' for n in range(3)},

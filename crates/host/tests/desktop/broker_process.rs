@@ -101,8 +101,19 @@ fn broker_process() {
             continue;
         }
         if op == "snapshot" {
+            // Before the broker is there, another name of a Host leads to its own Link for a
+            // moment. That one ends as soon as the connection to the broker begins.
+            let mut accessible = Vec::new();
+            for host in manager.available_hosts() {
+                accessible.extend(host.aliases.into_iter().filter(|id| {
+                    match manager.access(id) {
+                        Some(HostAccess::Direct(_)) => *id == host.id,
+                        access => access.is_some(),
+                    }
+                }));
+            }
             emit(
-                json!({"id": id, "result": {"hosts": manager.available_hosts(), "snapshots": manager.snapshot(), "owner": ring.pairing_ipc_owner(), "rawLocalConfig":manager.host("local").map(|h|h.status().config_generation),"accessible":manager.available_hosts().iter().flat_map(|h|h.aliases.iter()).filter(|id|manager.access(id).is_some()).cloned().collect::<Vec<_>>()}}),
+                json!({"id": id, "result": {"hosts": manager.available_hosts(), "snapshots": manager.snapshot(), "owner": ring.pairing_ipc_owner(), "rawLocalConfig":manager.host("local").map(|h|h.status().config_generation),"accessible":accessible}}),
             );
             continue;
         }

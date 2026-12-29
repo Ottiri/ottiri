@@ -8,6 +8,7 @@ use common::*;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_core::terminal::state::{save_atomic, PersistedTerminal};
 use ottiri_host::server::{Role, ServerHandle};
+use ottiri_platform::process;
 use ottiri_protocol::agent_control::{
     Grantor, InboundLink, Link, RightsChange, TerminalRef, TerminalRights,
 };
@@ -710,7 +711,7 @@ fn a_detached_child_without_environment_is_still_its_terminal() {
     let _reaper = FakeReaper(Fake::in_dir(&cwd).pids_log);
     std::fs::write(
         cwd.join("agent.sh"),
-        "setsid sh -c 'echo $$ > detached.pid; exec env -i sleep 1000' &\n",
+        format!("{SETSID} sh -c 'echo $$ > detached.pid; exec env -i sleep 1000' &\n"),
     )
     .unwrap();
     let a = Uuid::new_v4();
@@ -728,15 +729,17 @@ fn a_detached_child_without_environment_is_still_its_terminal() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     let _child = PidReaper(vec![pid as i32]);
-    while std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default() != "sleep\n" {
+    while process::name(pid as i32).as_deref() != Some("sleep") {
         assert!(
             std::time::Instant::now() < deadline,
             "the child never became sleep"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-    assert!(!String::from_utf8_lossy(&environ).contains("OTTIRI_TERMINAL"));
+    let environ = process::environment(pid as i32).unwrap_or_default();
+    assert!(!environ
+        .iter()
+        .any(|it| it.to_string_lossy().contains("OTTIRI_TERMINAL")));
     let mut c = surface_from(&e.srv, pid);
     let who = op(&mut c, None, AgentOp::Whoami).unwrap();
     assert_eq!(who["kind"], json!("terminal"));
@@ -745,8 +748,8 @@ fn a_detached_child_without_environment_is_still_its_terminal() {
 
 // ── Bounds and races ───────────────────────────────────────────────
 
-/// The pid in `file` once a fake agent wrote it, and the process runs `comm`.
-fn pid_in(file: &std::path::Path, comm: &[u8]) -> u32 {
+/// The pid in `file` once a fake agent wrote it, and `runs` agrees.
+fn pid_in(file: &std::path::Path, runs: impl Fn(u32) -> bool) -> u32 {
     let deadline = std::time::Instant::now() + T;
     let pid: u32 = loop {
         if let Some(p) = std::fs::read_to_string(file)
@@ -758,11 +761,10 @@ fn pid_in(file: &std::path::Path, comm: &[u8]) -> u32 {
         assert!(std::time::Instant::now() < deadline, "no pid in {file:?}");
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    while std::fs::read(format!("/proc/{pid}/comm")).unwrap_or_default() != comm {
+    while !runs(pid) {
         assert!(
             std::time::Instant::now() < deadline,
-            "{pid} never became {:?}",
-            String::from_utf8_lossy(comm)
+            "{pid} never got there"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -771,6 +773,7 @@ fn pid_in(file: &std::path::Path, comm: &[u8]) -> u32 {
 
 /// A detached process of a Terminal whose name is not UTF-8 is still that
 /// Terminal (its `/proc` lines are read as bytes), never the user.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_caller_whose_process_name_is_not_utf8_is_still_its_terminal() {
     let mut e = env();
@@ -785,7 +788,9 @@ fn a_caller_whose_process_name_is_not_utf8_is_still_its_terminal() {
     .unwrap();
     let a = Uuid::new_v4();
     e.desk.open(a, claude_spec(&cwd, None));
-    let pid = pid_in(&cwd.join("detached.pid"), b"z\xff\n");
+    let pid = pid_in(&cwd.join("detached.pid"), |pid| {
+        std::fs::read(format!("/proc/{pid}/comm")).unwrap_or_default() == b"z\xff\n"
+    });
     let _child = PidReaper(vec![pid as i32]);
     let mut c = surface_from(&e.srv, pid);
     let who = op(&mut c, None, AgentOp::Whoami).unwrap();
@@ -808,7 +813,9 @@ fn a_caller_left_in_the_session_after_its_leader_ended_is_still_its_terminal() {
     .unwrap();
     let a = Uuid::new_v4();
     e.desk.open(a, claude_spec(&cwd, None));
-    let pid = pid_in(&cwd.join("kid.pid"), b"sleep\n");
+    let pid = pid_in(&cwd.join("kid.pid"), |pid| {
+        process::name(pid as i32).as_deref() == Some("sleep")
+    });
     let _child = PidReaper(vec![pid as i32]);
     // The leader has ended.
     e.desk

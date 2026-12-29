@@ -11,14 +11,7 @@ import time
 
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import Desk, folders
-
-
-def gone(pid):
-    try:
-        return 'Z' in Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1][:3]
-    except (FileNotFoundError, ProcessLookupError):
-        return True
+from workspace import MAC, Desk, folders, gone
 
 
 def restarts(desk):
@@ -36,13 +29,12 @@ def restarts(desk):
     assert not gone(job)
     time.sleep(4)
     pid = talks.info(shell)['pid']
-    desk.host_pid()
-    signal.pidfd_send_signal(desk.hosts[-1], signal.SIGTERM)
+    desk.signal_host(signal.SIGTERM)
     talks.until(lambda: gone(job), 'the end of the job')
     time.sleep(3)
     again = sp.Popen([str(desk.daemon), *desk.command[1:], 'serve'], env=desk.env, cwd=desk.tmp,
                      stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-    desk.hosts.append(os.pidfd_open(again.pid))
+    desk.watch(again.pid)
     try:
         time.sleep(7)
         desk.shot('restarted')
@@ -71,8 +63,8 @@ def restarts(desk):
             desk.shot('two-windows')
             for window in (first, second):
                 # What is started from a window inherits a blocked signal and cannot be ended.
-                status = Path(f'/proc/{window.pid}/status').read_text()
-                assert int(status.split('SigBlk:')[1].split()[0], 16) & 0x4003 == 0, status
+                blocked = sp.check_output(['ps', '-o', 'sigmask=' if MAC else 'blocked=', '-p', str(window.pid)], text=True)
+                assert int(blocked, 16) & 0x4003 == 0, blocked
                 window.send_signal(signal.SIGTERM)
             for window in (first, second):
                 assert window.wait(10) == 0, window.returncode
@@ -96,12 +88,14 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oz-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='oz-', dir=Path('/tmp').resolve()) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             restarts(desk)
+        except BaseException:
+            desk.shot('failed')
+            raise
         finally:
-            desk.shot('last')
             desk.close()
 
 

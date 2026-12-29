@@ -1696,8 +1696,7 @@ mod tests {
     /// other side keeps its end open, and everything pending fails.
     #[test]
     fn bare_close_cuts_the_reader() {
-        use std::os::unix::net::UnixStream;
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let (ours, mut theirs) = ottiri_platform::local::pair().unwrap();
         theirs.write_all(&hello_frame(1, 1, "1.6.0")).unwrap();
         let cutter = ours.try_clone().unwrap();
         let cuts = Arc::new(Mutex::new(Vec::<String>::new()));

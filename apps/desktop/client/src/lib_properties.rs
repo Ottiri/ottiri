@@ -24,7 +24,7 @@ proptest! {
         by in prop_oneof![-5_000i64..=0, 20_000i64..60_000],
         writes in any::<bool>(),
     ) {
-        let (mut ours, mut theirs) = Stream::pair().unwrap();
+        let (mut ours, mut theirs) = ottiri_platform::local::pair().unwrap();
         let deadline = moved(Instant::now(), by);
         let bytes = encode_msg(&ServerMsg::Terminals { list: vec![] }, None).unwrap();
         for _ in 0..messages {

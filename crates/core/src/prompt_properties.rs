@@ -1006,10 +1006,15 @@ proptest! {
         after in prop::option::of("(● [A-Z][a-z]{2,9}|✢ [A-Z][a-z]{3,9}…|❯ [a-z]{2,9})"),
         note in prop::option::of(claude_note()),
         file in "[a-z]{1,8}(/[a-z]{1,8}){0,2}\\.(rs|txt)",
+        mac in any::<bool>(),
     ) {
         let all = named(&["claude-2.1.358-refused-"]);
         let from = all[which.index(all.len())];
         let mut m = from.screen();
+        // Bug: this was not seen on a Mac, where Claude Code has another dot.
+        for (i, row) in m.rows().iter().enumerate().filter(|(_, r)| mac && r.contains('●')) {
+            draw(&mut m, i, &row.replace('●', "⏺"));
+        }
         prop_assert!(claude_refused_on(&m), "{}", shown(&m));
         let rows = m.rows();
         if let Some(i) = rows.iter().rposition(|r| r.contains("⎿") && r.contains("Rejected ")) {
@@ -1045,10 +1050,17 @@ proptest! {
         after in prop::option::of("[a-z]{2,9}( [a-z]{2,9}){0,2}"),
         twice in any::<bool>(),
         instead in any::<bool>(),
+        mac in any::<bool>(),
     ) {
         let all = named(&["claude-2.1.358-trust-", "codex-0.175.0-trust-"]);
         let from = all[which.index(all.len())];
         let mut m = from.screen();
+        // Bug: nobody heard of this question on a Mac, where Codex names the Ctrl key otherwise.
+        let keys = m.rows().iter().position(|r| r.contains("^c quit"));
+        if let (true, Some(keys)) = (mac, keys) {
+            let named = m.rows()[keys].replace('^', "⌃");
+            draw(&mut m, keys, &named);
+        }
         let rows = m.rows();
         prop_assert!(trust_question_on(from.agent, &m), "{}", shown(&m));
         let is_answer = |r: &String| {

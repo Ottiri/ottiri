@@ -11,7 +11,7 @@ import time
 
 from agents import Model, configure, reported
 from pair import wait_for
-from workspace import OPTIONS, Desk, folders
+from workspace import OPTIONS, Desk, arguments, folders
 
 SKIP = '--dangerously-skip-permissions'
 
@@ -28,7 +28,7 @@ def options(desk):
     look = desk.profile/'xdg/config/window.json'
 
     def words(info):
-        return Path(f'/proc/{info["pid"]}/cmdline').read_text().split('\0')
+        return arguments(info['pid']).split('\0')
 
     def dialog(*keys):
         """New session with Claude chosen; `keys` start on it. Then come four more stops, the switch and the line."""
@@ -145,7 +145,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             options(desk)

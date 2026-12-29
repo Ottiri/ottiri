@@ -103,7 +103,7 @@ def asks(desk):
     desk.shot('exact-inbox')
     # A filter for another project must still say that something waits.
     other, = folders(desk.tmp, 'beacon')
-    sp.run(desk.command + ['new', str(other), '/bin/sh'], env=desk.env | {'DISPLAY': ''}, timeout=20, stdout=sp.DEVNULL)
+    desk.new_shell(other)
     time.sleep(1)
     desk.click(235, 34)
     desk.shot('filter-menu')
@@ -175,7 +175,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             asks(desk)

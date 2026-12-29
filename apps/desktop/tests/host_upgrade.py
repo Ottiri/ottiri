@@ -15,6 +15,7 @@ import uuid
 from pair import state_of, wait_for
 from host_client import (ProtocolClient, copy_profile, endpoint_record,
                           file_sha256, isolated_env, start_host, stop_group, tree_snapshot)
+from workspace import program, rebuild
 
 FLOOR = 9_000_000_000_000
 
@@ -81,8 +82,7 @@ def run(tmp, original, candidate):
     third = tmp/'third'
     third.mkdir()
     shutil.copy2(candidate/'ottirid', third)
-    with (third/'ottirid').open('ab') as out:
-        out.write(b'X')
+    rebuild(third/'ottirid')
     to_third = ('upgrade', '--from', candidate/'ottirid')
 
     def superseded():
@@ -96,7 +96,7 @@ def run(tmp, original, candidate):
         try:
             wait_for(lambda: host.poll() is not None or serves(), 'a refusal or the newer Host')
             if host.poll() is None:
-                assert Path(f'/proc/{host.pid}/exe').resolve() == candidate/'ottirid'
+                assert program(host.pid) == candidate/'ottirid'
             else:
                 assert host.returncode == 1 and 'cannot use this profile' in host.stderr.read()
         finally:
@@ -134,8 +134,7 @@ def run(tmp, original, candidate):
         refused(candidate, 'upgrade', '--from', candidate/'ottirid', why='same build')
         stranger = tmp/'stranger'
         shutil.copy2(original/'ottirid', stranger)
-        with stranger.open('ab') as out:
-            out.write(b'X')
+        rebuild(stranger)
         refused(candidate, 'upgrade', '--from', stranger, why='not pinned to the --from build')
         copied = tmp/'copy'
         copy_profile(profile, copied)
@@ -248,7 +247,7 @@ if __name__ == '__main__':
     options = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in (options.original, options.candidate)]
     assert file_sha256(binaries[0]) != file_sha256(binaries[1]), 'use two different builds'
-    with tempfile.TemporaryDirectory(prefix='o1-up-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-up-', dir=Path('/tmp').resolve()) as tmp:
         tmp = Path(tmp)
         pairs = []
         for name, binary in zip(('original', 'candidate'), binaries):

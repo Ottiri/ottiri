@@ -340,7 +340,7 @@ fn an_unreadable_registration_never_shows_words() {
     assert!(rx.iter().collect::<Vec<_>>().is_empty());
 }
 
-fn send_wire(stream: &mut std::os::unix::net::UnixStream, value: serde_json::Value) {
+fn send_wire(stream: &mut ottiri_platform::local::Stream, value: serde_json::Value) {
     let bytes = serde_json::to_vec(&value).unwrap();
     stream
         .write_all(&(bytes.len() as u32).to_be_bytes())
@@ -349,7 +349,7 @@ fn send_wire(stream: &mut std::os::unix::net::UnixStream, value: serde_json::Val
     stream.write_all(&bytes).unwrap();
 }
 fn read_wire(
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut ottiri_platform::local::Stream,
 ) -> Result<serde_json::Value, std::io::Error> {
     use std::io::Read;
     let mut header = [0; 4];
@@ -362,7 +362,7 @@ fn read_wire(
     stream.read_exact(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn wire_hello(f: &Fixture) -> (std::os::unix::net::UnixStream, serde_json::Value) {
+fn wire_hello(f: &Fixture) -> (ottiri_platform::local::Stream, serde_json::Value) {
     use sha2::{Digest, Sha256};
     let mut stream = ottiri_core::local_ipc::protected_connect(
         &f.desktop.join("host-broker.sock"),

@@ -1,5 +1,5 @@
 use ottiri_core::background::{runs, test_run, Seen};
-use ottiri_platform::process;
+use ottiri_platform::process::{self, Listening};
 use ottiri_protocol::msg::BackgroundTask;
 use std::collections::{HashMap, HashSet};
 
@@ -44,38 +44,14 @@ fn argv(pid: i32) -> Vec<String> {
         .collect()
 }
 
-/// The inodes of the TCP sockets of this computer that listen.
-fn listening() -> HashSet<String> {
-    let mut found = HashSet::new();
-    for table in ["/proc/self/net/tcp", "/proc/self/net/tcp6"] {
-        let table = std::fs::read_to_string(table).unwrap_or_default();
-        for line in table.lines().skip(1) {
-            // sl local remote state queues timer retransmits uid timeout inode
-            let f: Vec<&str> = line.split_ascii_whitespace().collect();
-            if let (Some(&"0A"), Some(inode)) = (f.get(3), f.get(9)) {
-                found.insert(format!("socket:[{inode}]"));
-            }
-        }
-    }
-    found
-}
-
-fn holds(pid: i32, sockets: &HashSet<String>) -> bool {
-    let files = std::fs::read_dir(format!("/proc/{pid}/fd"));
-    files.into_iter().flatten().flatten().any(|file| {
-        let link = std::fs::read_link(file.path());
-        link.is_ok_and(|to| to.to_str().is_some_and(|to| sockets.contains(to)))
-    })
-}
-
 fn is_shell(pid: i32) -> bool {
-    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    matches!(name.trim_end(), "sh" | "bash" | "zsh" | "dash" | "fish")
+    let name = process::name(pid).unwrap_or_default();
+    matches!(name.as_str(), "sh" | "bash" | "zsh" | "dash" | "fish")
 }
 
 /// Whether `pid` is the process of `task`.
 fn is_task(pid: i32, task: &BackgroundTask) -> bool {
-    let output = std::fs::read_link(format!("/proc/{pid}/fd/1")).ok();
+    let output = process::output(pid);
     let name = format!("{}.output", task.id);
     if output.is_some_and(|to| to.file_name().is_some_and(|n| *n == *name)) {
         return true;
@@ -94,10 +70,7 @@ pub(in super::super) fn look(root: u32, tasks: &[BackgroundTask]) -> (Vec<(Strin
         .filter(|p| p.pid == p.session)
         .map(|p| p.pid)
         .collect();
-    let sockets = match tasks.is_empty() {
-        true => HashSet::new(),
-        false => listening(),
-    };
+    let listening = (!tasks.is_empty()).then(Listening::now);
     let mut taken = HashSet::new();
     let mut seen = Vec::new();
     for task in tasks {
@@ -112,7 +85,7 @@ pub(in super::super) fn look(root: u32, tasks: &[BackgroundTask]) -> (Vec<(Strin
         let members: HashSet<i32> = own.iter().map(|p| p.pid).chain(left).collect();
         // Not a helper in a session of its own: the daemon of a build tool listens too.
         let mut serves = all.iter().filter(|p| p.session == leader);
-        let listens = serves.any(|p| holds(p.pid, &sockets));
+        let listens = serves.any(|p| listening.as_ref().is_some_and(|it| it.held_by(p.pid)));
         // The shell holds the whole line: a build before a server says nothing about the server.
         let mut others = members.iter().filter(|p| **p != leader);
         let tests = listens && others.any(|p| test_run(&argv(*p)));

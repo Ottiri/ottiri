@@ -38,8 +38,9 @@ fn installed(bin: &str) -> bool {
 /// Run `bin` with `args` where it starts nothing, and classify its parse.
 fn parse(bin: &str, args: &[String]) -> Parse {
     let home = tempfile::tempdir().unwrap();
-    let mut bounded = Command::new("timeout");
-    bounded.arg("20");
+    // A Mac has no `timeout`.
+    let mut bounded = Command::new("perl");
+    bounded.args(["-e", "alarm shift; exec @ARGV", "20"]);
     let out = bounded
         .arg(bin)
         .args(args)

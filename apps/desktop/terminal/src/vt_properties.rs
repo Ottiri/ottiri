@@ -101,7 +101,7 @@ proptest! {
         prop_assert!(str::from_utf8(&wheel).is_ok());
         prop_assert!(wheel.len() <= crate::MAX_INPUT_BYTES);
         for kind in [Kind::Down, Kind::Move, Kind::Up] {
-            let mouse = Mouse { kind, button: Some(Button::Left), cell: (col, row), edge: 0, shift, control, alt };
+            let mouse = Mouse { kind, button: Some(Button::Left), cell: (col, row), edge: 0, shift, shortcut: control, control, alt };
             prop_assert!(str::from_utf8(&grid.mouse(&mouse, mouse.button)).is_ok());
         }
     }

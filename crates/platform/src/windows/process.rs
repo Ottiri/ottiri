@@ -246,6 +246,9 @@ pub fn tell(title: &str, text: &str) {
 /// Nothing stays of an ended program here.
 pub fn reap(_: i32) {}
 
+/// Windows has no such limit.
+pub fn many_files() {}
+
 /// Nanoseconds on a clock that all programs of this computer share and that never goes back.
 pub fn shared_clock() -> io::Result<u64> {
     let (mut ticks, mut second) = (0i64, 0i64);

@@ -10,6 +10,7 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::{cell::RefCell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+#[cfg(target_os = "linux")]
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
@@ -80,6 +81,7 @@ impl<T: Accessible> ActionHandler for Handler<T> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn bounds(position: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Rect {
     Rect::from_origin_size(
         (f64::from(position.x), f64::from(position.y)),
@@ -88,8 +90,59 @@ fn bounds(position: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Rect {
 }
 
 /// Nothing reads the terminal of a window here yet.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn attach(_: &impl Accessible) {}
+
+/// Tell VoiceOver about the window's terminal. Call [`Accessible::changed`] after a redraw.
+#[cfg(target_os = "macos")]
+pub fn attach(ui: &impl Accessible) {
+    use accesskit_macos::SubclassingAdapter;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let adapter: Rc<RefCell<Option<SubclassingAdapter>>> = Rc::default();
+    let weak = ui.as_weak();
+    // The native window may not exist yet.
+    let ready = {
+        let adapter = adapter.clone();
+        move |window: &slint::Window| {
+            if adapter.borrow().is_some() {
+                return;
+            }
+            let view =
+                window.with_winit_window(|native| match native.window_handle().ok()?.as_raw() {
+                    RawWindowHandle::AppKit(handle) => Some(handle.ns_view),
+                    _ => None,
+                });
+            if let Some(view) = view.flatten() {
+                let handler = || Handler(weak.clone());
+                // SAFETY: this is the live view of the window that is borrowed here.
+                let new = unsafe { SubclassingAdapter::new(view.as_ptr(), handler(), handler()) };
+                *adapter.borrow_mut() = Some(new);
+            }
+        }
+    };
+    ui.window().on_winit_window_event({
+        let ready = ready.clone();
+        move |window, _| {
+            ready(window);
+            EventResult::Propagate
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_changed(move || {
+        let ui = weak.unwrap();
+        ready(ui.window());
+        let events = adapter.borrow_mut().as_mut().map(|adapter| {
+            [
+                adapter.update_view_focus_state(ui.focused()),
+                adapter.update_if_active(|| snapshot(&ui).tree()),
+            ]
+        });
+        // The system may ask for the text again while it hears of a change.
+        for events in events.into_iter().flatten().flatten() {
+            events.raise();
+        }
+    });
+}
 
 /// Publish the window's terminal over AT-SPI. Call [`Accessible::changed`] after a redraw.
 #[cfg(target_os = "linux")]

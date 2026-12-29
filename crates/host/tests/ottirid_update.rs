@@ -56,7 +56,7 @@ fn host_after(h: &TestHome, host: &DaemonGuard, before: i32) -> PathBuf {
     until("another Host runs", || {
         let now = host.pid().filter(|pid| *pid != before && alive(*pid))?;
         std::os::unix::net::UnixStream::connect(h.paths().socket).ok()?;
-        fs::read_link(format!("/proc/{now}/exe")).ok()
+        fs::canonicalize(ottiri_platform::process::program(now).ok()?).ok()
     })
 }
 

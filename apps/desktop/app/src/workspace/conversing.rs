@@ -33,7 +33,11 @@ const CALLED: Duration = Duration::from_secs(30);
 /// The skills of a session are asked for again after this long.
 const COMMANDS: Duration = Duration::from_secs(20);
 
-const PICTURE: &str = "A picture goes in through the terminal: press Escape, then Ctrl+V, and write your message there.";
+const PICTURE: &str = if cfg!(target_os = "macos") {
+    "A picture goes in through the terminal: press Escape, then Cmd+V, and write your message there."
+} else {
+    "A picture goes in through the terminal: press Escape, then Ctrl+V, and write your message there."
+};
 
 /// The conversation this window asked its Host for.
 pub(super) struct Followed {

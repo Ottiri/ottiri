@@ -334,8 +334,7 @@ def agents(desk):
     # The Host stops and starts again. Each agent continues its own session.
     before = {agent: listed(id) for agent, id in ids.items()}
     assert all(info['spec'].get('sessionId') for info in before.values()), before
-    desk.host_pid()
-    signal.pidfd_send_signal(desk.hosts[-1], signal.SIGTERM)
+    desk.signal_host(signal.SIGTERM)
     time.sleep(3)
     again = sp.Popen([str(desk.daemon), *desk.command[1:], 'serve'], env=desk.env, cwd=desk.tmp,
                      stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -411,7 +410,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             stop(agents(desk))

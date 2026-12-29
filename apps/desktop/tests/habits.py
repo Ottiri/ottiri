@@ -14,7 +14,7 @@ from workspace import Desk, cell, folders
 
 
 def clip(desk):
-    return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5, capture_output=True).stdout
+    return desk.copied()
 
 
 def size(desk, project):
@@ -157,7 +157,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oh-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='oh-', dir=Path('/tmp').resolve()) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             habits(desk)

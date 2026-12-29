@@ -8,6 +8,8 @@ import tempfile
 import textwrap
 import time
 
+from workspace import gone
+
 
 def test(root, source):
     viewer = root/'ottiri'
@@ -39,7 +41,7 @@ def test(root, source):
     launch(root/'late', 'Host startup timed out')
     assert 9 <= time.monotonic()-started < 18
     child = int((root/'late/xdg/state/child.pid').read_text())
-    assert not Path(f'/proc/{child}').exists(), 'timed-out Host was not reaped'
+    assert gone(child), 'timed-out Host was not reaped'
 
     host.write_text(textwrap.dedent(r'''
         #!/usr/bin/python3
@@ -59,7 +61,13 @@ def test(root, source):
         listener.bind(str(socket_path))
         listener.listen(1)
         pid = os.getpid()
-        executable = Path('/proc/self/exe').stat()
+        executable = Path('/proc/self/exe')
+        if sys.platform == 'darwin':
+            import ctypes
+            path = ctypes.create_string_buffer(4096)
+            ctypes.CDLL(None).proc_pidpath(pid, path, 4096)
+            executable = Path(path.value.decode())
+        executable = executable.stat()
         (state/'host.identity').write_text(
             f'{pid} {executable.st_dev} {executable.st_ino}\n'
         )
@@ -76,7 +84,7 @@ def test(root, source):
     state = root/'silent/xdg/state'
     assert (state/'accepted').read_text() == 'yes\n'
     child = int((state/'child.pid').read_text())
-    assert not Path(f'/proc/{child}').exists(), 'silent Host was not reaped'
+    assert gone(child), 'silent Host was not reaped'
     print('PASS: missing, early-exit, HOME refusal, bounded silent handshake, timeout and child reaping')
 
 
@@ -85,5 +93,5 @@ if __name__ == '__main__':
         raise SystemExit('Enable assertions')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('viewer', type=Path)
-    with tempfile.TemporaryDirectory(prefix='o1-fail-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-fail-', dir=Path('/tmp').resolve()) as tmp:
         test(Path(tmp), parser.parse_args().viewer.resolve(strict=True))

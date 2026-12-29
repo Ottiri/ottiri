@@ -446,6 +446,7 @@ fn exit_follows_final_burst() {
 /// `term.exit` waits for the output of a descendant that outlives the leader. Linux only:
 /// BSD kernels revoke the terminal from the session when its leader exits, so there a
 /// descendant cannot write after the leader is gone.
+#[cfg(target_os = "linux")]
 #[test]
 fn exit_follows_all_output() {
     let h = TestHome::new();

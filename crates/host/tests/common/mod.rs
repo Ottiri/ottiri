@@ -8,6 +8,7 @@ use ottiri_core::claude::encode_project_name;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_host::paths::{resolve, Paths};
 use ottiri_host::server::{Config, Role, Server, ServerHandle};
+use ottiri_platform::local::Stream;
 use ottiri_protocol::frame::{read_frame, write_frame, Frame, FrameDecoder, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{
     decode_server, encode_msg, ClientMsg, Hello, OpenSpec, ProtocolRange, ServerMsg, TerminalInfo,
@@ -220,6 +221,13 @@ pub fn start(h: &TestHome, tweak: impl FnOnce(&mut Config)) -> ServerHandle {
     tweak(&mut c);
     Server::start(c).expect("server starts")
 }
+
+/// The start of a shell line that runs a program in a session of its own.
+#[cfg(not(target_os = "macos"))]
+pub const SETSID: &str = "setsid";
+/// macOS has no such program.
+#[cfg(target_os = "macos")]
+pub const SETSID: &str = "perl -e 'use POSIX; setsid; exec @ARGV'";
 
 // ── Processes ─────────────────────────────────────────────────────────────
 
@@ -729,16 +737,12 @@ pub struct Client {
     /// How long `expect_msg` (and so `request`) waits: [`T`] unless a test that only checks
     /// state, not latency, allows more on a loaded machine.
     pub timeout: Duration,
-    _keep: Option<UnixStream>,
+    _keep: Option<Stream>,
 }
 
 impl Client {
     pub fn connect(socket: &Path) -> Client {
-        let s = connect_socket(socket);
-        let r = s.try_clone().unwrap();
-        let mut c = Client::from_io(r, s.try_clone().unwrap());
-        c._keep = Some(s);
-        c
+        Client::over(connect_socket(socket))
     }
 
     /// A connection served in the test process with `role` (see
@@ -787,7 +791,8 @@ impl Client {
     }
 
     /// A client over `s`, which stays open while the client lives.
-    pub fn over(s: UnixStream) -> Client {
+    pub fn over(s: impl Into<Stream>) -> Client {
+        let s = s.into();
         let mut c = Client::from_io(s.try_clone().unwrap(), s.try_clone().unwrap());
         c._keep = Some(s);
         c

@@ -1,7 +1,7 @@
 // Layout, colors and sizes follow the workspace prototype. Show only what a Host reports.
 import { ListView, Palette } from "std-widgets.slint";
 import { Field } from "field.slint";
-import { Tone, Theme, Icons, Icon, Otter, Action, Buttons, Check, Dialog, Modal, Menu, MenuEntry, Deed } from "parts.slint";
+import { Tone, Theme, Shortcut, Icons, Icon, Otter, Action, Buttons, Check, Dialog, Modal, Menu, MenuEntry, Deed } from "parts.slint";
 import { Board, Inbox, Views, Item, InboxRow } from "overview.slint";
 import { AccessPanel, AccessRow, AccessPage } from "access.slint";
 import { Tools } from "tools.slint";
@@ -10,13 +10,13 @@ import { SettingsDialog, ComputerRow, Interruption, Page, Sub } from "settings.s
 import { SearchDialog, FoundRow } from "search.slint";
 import { RingState, RingStanding, RingDoing, GivenRow } from "ring.slint";
 import { Conversation, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon } from "conversation.slint";
-import { TerminalView, CellRun } from "../../terminal/src/terminal.slint";
+import { TerminalView, CellRun, CellPart } from "../../terminal/src/terminal.slint";
 import "../fonts/inter-500.ttf";
 import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption }
 
 export struct TreeRow {
     host-row: bool,
@@ -476,6 +476,11 @@ export component Workspace inherits Window {
                 if event.text == Key.UpArrow { root.step-inbox(-1); return accept; }
                 if event.text == Key.DownArrow { root.step-inbox(1); return accept; }
             }
+            // Also on a Mac: Cmd+Tab belongs to the system.
+            if (Shortcut.mac ? event.modifiers.meta : event.modifiers.control) && !event.modifiers.alt {
+                if event.text == Key.Tab { root.step(event.modifiers.shift ? -1 : 1); return accept; }
+                if event.text == Key.Backtab { root.step(-1); return accept; }
+            }
             if event.modifiers.control && !event.modifiers.alt {
                 if event.text == "1" { root.show(0); return accept; }
                 if event.text == "2" { root.show(1); return accept; }
@@ -483,11 +488,9 @@ export component Workspace inherits Window {
                 if event.text == "," { root.start-settings(Page.general); return accept; }
                 if event.text == Key.PageUp { root.step(-1); return accept; }
                 if event.text == Key.PageDown { root.step(1); return accept; }
-                if event.text == Key.Tab { root.step(event.modifiers.shift ? -1 : 1); return accept; }
-                if event.text == Key.Backtab { root.step(-1); return accept; }
                 if event.modifiers.shift && (event.text == "T" || event.text == "t") { root.open-create(); return accept; }
-                // A program in the terminal can use Ctrl+K itself.
-                if (event.text == "K" || event.text == "k") && (event.modifiers.shift || !root.terminal-focused) { root.start-search(); return accept; }
+                // A program in the terminal can use Ctrl+K itself, but not Cmd+K.
+                if (event.text == "K" || event.text == "k") && (event.modifiers.shift || Shortcut.mac || !root.terminal-focused) { root.start-search(); return accept; }
                 if event.modifiers.shift && (event.text == "E" || event.text == "e") {
                     if root.view == 2 && root.has-session { root.toggle-files(); }
                     return accept;

@@ -1224,7 +1224,10 @@ impl App {
         ui.set_scroll_top(top);
         ui.set_scroll_share(share);
         ui.set_lines(model(lines.into_iter().map(|line| {
-            model(line.into_iter().map(|span| cell_run!(CellRun, span)))
+            model(
+                line.into_iter()
+                    .map(|span| cell_run!(CellRun, CellPart, span)),
+            )
         })));
         ui.invoke_accessibility_update();
     }
@@ -2004,7 +2007,7 @@ impl App {
         let mut leads = false;
         self.with_active(|session| {
             act = session.mouse(mouse, cols);
-            leads = mouse.control && session.leads(mouse.cell, cols);
+            leads = mouse.shortcut && session.leads(mouse.cell, cols);
             false
         });
         self.ui.set_terminal_leads(leads);
@@ -2382,6 +2385,14 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     }
     let ui = Workspace::new().context("creating the workspace window")?;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    // Code inside a sentence has the font that the system calls monospace: Courier on a Mac.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut fonts = slint::fontique_012::shared_collection();
+        let own = fonts.family_id("Ottiri Mono");
+        let code = slint::fontique_012::fontique::GenericFamily::Monospace;
+        fonts.set_generic_families(code, own.into_iter());
+    }
     // The name of the entry in the app menu: docks and window lists find name and icon by it.
     slint::set_xdg_app_id("ottiri").context("naming the window")?;
     if let Some(home) = std::env::var_os("HOME") {
@@ -2693,9 +2704,16 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
                    row,
                    edge,
                    shift,
+                   shortcut,
                    control,
                    alt| app.mouse(
-        &ottiri_terminal::mouse(kind, button, (col, row), edge, (shift, control, alt))
+        &ottiri_terminal::mouse(
+            kind,
+            button,
+            (col, row),
+            edge,
+            (shift, shortcut, control, alt)
+        )
     ));
     on!(on_open_settings, |app| app.open_settings());
     on!(on_choose_default_agent, |app, id| app.choose_agent(&id));

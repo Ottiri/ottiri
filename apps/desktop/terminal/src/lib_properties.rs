@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use std::sync::{Arc, Mutex};
 
 const COLS: usize = 20;
-const PLAIN: (bool, bool, bool) = (false, false, false);
+const PLAIN: (bool, bool, bool, bool) = (false, false, false, false);
 
 #[derive(Default)]
 struct Sent {
@@ -79,6 +79,36 @@ fn output() -> impl Strategy<Value = String> {
         ]).prop_map(str::to_owned),
     ];
     prop::collection::vec(piece, 0..12).prop_map(|pieces| pieces.concat())
+}
+
+/// Bug: a font left lines between block characters. Together the two of a pair fill the cell.
+#[test]
+fn block_characters_fill_their_part_of_the_cell() {
+    let filled = |text: &str| {
+        let mut grid = Grid::new();
+        grid.feed(text.as_bytes());
+        let mut spans = spans(grid.rows().swap_remove(0));
+        spans.retain(|span| !span.parts().is_empty());
+        assert_eq!(spans.len(), text.chars().count(), "{text}");
+        spans.iter().fold(0u64, |all, span| {
+            (0..64)
+                .filter(|at| {
+                    span.parts().iter().any(|&[x, y, w, h]| {
+                        (x..x + w).contains(&(at % 8)) && (y..y + h).contains(&(at / 8))
+                    })
+                })
+                .fold(all, |all, at| {
+                    assert!(all >> at & 1 == 0, "{text} overlaps");
+                    all | 1 << at
+                })
+        })
+    };
+    for pair in ["█", "▀▄", "▌▐", "▙▝", "▛▗", "▜▖", "▟▘", "▚▞"] {
+        assert_eq!(filled(pair), u64::MAX, "{pair}");
+    }
+    for c in ('\u{2580}'..='\u{259f}').filter(|c| !('░'..='▓').contains(c)) {
+        assert_ne!(filled(&c.to_string()), 0, "{c}");
+    }
 }
 
 proptest! {
@@ -262,7 +292,7 @@ proptest! {
         let (mut session, sent) = showing("\x1b[?1049h");
         let mut lines = 0;
         for &delta in &deltas {
-            session.wheel(delta, (0, 0), PLAIN);
+            session.wheel(delta, (0, 0), (false, false, false));
             let keys = input(&sent);
             lines += keys.matches("\x1b[A").count() as i32 - keys.matches("\x1b[B").count() as i32;
         }

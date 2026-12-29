@@ -559,7 +559,7 @@ fn wrong_profile_epoch_identity_or_framing_cannot_forward_host_requests() {
     let dir = setup.owner.home.desktop().canonicalize().unwrap();
     let path = dir.join("host-broker.sock");
     let profile = format!("{:x}", Sha256::digest(dir.as_os_str().as_encoded_bytes()));
-    let send = |stream: &mut std::os::unix::net::UnixStream, value: Value| {
+    let send = |stream: &mut ottiri_platform::local::Stream, value: Value| {
         let b = serde_json::to_vec(&value).unwrap();
         stream.write_all(&(b.len() as u32).to_be_bytes()).unwrap();
         stream
@@ -573,7 +573,7 @@ fn wrong_profile_epoch_identity_or_framing_cannot_forward_host_requests() {
             .unwrap();
         stream.write_all(&b).unwrap();
     };
-    let read = |stream: &mut std::os::unix::net::UnixStream| {
+    let read = |stream: &mut ottiri_platform::local::Stream| {
         let mut h = [0; 4];
         stream.read_exact(&mut h).unwrap();
         let mut key = [0; 8];
@@ -932,7 +932,7 @@ fn alias_open_then_direct_attach_keeps_both_viewers_and_independent_detach() {
 fn one_large_profile_assembly_rejects_another_request_busy_without_dispatch() {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    fn send(stream: &mut std::os::unix::net::UnixStream, value: &Value) {
+    fn send(stream: &mut ottiri_platform::local::Stream, value: &Value) {
         let b = serde_json::to_vec(value).unwrap();
         stream.write_all(&(b.len() as u32).to_be_bytes()).unwrap();
         stream
@@ -946,7 +946,7 @@ fn one_large_profile_assembly_rejects_another_request_busy_without_dispatch() {
             .unwrap();
         stream.write_all(&b).unwrap();
     }
-    fn read(stream: &mut std::os::unix::net::UnixStream) -> Value {
+    fn read(stream: &mut ottiri_platform::local::Stream) -> Value {
         let mut h = [0; 4];
         stream.read_exact(&mut h).unwrap();
         let mut key = [0; 8];

@@ -13,7 +13,7 @@ import time
 
 from agents import Model, configure, reported
 from pair import stop, wait_for
-from workspace import Desk, folders
+from workspace import MAC, Desk, folders
 
 
 def attention(desk, server):
@@ -21,14 +21,19 @@ def attention(desk, server):
     model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     log, click = desk.tmp/'notifications', desk.tmp/'click'
-    bus = sp.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE, text=True)
+    bus = None if MAC else sp.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE, text=True)
     second = service = None
     desk.env |= configure(desk.tmp/'home', project, model.server_port)
-    desk.env |= {'DBUS_SESSION_BUS_ADDRESS': bus.stdout.readline().strip(), 'LOG': str(log), 'CLICK': str(click)}
+    desk.env |= {'LOG': str(log), 'CLICK': str(click)}
+    if MAC:
+        log.touch()
+    else:
+        desk.env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
     desk.command.insert(1, '--user-shell-env')
     try:
-        service = sp.Popen([server], env=desk.env)
-        wait_for(log.exists, 'notification service', service)
+        if not MAC:
+            service = sp.Popen([server], env=desk.env)
+            wait_for(log.exists, 'notification service', service)
 
         def calls(kind='show'):
             return [call for call in map(json.loads, log.read_text().splitlines()) if kind in call]
@@ -70,8 +75,9 @@ def attention(desk, server):
         time.sleep(1)
         desk.shot('finished')
         shown, = calls()
-        assert (shown['app'], shown['title'], shown['actions']) == ('Ottiri', 'Claude finished', ['default', 'Open']), shown
-        assert shown['body'].endswith('\nriverbank · This computer') and '<' not in shown['body'], shown
+        assert shown['title'] == 'Claude finished' and shown['body'].endswith('\nriverbank · This computer'), shown
+        # Only Linux reads tags in it, and shows the name of the program from the call.
+        assert MAC or ('<' not in shown['body'] and (shown['app'], shown['actions']) == ('Ottiri', ['default', 'Open'])), shown
         assert 'mock answer' not in shown['body'], shown
         desk.click(150, row(claude))
         wait_for(lambda: calls('close') == [{'close': shown['show']}], 'it goes away once the session is seen', desk.window)
@@ -102,11 +108,11 @@ def attention(desk, server):
         time.sleep(2)
         # Either window can be the one that announced it. This display has no window manager that
         # would bring that one to the front.
-        reply = sp.check_output(['dbus-send', '--session', '--print-reply=literal', '--dest=org.freedesktop.DBus',
+        reply = str(asks[0]['from']) if MAC else sp.check_output(['dbus-send', '--session', '--print-reply=literal', '--dest=org.freedesktop.DBus',
                                  '/', 'org.freedesktop.DBus.GetConnectionUnixProcessID', f"string:{asks[0]['from']}"],
                                 env=desk.env, text=True, timeout=10)
         owner = reply.split()[-1]
-        shown, = [win for win in desk.windows() if desk.xd('getwindowpid', win) == owner]
+        shown, = [win for win in desk.windows() if (win if MAC else desk.xd('getwindowpid', win)) == owner]
         desk.xd('windowraise', shown, 'windowfocus', '--sync', shown)
         time.sleep(.5)
         desk.shot('clicked')
@@ -129,6 +135,8 @@ def attention(desk, server):
         assert len(calls()) == 2, 'a new window announced old news'
         print('PASS: a restarted window remembers what was seen')
 
+        if MAC:
+            return
         # Without a notification service everything else goes on.
         stop(service)
         desk.click(150, row(claude))
@@ -151,13 +159,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
-    parser.add_argument('server', type=Path, help='the example notification_server of the desktop crate')
+    parser.add_argument('server', type=Path, nargs='?', help='the example notification_server of the desktop crate')
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
-            attention(desk, args.server.resolve(strict=True))
+            attention(desk, args.server and args.server.resolve(strict=True))
         except BaseException:
             desk.shot('failed')
             raise

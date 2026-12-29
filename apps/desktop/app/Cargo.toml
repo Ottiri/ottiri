@@ -17,7 +17,7 @@ base64 = "0.22"
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "=0.14.1", default-features = false }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-software"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "unstable-fontique-012", "renderer-software"] }
 ottiri-artifact-view = { path = "../../../crates/artifact-view" }
 ottiri-client = { path = "../client" }
 ottiri-hostlink = { path = "../../../crates/hostlink" }
@@ -27,6 +27,13 @@ ottiri-terminal = { path = "../terminal" }
 ottiri-pair = { path = "../pair" }
 ottiri-profile = { path = "../profile" }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSError", "NSString", "NSURL"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "0.9"

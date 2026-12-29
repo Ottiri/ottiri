@@ -36,7 +36,7 @@ impl Daemon {
 
         let home = tempfile::Builder::new()
             .prefix("ottiri-client-")
-            .tempdir_in("/tmp")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
             .unwrap();
         let runtime = home.path().join("run");
         let project = home.path().join("project");

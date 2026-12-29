@@ -278,5 +278,5 @@ if __name__ == '__main__':
     for tool in ('Xvfb', 'xdotool', 'xclip', 'pi'):
         if not shutil.which(tool):
             raise SystemExit(f'Missing {tool}')
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve()) as tmp:
         test(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True))

@@ -267,7 +267,7 @@ mod tests {
     fn greeter(path: &Path) -> std::thread::JoinHandle<LocalStream> {
         let l = UnixListener::bind(path).unwrap();
         std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
+            let mut s = ottiri_platform::local::accept(&l).unwrap();
             let mut b = hello_frame(1, 1, "1.5.0");
             b.extend(terminals_frame(vec![]));
             s.write_all(&b).unwrap();
@@ -376,7 +376,9 @@ mod tests {
         drop(io);
     }
 
-    /// A listener that never accepts, its backlog full: the dial must not block on it.
+    /// A listener that never accepts, its backlog full: the dial must not block on it. A Mac
+    /// refuses at once.
+    #[cfg(target_os = "linux")]
     #[test]
     fn socket_dial_with_full_backlog_returns_on_cancel() {
         let dir = tempfile::tempdir().unwrap();

@@ -19,7 +19,7 @@ from pathlib import Path
 from agents import Model, configure, reported
 from pair import stop, wait_for
 from ring import add_ssh, over_ssh
-from workspace import Desk, folders
+from workspace import Desk, cpu_seconds, folders
 
 MARKDOWN = '''# What I found
 
@@ -368,8 +368,7 @@ def conversation(desk):
     desk.xd('key', *['ctrl+Page_Up'] * 3, 'sleep', '1')
     desk.xd('type', '--delay', 8, '--', 'after the restart')
     draft(claude, 'after the restart')
-    desk.host_pid()
-    signal.pidfd_send_signal(desk.hosts[-1], signal.SIGTERM)
+    desk.signal_host(signal.SIGTERM)
     time.sleep(3)
     desk.shot('offline')
     again = []
@@ -436,7 +435,7 @@ def conversation(desk):
         stop(desk.window)
         desk.open()
         desk.says('passage-2999')
-        used = lambda: sum(map(int, Path(f'/proc/{desk.window.pid}/stat').read_text().rsplit(')', 1)[1].split()[11:13]))
+        used = lambda: cpu_seconds(desk.window.pid) * 100
         time.sleep(2)
         before = used()
         time.sleep(5)
@@ -562,7 +561,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             conversation(desk)

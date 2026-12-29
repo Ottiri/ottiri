@@ -29,23 +29,34 @@ pub fn facts(pid: i32) -> Option<Facts> {
     }
     #[cfg(target_os = "macos")]
     {
-        const ENDED: u32 = 5; // SZOMB
-        const ALSO_ENDED: u64 = 1;
-        // SAFETY: zero is valid for this struct, and the call writes at most its size.
-        let info = unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let size = std::mem::size_of_val(&info) as libc::c_int;
-            let out = (&raw mut info).cast();
-            let written = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, ALSO_ENDED, out, size);
-            (written == size).then_some(info)
-        }?;
+        // `proc_pidinfo` keeps the processes of others to itself, and a window that was started
+        // in a terminal has some among its ancestors: `login` and `sshd` run as root.
+        const SIZE: usize = 648; // struct kinfo_proc of <sys/sysctl.h>
+        const ENDED: u8 = 5; // SZOMB
+        let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let mut info = [0u8; SIZE];
+        let mut size = SIZE;
+        // SAFETY: the buffer is writable for the size given.
+        let read = unsafe {
+            let (name, out) = (name.as_mut_ptr(), info.as_mut_ptr().cast());
+            libc::sysctl(name, 4, out, &mut size, std::ptr::null_mut(), 0)
+        };
+        // Without such a process nothing is written.
+        if read != 0 || size != SIZE {
+            return None;
+        }
+        let at = |from: usize| {
+            i32::from_ne_bytes([info[from], info[from + 1], info[from + 2], info[from + 3]])
+        };
+        // kp_proc.p_starttime is a timeval: 8 bytes of seconds, 4 of microseconds.
+        let seconds = u64::from(at(0) as u32) | u64::from(at(4) as u32) << 32;
         Some(Facts {
-            parent: info.pbi_ppid as i32,
-            group: info.pbi_pgid as i32,
+            parent: at(560), // kp_eproc.e_ppid
+            group: at(564),  // kp_eproc.e_pgid
             // SAFETY: no conditions. -1 for a process that is gone by now: no session.
             session: unsafe { libc::getsid(pid) },
-            start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-            ended: info.pbi_status == ENDED,
+            start: seconds * 1_000_000 + at(8) as u64,
+            ended: info[36] == ENDED, // kp_proc.p_stat
         })
     }
 }
@@ -96,7 +107,7 @@ pub fn all() -> Vec<i32> {
 }
 
 /// The program file that `pid` runs. On Linux this path opens that very file, also when it was
-/// replaced or deleted since.
+/// replaced or deleted since. `NotFound` when there is no such process.
 pub fn program(pid: i32) -> io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -110,7 +121,11 @@ pub fn program(pid: i32) -> io::Result<PathBuf> {
         // SAFETY: the buffer is writable for the size given.
         let size = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
         if size <= 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::ESRCH) => io::ErrorKind::NotFound.into(),
+                _ => error,
+            });
         }
         path.truncate(size as usize);
         Ok(OsString::from_vec(path).into())
@@ -193,6 +208,127 @@ fn started_with(pid: i32) -> io::Result<(Vec<OsString>, Vec<OsString>)> {
         list.map(|it| OsString::from_vec(it.to_vec())).collect()
     };
     Ok((own(words), own(environment)))
+}
+
+/// The short name of what `pid` runs, as a list of processes shows it.
+pub fn name(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(name.trim_end().to_owned())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let program = program(pid).ok()?;
+        Some(program.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+/// The file that `pid` writes its output to. `None` when that is no file. Only for a process of
+/// this user.
+pub fn output(pid: i32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/fd/1")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        const VNODE_PATH: libc::c_int = 2; // PROC_PIDFDVNODEPATHINFO
+        const PATH: usize = 176; // vnode_fdinfowithpath.pvip.vip_path
+        let file: [u8; 1200] = descriptor(pid, 1, VNODE_PATH)?;
+        let path = file[PATH..].split(|b| *b == 0).next()?;
+        (!path.is_empty()).then(|| OsString::from_vec(path.to_vec()).into())
+    }
+}
+
+/// What `<sys/proc_info.h>` tells about one open descriptor. `N` is the size of its struct.
+#[cfg(target_os = "macos")]
+fn descriptor<const N: usize>(pid: i32, fd: i32, what: libc::c_int) -> Option<[u8; N]> {
+    let mut info = [0u8; N];
+    let out = info.as_mut_ptr().cast();
+    // SAFETY: the buffer is writable for the size given.
+    let size = unsafe { libc::proc_pidfdinfo(pid, fd, what, out, N as libc::c_int) };
+    (size == N as libc::c_int).then_some(info)
+}
+
+/// The TCP sockets of this computer that wait for connections.
+pub struct Listening {
+    /// As `/proc/<pid>/fd` names them.
+    #[cfg(target_os = "linux")]
+    sockets: std::collections::HashSet<PathBuf>,
+}
+
+impl Listening {
+    pub fn now() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let mut sockets = std::collections::HashSet::new();
+            for table in ["/proc/self/net/tcp", "/proc/self/net/tcp6"] {
+                let table = std::fs::read_to_string(table).unwrap_or_default();
+                for line in table.lines().skip(1) {
+                    // sl local remote state queues timer retransmits uid timeout inode
+                    let f: Vec<&str> = line.split_ascii_whitespace().collect();
+                    if let (Some(&"0A"), Some(inode)) = (f.get(3), f.get(9)) {
+                        sockets.insert(format!("socket:[{inode}]").into());
+                    }
+                }
+            }
+            Self { sockets }
+        }
+        // There each process is asked for its own.
+        #[cfg(target_os = "macos")]
+        Self {}
+    }
+
+    /// Whether `pid` has one of them open. Only for a process of this user.
+    pub fn held_by(&self, pid: i32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let files = std::fs::read_dir(format!("/proc/{pid}/fd"));
+            files.into_iter().flatten().flatten().any(|file| {
+                std::fs::read_link(file.path()).is_ok_and(|to| self.sockets.contains(&to))
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            const SOCKET: libc::c_int = 3; // PROC_PIDFDSOCKETINFO
+            const KIND: usize = 256; // socket_fdinfo.psi.soi_kind
+            const STATE: usize = 344; // socket_fdinfo.psi.soi_proto.pri_tcp.tcpsi_state
+            const TCP: i32 = 2; // SOCKINFO_TCP
+            const LISTEN: i32 = 1; // TSI_S_LISTEN
+            let mut files: Vec<libc::proc_fdinfo> = Vec::with_capacity(64);
+            loop {
+                let one = std::mem::size_of::<libc::proc_fdinfo>();
+                let room = (files.capacity() * one) as libc::c_int;
+                let out = files.as_mut_ptr().cast();
+                // SAFETY: the buffer is writable for the size given, and the call says how much
+                // of it was written.
+                let size = unsafe {
+                    let list = libc::PROC_PIDLISTFDS;
+                    let size = libc::proc_pidinfo(pid, list, 0, out, room).max(0);
+                    files.set_len(size as usize / one);
+                    size
+                };
+                // A full list may be a cut one.
+                if size < room {
+                    break;
+                }
+                files.clear();
+                files.reserve(room as usize / one * 2);
+            }
+            let socket = |file: &libc::proc_fdinfo| {
+                file.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32
+                    && descriptor::<792>(pid, file.proc_fd, SOCKET).is_some_and(|it| {
+                        let at = |from: usize| {
+                            i32::from_ne_bytes([it[from], it[from + 1], it[from + 2], it[from + 3]])
+                        };
+                        at(KIND) == TCP && at(STATE) == LISTEN
+                    })
+            };
+            files.iter().any(socket)
+        }
+    }
 }
 
 /// One process, and never another one that got its number later.
@@ -354,6 +490,25 @@ pub fn replace(command: &mut Command) -> io::Error {
     std::os::unix::process::CommandExt::exec(command)
 }
 
+/// Let this process have as many files open as it needs. A Mac starts programs with room for
+/// 256, which the Terminals of a Host use up.
+pub fn many_files() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: both calls get a valid limit of this process.
+    unsafe {
+        // OPEN_MAX of the system: it refuses more, although it names no limit.
+        const MOST: libc::rlim_t = 10_240;
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            let most = limit.rlim_max.min(MOST);
+            if limit.rlim_cur < most {
+                limit.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+}
+
 /// The shell of a new Terminal when nobody chose one.
 pub fn usual_shell() -> PathBuf {
     "/bin/sh".into()
@@ -424,6 +579,15 @@ mod tests {
             .unwrap()
     }
 
+    /// Bug: on a Mac nothing was known about the processes of another user. The Host then took
+    /// a window that was started in a terminal for a program that hides where it runs.
+    #[test]
+    fn a_process_of_another_user_is_known() {
+        let first = facts(1).unwrap();
+        assert_eq!((first.parent, first.ended), (0, false));
+        assert_eq!(facts(i32::MAX), None);
+    }
+
     #[test]
     fn a_process_is_known_until_it_ends() {
         let me = std::process::id() as i32;
@@ -445,6 +609,7 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(facts(pid), None);
         assert!(!handle.signal(0));
+        assert_eq!(program(pid).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -461,6 +626,38 @@ mod tests {
         assert!(environment.contains(&"OTTIRI_TEST_WORD=a = b".into()));
         assert!(Handle::open(pid).unwrap().signal(libc::SIGKILL));
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_tells_its_output_and_whether_it_listens() {
+        let me = std::process::id() as i32;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap().join("b1.output");
+        let mut child = Command::new("sh")
+            .args(["-c", "read line; exit"])
+            .stdin(Stdio::piped())
+            .stdout(std::fs::File::create(&path).unwrap())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let end = Instant::now() + Duration::from_secs(10);
+        while output(pid).as_ref() != Some(&path) {
+            assert!(Instant::now() < end, "{:?}", output(pid));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // More descriptors than the first question has room for.
+        let files: Vec<_> = (0..100)
+            .map(|_| std::fs::File::open(&path).unwrap())
+            .collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let listening = Listening::now();
+        assert!(listening.held_by(me));
+        assert!(!listening.held_by(pid));
+        drop((client, files));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!((output(pid), name(pid)), (None, None));
     }
 
     #[test]

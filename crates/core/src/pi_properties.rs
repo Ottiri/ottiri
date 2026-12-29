@@ -26,6 +26,10 @@ proptest! {
             if !content.exists() {
                 fs::write(&content, "x").unwrap();
             }
+            // On a disk that does not tell AGENTS.md from AGENTS.MD the first one stays.
+            if dir.join(name).exists() {
+                continue;
+            }
             fs::hard_link(&content, dir.join(name)).unwrap();
             want.insert((name.to_lowercase(), file));
         }

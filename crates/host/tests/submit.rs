@@ -1408,7 +1408,8 @@ fn a_question_not_yet_on_the_screen_gets_nothing_of_a_reply() {
         let shown = fs::read(fixture("claude-bash-100x30")).unwrap();
         fs::write(&question, [b"\x1b[c", &shown[..]].concat()).unwrap();
         unread.at(Some(TestPoint::ReplyDrain));
-        t.run(&format!("cat '{}'", question.display()));
+        // A Mac's terminal does not take all of it while nobody reads.
+        t.run(&format!("cat '{}' &", question.display()));
         unread.wait_held();
         assert_eq!(e.srv.reply_ready(t.id), Some(Ok(())), "still the composer");
         e.hold.at(None);
@@ -3578,6 +3579,10 @@ fn show_fresh(t: &Term, name: &str) {
 /// `not-ready`, the guard with them. The documented rule (module `replies`: "a clipped or
 /// unrecognised composer is no evidence"), not a defect: a reply after that is typed at
 /// once into the empty composer.
+///
+/// Linux only: a Mac's terminal passes on 1 KB at a time, so the screen also shows what the
+/// recording typed and cleared long before its end.
+#[cfg(target_os = "linux")]
 #[test]
 fn replies_after_an_unseen_unconfirmed_paste_wait_for_the_idle_rule() {
     let mut e = env_with(|c| c.reply_idle = ms(900));
@@ -4234,7 +4239,7 @@ fn ignore_hup(t: &Term) {
         .parse()
         .unwrap();
     t.run(&format!(
-        "trap '' HUP; kill {reader}; cat <&3 >> input.bin & echo $! >> pids.log"
+        "trap '' HUP; {{ kill {reader}; wait {reader}; }} 2>/dev/null; cat <&3 >> input.bin & echo $! >> pids.log"
     ));
 }
 

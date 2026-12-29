@@ -13,7 +13,7 @@ from pathlib import Path
 from agents import Model, reported
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import Desk, folders, picture
+from workspace import MAC, Desk, folders, picture
 
 QUESTION = {'questions': [{'question': 'Which database should the service use?', 'header': 'Database', 'multiSelect': False,
                            'options': [{'label': 'PostgreSQL', 'description': 'Known to the team'},
@@ -139,8 +139,8 @@ def typing(desk, talks):
     desk.submit('some words')
     talks.finished(claude, 'some words')
     time.sleep(1.5)
-    copied = lambda: sp.check_output(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5).decode()
-    into = lambda text: sp.run(['xclip', '-selection', 'clipboard', '-i'], input=text.encode(), env=desk.env, check=True, timeout=5)
+    copied = lambda: desk.copied().decode()
+    into = lambda text: desk.copy(text.encode())
     double = lambda: desk.xd('mousemove', *WORD, 'sleep', '.4', 'click', '--repeat', 2, '--delay', 60, 1, 'sleep', '.3')
     # A draft with the cursor in its middle.
     desk.xd('type', '--delay', 8, '--', 'ab')
@@ -164,11 +164,15 @@ def typing(desk, talks):
 
     # AltGr, dead keys and umlauts of a German keyboard.
     desk.xd('key', 'ctrl+a', 'BackSpace')
-    sp.run(['setxkbmap', 'de'], env=desk.env, check=True, timeout=10)
+    if not MAC:
+        sp.run(['setxkbmap', 'de'], env=desk.env, check=True, timeout=10)
     time.sleep(1)
     said = ''
-    for keys, text in ((['at'], '@'), (['dead_acute', 'e'], 'é'), (['adiaeresis'], 'ä'), (['EuroSign'], '€'),
-                       (['dead_circumflex', 'space'], '^'), (['shift+a'], 'A')):
+    # A Mac puts such characters together before the window gets them.
+    typed = [([it], it) for it in '@éä€^A'] if MAC else [
+        (['at'], '@'), (['dead_acute', 'e'], 'é'), (['adiaeresis'], 'ä'), (['EuroSign'], '€'),
+        (['dead_circumflex', 'space'], '^'), (['shift+a'], 'A')]
+    for keys, text in typed:
         double()
         desk.xd('key', *keys, 'sleep', '.2')
         said += text
@@ -215,7 +219,7 @@ def pictures(desk, talks):
     small(desk)
     desk.xd('key', 'ctrl+v', 'sleep', 1)
     desk.shot('small-picture')
-    sp.run(['xclip', '-selection', 'clipboard', '-i'], input=b'too long ' * 2000, env=desk.env, check=True, timeout=5)
+    desk.copy(b'too long ' * 2000)
     desk.xd('key', 'ctrl+a', 'ctrl+v', 'sleep', 1, 'key', 'Return', 'sleep', 1)
     desk.shot('small-too-long')
     large(desk)
@@ -248,7 +252,7 @@ def scrolled(desk, talks):
     passages(desk, talks, claude, some('Passage', 120))
     desk.says('Passage 0119')
     time.sleep(2)
-    copied = lambda: sp.check_output(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5).decode()
+    copied = lambda: desk.copied().decode()
 
     def select():
         # From the end of the conversation.
@@ -273,7 +277,7 @@ def scrolled(desk, talks):
         desk.shot(f'{name}-typed')
         talks.draft(claude, 'hello')
         print(f'PASS: what is typed after the clicked message left the list ({name}) goes to the reply')
-    sp.run(['xclip', '-selection', 'clipboard', '-i'], input=b'pasted', env=desk.env, check=True, timeout=5)
+    desk.copy(b'pasted')
     select()
     wheel()
     desk.xd('sleep', '.5', 'key', 'ctrl+v')
@@ -346,7 +350,7 @@ def unsent(desk, talks):
     large(desk)
     # Claude Code puts it aside.
     talks.switch()
-    desk.xd('key', 'ctrl+s')
+    desk.xd('key', 'control+s')
     talks.until(lambda: not held(), 'the input is free')
     talks.switch()
     desk.shot('unsent-stashed')
@@ -437,7 +441,7 @@ def main():
     parser.add_argument('--only', choices=PARTS)
     args = parser.parse_args()
     for part in [args.only] if args.only else PARTS:
-        with tempfile.TemporaryDirectory(prefix='o1-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
             desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
             try:
                 project, untrusted = folders(desk.tmp, 'riverbank', 'elsewhere')

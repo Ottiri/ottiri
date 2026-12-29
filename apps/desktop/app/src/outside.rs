@@ -235,7 +235,12 @@ pub use notices::Notices;
 
 /// The clipboard on its own thread. Reading waits for the program that owns the content, and
 /// that can be this one.
-pub struct Outside(Sender<Job>);
+pub struct Outside(
+    Sender<Job>,
+    /// What the mouse selected, where the system keeps no such thing.
+    #[cfg(not(target_os = "linux"))]
+    std::cell::RefCell<String>,
+);
 
 impl Outside {
     pub fn new() -> Self {
@@ -249,15 +254,23 @@ impl Outside {
                 job(clipboard.as_mut());
             }
         });
-        Self(sender)
+        Self(
+            sender,
+            #[cfg(not(target_os = "linux"))]
+            Default::default(),
+        )
     }
 
-    /// Offer `text` as the mouse selection. Only Linux has one.
+    /// Keep `text` as the mouse selection. Only this window has it.
     #[cfg(not(target_os = "linux"))]
-    pub fn select(&self, _: String) {}
+    pub fn select(&self, text: String) {
+        self.1.replace(text);
+    }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn selected(&self, _: impl FnOnce(String) + Send + 'static) {}
+    pub fn selected(&self, done: impl FnOnce(String) + Send + 'static) {
+        done(self.1.borrow().clone());
+    }
 
     /// Offer `text` as the mouse selection.
     #[cfg(target_os = "linux")]
@@ -357,7 +370,11 @@ mod tests {
     fn a_program_starter_is_not_opened() {
         let folder = std::env::temp_dir().join(format!("ottiri-open-{}", Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
-        let starter = folder.join("Notes.Desktop");
+        let starter = folder.join(if cfg!(target_os = "macos") {
+            "Notes.Command"
+        } else {
+            "Notes.Desktop"
+        });
         std::fs::write(&starter, "[Desktop Entry]").unwrap();
         // The name of a link does not say what it leads to.
         let link = folder.join("notes.txt");

@@ -999,9 +999,12 @@ mod tests {
 
     impl Temp {
         fn new() -> Self {
+            // The clock of a Mac gives two tests the same time.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let path = std::env::temp_dir().join(format!(
-                "op-{}-{}",
+                "op-{}-{}-{}",
                 std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()

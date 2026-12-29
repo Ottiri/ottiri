@@ -574,6 +574,7 @@ mod tests {
             cell,
             edge: 0,
             shift: false,
+            shortcut: false,
             control: false,
             alt: false,
         };

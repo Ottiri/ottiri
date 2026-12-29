@@ -25,7 +25,7 @@ from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
 from settings import build, go_back, offer, runs, update
-from workspace import (cell, ACCESS, ARTIFACTS, SSH, Desk, add_ssh, device_menu, folders, is_picture, links, picture,
+from workspace import (cell, ACCESS, ARTIFACTS, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
                        second_host)
 
 
@@ -120,11 +120,19 @@ class Machine(Desk):
         stop(self.window)
         os.kill(self.host_pid(), signal.SIGTERM)
         # A Host first ends its attempt to reach a silent Relay: 18 s at most.
-        assert select.select([self.hosts[-1]], [], [], 25)[0], 'the Host does not stop'
+        assert self.host_ended(25), 'the Host does not stop'
 
     def words(self):
         """The Device Code on the screen, read from the window's own memory: nothing else holds it."""
+        def fits(words):
+            # A piece of the word list itself is in order.
+            if WORDS.issuperset(words.split()) and words not in self.used and words.split() != sorted(words.split()):
+                self.used.add(words)
+                return True
+
         def find():
+            if MAC:
+                return next(filter(fits, self.display.codes()), None)
             with open(f'/proc/{self.window.pid}/maps') as maps, open(f'/proc/{self.window.pid}/mem', 'rb', 0) as memory:
                 for line in maps:
                     span, rights = line.split()[:2]
@@ -137,10 +145,7 @@ class Machine(Desk):
                     except (OSError, ValueError, OverflowError):
                         continue
                     for found in re.findall(rb'(?<![a-z ])[a-z]{3,9}(?: [a-z]{3,9}){7}(?![a-z ])', body):
-                        words = found.decode()
-                        # A piece of the word list itself is in order.
-                        if WORDS.issuperset(words.split()) and words not in self.used and words.split() != sorted(words.split()):
-                            self.used.add(words)
+                        if fits(words := found.decode()):
                             return words
             return None
         return wait_for(find, 'eight words', self.window)
@@ -166,10 +171,16 @@ class Machine(Desk):
         mine = set()
         with contextlib.suppress(OSError, ValueError, IndexError, AttributeError):
             host = int((state_of(self.profile/'home')/'run/daemon.endpoint').read_bytes().splitlines()[0])
-            for pid in (self.window.pid, host):
+            if MAC:
+                listed = sp.run(['lsof', '-nP', '-a', '-i', '-p', f'{self.window.pid},{host}', '-Fn'], capture_output=True, text=True).stdout
+                ends = [line.split('->')[1].rsplit(':', 1)[0] for line in listed.splitlines() if '->' in line]
+                mine |= {LOOPBACK if end == '127.0.0.1' else end for end in ends}
+            for pid in () if MAC else (self.window.pid, host):
                 for item in Path(f'/proc/{pid}/fd').iterdir():
                     with contextlib.suppress(FileNotFoundError):
                         mine.add(os.readlink(item).removeprefix('socket:[').removesuffix(']'))
+        if MAC:
+            return mine
         found = set()
         for kind in ('tcp', 'tcp6', 'udp', 'udp6'):
             for line in Path(f'/proc/net/{kind}').read_text().splitlines()[1:]:
@@ -325,10 +336,10 @@ def hosts(tmp, viewer, daemon, shots):
         time.sleep(3)
         assert one.shell() == (work, pid), 'SSH must outlive the Ring'
         one.shot('h7-left')
-        assert Path(f'/proc/{pid}').exists(), 'leaving the Ring ended a session'
+        assert not gone(pid), 'leaving the Ring ended a session'
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
             machine.close()
         relay.close()
@@ -417,7 +428,7 @@ def aliases(tmp, viewer, daemon, shots):
         print('PASS: the open session stays when its SSH entry is removed')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
         stop(second)
         for machine in machines:
@@ -534,7 +545,7 @@ def agents(tmp, viewer, daemon, shots):
         print('PASS: the second window takes over the connection; same agent session')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
         stop(second)
         for machine in machines:
@@ -604,7 +615,7 @@ def artifacts(tmp, viewer, daemon, shots):
         print('PASS: with its Host offline the page stays and says so')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
         for machine in machines:
             machine.close()
@@ -736,7 +747,7 @@ def access(tmp, viewer, daemon, shots):
         print('PASS: Control reaches the other computer, and ends there too')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
         for machine in machines:
             machine.close()
@@ -788,8 +799,7 @@ def changes(tmp, viewer, daemon, shots):
         one.shot('c1-after-handover')
         one.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
         one.xd('key', 'ctrl+c')
-        text = wait_for(lambda: sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True,
-                                       capture_output=True).stdout, 'the copied screen', second)
+        text = wait_for(lambda: one.copied().decode(), 'the copied screen', second)
         seen = [int(number) for number in re.findall(r'^line (\d+)\s*$', text, re.M)]
         assert len(seen) > 25 and seen == list(range(seen[0], 401)), text
         one.submit(f'echo x >> {work}/once')
@@ -835,7 +845,7 @@ def changes(tmp, viewer, daemon, shots):
         print('PASS: upgrade and rollback between builds keep the membership')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
         stop(second)
         for machine in machines:
@@ -927,7 +937,7 @@ def phone(tmp, viewer, daemon, shots):
         for folder in (steps, other):
             if (folder/'log').exists():
                 print((folder/'log').read_text()[-1500:])
-        if one.xvfb.poll() is None:
+        if one.showing():
             one.shot('last')
         one.close()
         for process in processes:
@@ -1021,7 +1031,7 @@ def grants(tmp, viewer, daemon, shots):
         owner.shot('3-nobody')
 
         def clip(machine):
-            return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=machine.env, timeout=5, text=True, capture_output=True).stdout
+            return machine.copied().decode()
         owner.click(754, 700)
         owner.xd('type', '--delay', 8, '--', 'Jonas')
         owner.xd('key', 'Return', 'sleep', '3')
@@ -1084,7 +1094,7 @@ def grants(tmp, viewer, daemon, shots):
         owner.shot('12-removed')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
             machine.close()
         relay.close()
@@ -1140,7 +1150,7 @@ def hosted(tmp, viewer, daemon, shots):
         time.sleep(5)
         idle = cost('60 s, one open session, nothing happens', 60)
         cost('100 typed letters', 3, lambda: one.xd('type', '--delay', 60, '--', 'x' * 100))
-        one.xd('key', 'ctrl+u')
+        one.xd('key', 'control+u')
         cost('20 s of steady output', 22, lambda: one.submit('i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo "line $i"; sleep .05; done'))
         cost('10 s flood', 14, lambda: one.submit('timeout 10 yes 1234567890'))
 
@@ -1151,7 +1161,7 @@ def hosted(tmp, viewer, daemon, shots):
         def screen():
             one.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
             one.xd('key', 'ctrl+c', 'sleep', '.3')
-            text = sp.run(['xclip', '-selection', 'clipboard', '-o'], env=one.env, timeout=5, text=True, capture_output=True).stdout
+            text = one.copied().decode()
             return [int(number) for number in re.findall(r'^(\d+)\s*$', text, re.M)]
         seen = screen()
         assert len(seen) > 25 and seen == list(range(seen[0], 1500001)), seen
@@ -1168,7 +1178,7 @@ def hosted(tmp, viewer, daemon, shots):
             one.submit(f'sh -c "trap : INT; {flood}; date +%s%N > {mark}"')
             time.sleep(4)
             pressed = time.time()
-            one.xd('key', 'ctrl+c')
+            one.xd('key', 'control+c')
             wait_for(mark.exists, 'the end of the flood', one.window)
             time.sleep(.3)
             late = int(mark.read_text()) / 1e9 - pressed
@@ -1185,7 +1195,7 @@ def hosted(tmp, viewer, daemon, shots):
         if (steps/'log').exists():
             print((steps/'log').read_text()[-1500:])
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
             machine.close()
         for process in processes:
@@ -1316,11 +1326,10 @@ def day(tmp, viewer, daemon, shots):
         # The computer sleeps: its window, Host, links and shells all stop.
         def family():
             ours = {one.window.pid, one.host_pid()}
+            listed = sp.check_output(['ps', '-A', '-o', 'pid=,ppid='], text=True)
+            pairs = [tuple(map(int, line.split())) for line in listed.splitlines()]
             for _ in range(6):
-                for stat in Path('/proc').glob('[0-9]*/stat'):
-                    with contextlib.suppress(OSError, ValueError, IndexError):
-                        if int(stat.read_text().rsplit(')', 1)[1].split()[1]) in ours:
-                            ours.add(int(stat.parent.name))
+                ours |= {pid for pid, parent in pairs if parent in ours}
             return ours
         asleep = family()
         for pid in asleep:
@@ -1379,7 +1388,7 @@ def day(tmp, viewer, daemon, shots):
         print('PASS: the window closes and opens; the work is still there')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
             machine.close()
         for process in processes:
@@ -1397,7 +1406,7 @@ def try_on(desk, back, folder, host):
 def below(pid, ancestor):
     """Whether `ancestor` started this process, directly or not."""
     while pid > 1 and pid != ancestor:
-        pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+        pid = int(sp.check_output(['ps', '-o', 'ppid=', '-p', str(pid)]))
     return pid == ancestor
 
 
@@ -1520,7 +1529,7 @@ def membership(tmp, viewer, daemon, shots):
         print('PASS: no connection outside loopback seen at any time')
     finally:
         for machine in machines:
-            if machine.xvfb.poll() is None:
+            if machine.showing():
                 machine.shot('last')
             machine.close()
         relay.close()
@@ -1538,9 +1547,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     DELAY, PHONE, QR = args.delay, args.phone, args.qr
     for tool in ('Xvfb', 'xdotool'):
-        if not shutil.which(tool):
+        if not MAC and not shutil.which(tool):
             raise SystemExit(f'Missing {tool}')
     if args.shots:
         args.shots.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='or-', dir='/tmp') as folder:
+    with tempfile.TemporaryDirectory(prefix='or-', dir=Path('/tmp').resolve()) as folder:
         globals()[args.part](Path(folder), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)

@@ -31,6 +31,8 @@ pub struct Mouse {
     /// The nearest border between two cells, as an offset into the viewport.
     pub edge: usize,
     pub shift: bool,
+    /// The key for shortcuts: Ctrl, on a Mac Cmd. No program gets to know of Cmd.
+    pub shortcut: bool,
     pub control: bool,
     pub alt: bool,
 }

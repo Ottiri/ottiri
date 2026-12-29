@@ -7,7 +7,7 @@ import tempfile
 import time
 
 from pair import stop, wait_for
-from workspace import Desk, cell, folders
+from workspace import MAC, Desk, cell, folders
 
 SIZES = '''import os, signal, time
 def note(*_):
@@ -22,7 +22,7 @@ while time.time() < end and not os.path.exists('enough'):
 
 
 def clip(desk):
-    return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5, capture_output=True).stdout
+    return desk.copied()
 
 
 def copy(desk, start, end):
@@ -43,13 +43,8 @@ def reopen(desk):
     return window
 
 
-def details(desk):
-    river, beacon, amber = folders(desk.tmp, 'riverbank', 'beacon', 'amber')
-    desk.open()
-    desk.create(river)
-    river_shell = desk.shell()
-
-    # A German keyboard: a dead key and Space give the accent, a dead key and a letter compose.
+def accents(desk, river):
+    """A German keyboard: a dead key and Space give the accent, a dead key and a letter compose."""
     sp.run(['setxkbmap', 'de'], env=desk.env, check=True, timeout=10, stderr=sp.DEVNULL)
     time.sleep(.5)
     desk.xd('type', '--delay', 20, '--', "printf %s '")
@@ -66,6 +61,36 @@ def details(desk):
     time.sleep(.5)
     print('PASS dead keys give accents and accented letters')
 
+
+def reader(desk):
+    """VoiceOver reads the terminal: its text, its place and the cursor."""
+    desk.submit('clear; echo a word for the reader; echo zwei')
+    def terminal():
+        return next((part for part in desk.display.spoken() if part[0] == 'AXTextArea'), None)
+    part = wait_for(lambda: (terminal() or [''] * 3)[2].startswith('a word for the reader\nzwei\n') and terminal(),
+                    'the text for a screen reader', desk.window)
+    role, name, text, (x, y, width, height), start, length = part
+    assert name == 'Terminal', part
+    left, top = cell(0, 0)
+    assert x <= left <= x + 20 and y <= top <= y + 20 and width > 400 and height > 300, part
+    assert length == 0 and text[:start].count('\n') == 2, part
+    desk.xd('type', '--', 'later')
+    wait_for(lambda: 'later' in terminal()[2] and terminal()[4] == start + 5, 'the typed word for a screen reader', desk.window)
+    desk.xd('key', 'control+u')
+    print('PASS a screen reader gets the text, the place and the cursor of the terminal')
+
+
+def details(desk):
+    river, beacon, amber = folders(desk.tmp, 'riverbank', 'beacon', 'amber')
+    desk.open()
+    desk.create(river)
+    river_shell = desk.shell()
+
+    if MAC:
+        reader(desk)
+    else:
+        accents(desk, river)
+
     # A prompt that a narrow pane would wrap. Every line must survive new windows.
     desk.submit("exec bash --norc")
     desk.submit("PS1='a-prompt-that-is-rather-long-and-names-the-folder-it-is-in $ '")
@@ -78,7 +103,7 @@ def details(desk):
         assert text.split() == ['one', 'two', 'three'], (turn, text)
         # Not Escape: the shell would take the next letter as Alt+letter.
         desk.xd('key', 'Return')
-    desk.submit('clear; seq -s, 100')
+    desk.submit('clear; seq 100 | paste -sd, -')
     reopen(desk)
     text = copy(desk, (0, 0), (66, 2))
     assert text.strip() == ','.join(map(str, range(1, 101))), text
@@ -120,11 +145,11 @@ def details(desk):
 
     desk.create(amber)
     amber_shell = desk.shell()
-    desk.xd('key', 'ctrl+Tab', 'sleep', '.4')
+    desk.xd('key', 'control+Tab', 'sleep', '.4')
     assert desk.shell() == river_shell
-    desk.xd('key', 'ctrl+shift+Tab', 'sleep', '.4')
+    desk.xd('key', 'control+shift+Tab', 'sleep', '.4')
     assert desk.shell() == amber_shell
-    desk.xd('key', 'ctrl+shift+Tab', 'sleep', '.4')
+    desk.xd('key', 'control+shift+Tab', 'sleep', '.4')
     assert desk.shell() == beacon_shell
     desk.submit('exit')
     time.sleep(1)
@@ -169,7 +194,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='od-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='od-', dir=Path('/tmp').resolve()) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             details(desk)

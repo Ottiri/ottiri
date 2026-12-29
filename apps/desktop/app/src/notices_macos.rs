@@ -1,33 +1,127 @@
-//! Desktop notifications of macOS in their simplest form: a click does not lead to the session,
-//! and one that was shown stays.
+//! Desktop notifications of macOS. The system has them only for an app with a bundle: without
+//! one, as in a build that was not packed, none are shown.
 use super::Clicked;
-use std::{
-    process::{Command, Stdio},
-    thread,
+use block2::{DynBlock, RcBlock};
+use objc2::{
+    AnyThread, DefinedClass, define_class, msg_send,
+    rc::Retained,
+    runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
+};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+    UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use uuid::Uuid;
 
-/// The words come as arguments, so nothing in them is read as a script.
-const SCRIPT: &str = "on run words
-display notification (item 2 of words) with title (item 1 of words)
-end run";
+define_class!(
+    // SAFETY: NSObject asks nothing of a class below it, and this one has no Drop.
+    #[unsafe(super = NSObject)]
+    #[ivars = Clicked]
+    struct Listener;
 
-pub struct Notices;
+    unsafe impl NSObjectProtocol for Listener {}
 
-impl Notices {
-    pub fn new(_: Clicked) -> Self {
-        Self
-    }
+    unsafe impl UNUserNotificationCenterDelegate for Listener {
+        /// Also while Ottiri is in front: nobody looks at the session that it is about.
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn present(
+            &self,
+            _: &UNUserNotificationCenter,
+            _: &UNNotification,
+            done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+        ) {
+            use UNNotificationPresentationOptions as Show;
+            done.call((Show::Banner | Show::List | Show::Sound,));
+        }
 
-    pub fn show(&self, _: (String, Uuid), title: String, body: &str) {
-        let mut command = Command::new("/usr/bin/osascript");
-        command.args(["-e", SCRIPT, "--", &title, body]);
-        command.stdin(Stdio::null()).stdout(Stdio::null());
-        match command.spawn() {
-            Ok(mut child) => drop(thread::spawn(move || child.wait())),
-            Err(error) => eprintln!("Desktop notification not shown: {error}"),
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn answered(
+            &self,
+            _: &UNUserNotificationCenter,
+            response: &UNNotificationResponse,
+            done: &DynBlock<dyn Fn()>,
+        ) {
+            // SAFETY: a constant of the framework.
+            let click = unsafe { UNNotificationDefaultActionIdentifier };
+            let name = response.notification().request().identifier();
+            if response.actionIdentifier().isEqualToString(click)
+                && let Some(key) = key(&name.to_string())
+            {
+                self.ivars()(key);
+            }
+            done.call(());
         }
     }
+);
 
-    pub fn close(&self, _: (String, Uuid)) {}
+/// The name of the notification of one session. A later one with the same name replaces it.
+fn name((host, id): &(String, Uuid)) -> String {
+    format!("{id} {host}")
+}
+
+fn key(name: &str) -> Option<(String, Uuid)> {
+    let (id, host) = name.split_once(' ')?;
+    Some((host.to_owned(), id.parse().ok()?))
+}
+
+pub struct Notices(Option<(Retained<UNUserNotificationCenter>, Retained<Listener>)>);
+
+impl Notices {
+    /// `clicked` may run on another thread. Call this before the event loop runs: a click can
+    /// be what started Ottiri.
+    pub fn new(clicked: Clicked) -> Self {
+        // Without a bundle the call for the center ends the program.
+        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+            return Self(None);
+        }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let listener = Listener::alloc().set_ivars(clicked);
+        // SAFETY: the initializer of NSObject.
+        let listener: Retained<Listener> = unsafe { msg_send![super(listener), init] };
+        // The center does not keep it alive.
+        center.setDelegate(Some(ProtocolObject::from_ref(&*listener)));
+        Self(Some((center, listener)))
+    }
+
+    /// The first one makes the system ask the person whether Ottiri may do this.
+    pub fn show(&self, key: (String, Uuid), title: String, body: &str) {
+        let Some((center, _)) = &self.0 else { return };
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(&title));
+        content.setBody(&NSString::from_str(body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let name = NSString::from_str(&name(&key));
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&name, &content, None);
+        let to = center.clone();
+        let allowed = RcBlock::new(move |yes: Bool, _: *mut NSError| {
+            if yes.as_bool() {
+                let shown = RcBlock::new(|error: *mut NSError| {
+                    // SAFETY: null or an error that lives during this call.
+                    if let Some(error) = unsafe { error.as_ref() } {
+                        eprintln!("Desktop notification not shown: {error}");
+                    }
+                });
+                to.addNotificationRequest_withCompletionHandler(&request, Some(&shown));
+            }
+        });
+        let wanted = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        center.requestAuthorizationWithOptions_completionHandler(wanted, &allowed);
+    }
+
+    pub fn close(&self, key: (String, Uuid)) {
+        let Some((center, _)) = &self.0 else { return };
+        let names = NSArray::from_retained_slice(&[NSString::from_str(&name(&key))]);
+        center.removeDeliveredNotificationsWithIdentifiers(&names);
+    }
+}
+
+#[test]
+fn a_click_leads_to_the_session_of_the_notification() {
+    let session = ("a host".to_owned(), Uuid::from_u128(7));
+    assert_eq!(key(&name(&session)), Some(session));
+    assert_eq!(key("something else"), None);
 }

@@ -90,6 +90,50 @@ impl Span {
     pub fn cells(&self) -> i32 {
         self.text.width() as i32
     }
+
+    /// The filled parts of a block character: x, y, width and height in eighths of the cell.
+    pub fn parts(&self) -> &'static [[i32; 4]] {
+        const TOP: [i32; 4] = [0, 0, 8, 4];
+        const BOTTOM: [i32; 4] = [0, 4, 8, 4];
+        const LEFT: [i32; 4] = [0, 0, 4, 8];
+        const RIGHT: [i32; 4] = [4, 0, 4, 8];
+        const UP_LEFT: [i32; 4] = [0, 0, 4, 4];
+        const UP_RIGHT: [i32; 4] = [4, 0, 4, 4];
+        const DOWN_LEFT: [i32; 4] = [0, 4, 4, 4];
+        const DOWN_RIGHT: [i32; 4] = [4, 4, 4, 4];
+        match self.text.as_str() {
+            "▀" => &[TOP],
+            "▁" => &[[0, 7, 8, 1]],
+            "▂" => &[[0, 6, 8, 2]],
+            "▃" => &[[0, 5, 8, 3]],
+            "▄" => &[BOTTOM],
+            "▅" => &[[0, 3, 8, 5]],
+            "▆" => &[[0, 2, 8, 6]],
+            "▇" => &[[0, 1, 8, 7]],
+            "█" => &[[0, 0, 8, 8]],
+            "▉" => &[[0, 0, 7, 8]],
+            "▊" => &[[0, 0, 6, 8]],
+            "▋" => &[[0, 0, 5, 8]],
+            "▌" => &[LEFT],
+            "▍" => &[[0, 0, 3, 8]],
+            "▎" => &[[0, 0, 2, 8]],
+            "▏" => &[[0, 0, 1, 8]],
+            "▐" => &[RIGHT],
+            "▔" => &[[0, 0, 8, 1]],
+            "▕" => &[[7, 0, 1, 8]],
+            "▖" => &[DOWN_LEFT],
+            "▗" => &[DOWN_RIGHT],
+            "▘" => &[UP_LEFT],
+            "▙" => &[LEFT, BOTTOM],
+            "▚" => &[UP_LEFT, DOWN_RIGHT],
+            "▛" => &[LEFT, TOP],
+            "▜" => &[TOP, RIGHT],
+            "▝" => &[UP_RIGHT],
+            "▞" => &[UP_RIGHT, DOWN_LEFT],
+            "▟" => &[RIGHT, BOTTOM],
+            _ => &[],
+        }
+    }
 }
 
 // Keep ASCII runs together, but restart at a cell boundary after fallback glyphs.
@@ -218,8 +262,13 @@ fn key_bytes(event: &KeyEvent, application_cursor: bool) -> Vec<u8> {
             .into_bytes();
         }
     }
+    // On a Mac, Option writes characters: `@` on a German keyboard. With other keys it is Alt.
+    let writes = cfg!(target_os = "macos")
+        && !ctrl
+        && !c.is_control()
+        && !('\u{f700}'..='\u{f8ff}').contains(&c);
     let mut bytes = Vec::new();
-    if m.alt {
+    if m.alt && !writes {
         bytes.push(0x1b);
     }
     if is(Key::Return) {
@@ -311,10 +360,10 @@ enum Selected {
     Dropped,
 }
 
-/// Convert a [`Span`] to the `CellRun` that `slint!` generated in the calling crate.
+/// Convert a [`Span`] to the `CellRun` with its `CellPart`s that `slint!` generated in the calling crate.
 #[macro_export]
 macro_rules! cell_run {
-    ($run:ident, $span:expr) => {{
+    ($run:ident, $part:ident, $span:expr) => {{
         let span: $crate::Span = $span;
         let color = |rgb| slint::Color::from_argb_encoded(0xff00_0000 | rgb);
         $run {
@@ -326,6 +375,17 @@ macro_rules! cell_run {
             italic: span.paint.italic,
             underline: span.paint.underline,
             strike: span.paint.strike,
+            parts: match span.parts() {
+                [] => Default::default(),
+                parts => slint::ModelRc::new(slint::VecModel::from_iter(parts.iter().map(
+                    |&[x, y, width, height]| $part {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                ))),
+            },
             text: span.text.into(),
         }
     }};
@@ -395,6 +455,7 @@ impl Session {
                 cell: self.presses.at,
                 edge: 0,
                 shift: false,
+                shortcut: false,
                 control: false,
                 alt: false,
             };
@@ -623,7 +684,8 @@ impl Session {
         (start as i64, end as i64)
     }
 
-    /// Handle one mouse event in a viewport of `cols` columns. Ctrl+click opens a link.
+    /// Handle one mouse event in a viewport of `cols` columns. Ctrl+click (Cmd+click on a
+    /// Mac) opens a link.
     /// Otherwise a program that asked for the mouse gets it, unless Shift is held.
     pub fn mouse(&mut self, mouse: &Mouse, cols: usize) -> Act {
         use Button::{Left, Middle, Right};
@@ -632,7 +694,7 @@ impl Session {
                 self.presses.drag = None;
                 self.unselect();
                 self.presses.link = match mouse.button {
-                    Some(Left) if mouse.control => self.link(mouse.cell, cols),
+                    Some(Left) if mouse.shortcut => self.link(mouse.cell, cols),
                     _ => None,
                 };
                 if self.presses.link.is_some() {
@@ -827,7 +889,10 @@ impl Session {
             ui.set_cursor_column(-1);
         }
         ui.set_lines(model(self.lines().into_iter().map(|line| {
-            model(line.into_iter().map(|span| cell_run!(CellRun, span)))
+            model(
+                line.into_iter()
+                    .map(|span| cell_run!(CellRun, CellPart, span)),
+            )
         })));
         if let Some((anchor, extent)) = self.highlight() {
             ui.set_anchor(anchor);
@@ -890,7 +955,7 @@ pub fn mouse(
     button: i32,
     (col, row): (i32, i32),
     edge: i32,
-    (shift, control, alt): (bool, bool, bool),
+    (shift, shortcut, control, alt): (bool, bool, bool, bool),
 ) -> Mouse {
     Mouse {
         kind: match kind {
@@ -907,6 +972,7 @@ pub fn mouse(
         cell: (col as u16, row as u16),
         edge: edge as usize,
         shift,
+        shortcut,
         control,
         alt,
     }
@@ -966,9 +1032,15 @@ pub fn run(
     ui.on_mouse({
         let session = session.clone();
         let weak = ui.as_weak();
-        move |kind, button, col, row, edge, shift, control, alt| {
+        move |kind, button, col, row, edge, shift, shortcut, control, alt| {
             let ui = weak.unwrap();
-            let mouse = mouse(kind, button, (col, row), edge, (shift, control, alt));
+            let mouse = mouse(
+                kind,
+                button,
+                (col, row),
+                edge,
+                (shift, shortcut, control, alt),
+            );
             // Without a workspace there is no clipboard for the mouse and nothing opens links.
             if let Act::Select(anchor, extent) = session
                 .borrow_mut()
@@ -1118,10 +1190,16 @@ mod tests {
             (true, "B".into(), "\x1bB"),
             (false, Key::LeftArrow.into(), "\x1b[1;3D"),
         ] {
+            // On a Mac, Option writes characters.
+            let writes = mac && !text.starts_with(|c: char| c.is_control() || c > '\u{f6ff}');
+            let bytes = if writes { &bytes[1..] } else { bytes };
             event.modifiers.shift = shift;
             event.text = text;
             assert_eq!(key_bytes(&event, false), bytes.as_bytes());
         }
+        event.text = "@".into();
+        let typed: &[u8] = if mac { b"@" } else { b"\x1b@" };
+        assert_eq!(key_bytes(&event, false), typed);
     }
 
     /// A session of 20 x 5 cells that shows `text`, and what it does.
@@ -1140,7 +1218,7 @@ mod tests {
             button,
             (col, row),
             row * 20 + col,
-            (false, false, false),
+            (false, false, false, false),
         )
     }
 
@@ -1273,7 +1351,7 @@ mod tests {
         session.mouse(&at(0, 1, 1), 20);
         session.mouse(&at(2, 4, 2), 20);
         sent(&recording);
-        session.mouse(&mouse(1, 0, (9, 4), 0, (false, false, false)), 20);
+        session.mouse(&mouse(1, 0, (9, 4), 0, (false, false, false, false)), 20);
         assert_eq!(sent(&recording), "\x1b[<0;5;3m");
         session.mouse(&at(2, 5, 2), 20);
         assert_eq!(sent(&recording), "\x1b[<35;6;3M", "no button is held");

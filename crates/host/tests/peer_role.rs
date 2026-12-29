@@ -266,7 +266,8 @@ fn peer_hello_over_the_hello_limit_is_refused() {
     let session = peer.sessions.open(&s.daemon).unwrap();
     let mut c = Client::from_io(session.try_clone(), session.try_clone());
     let mut caps = vec!["agent.peer".to_string()];
-    caps.extend((0..2000).map(|i| format!("padding-{i:08}")));
+    // More than a local connection holds: the Host refuses it while the rest is still on its way.
+    caps.extend((0..20_000).map(|i| format!("padding-{i:08}")));
     assert!(serde_json::to_vec(&caps).unwrap().len() > PEER_HELLO_MAX);
     c.send(
         &ClientMsg::Hello(ottiri_protocol::msg::Hello {

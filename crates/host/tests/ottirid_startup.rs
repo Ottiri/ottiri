@@ -96,7 +96,8 @@ fn starts_one_isolated_daemon_and_ignores_inherited_overrides() {
     let fields: Vec<_> = identity.split_whitespace().collect();
     assert_eq!(fields.len(), 3, "{identity:?}");
     assert_eq!(fields[0], daemon.id().to_string());
-    let executable = fs::metadata(format!("/proc/{}/exe", daemon.id())).unwrap();
+    let executable =
+        fs::metadata(ottiri_platform::process::program(daemon.id() as i32).unwrap()).unwrap();
     assert_eq!(fields[1], executable.dev().to_string());
     assert_eq!(fields[2], executable.ino().to_string());
 

@@ -827,6 +827,8 @@ mod tests {
         drop(root);
     }
 
+    // A Mac refuses at once instead.
+    #[cfg(target_os = "linux")]
     #[test]
     fn full_unix_backlog_retries_eagain_only_until_deadline() {
         let (_root, socket, _listener) = fake_endpoint();

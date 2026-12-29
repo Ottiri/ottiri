@@ -9,11 +9,11 @@ use ottiri_hostlink::{
     CancelToken, DialError, Dialed, Dialer, HostConfig, HostError, HostHandle, HostStatus,
     LocalDialer, Manager, ManagerConfig, Observer, Routes, StatusKind, TermSink,
 };
+use ottiri_platform::local::Stream;
 use ottiri_protocol::msg::{OpenSpec, TerminalInfo};
 use serde_json::{Map, Value};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -273,7 +273,7 @@ impl Desk {
 /// Every connection a socket Desktop dialed/// Every connection a socket Desktop dialed, in order (clones of its end of the socket).
 #[derive(Default)]
 pub struct Tap {
-    streams: Mutex<Vec<UnixStream>>,
+    streams: Mutex<Vec<Stream>>,
     /// Per connection: set when the link's reader dropped its read half (its thread ended).
     readers_done: Mutex<Vec<Arc<AtomicBool>>>,
 }

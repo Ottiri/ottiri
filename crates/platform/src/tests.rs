@@ -253,3 +253,29 @@ fn the_shared_clock_keeps_pace() {
     assert!(passed >= 29_000_000, "{passed}");
     assert!(Duration::from_nanos(passed) <= most + Duration::from_millis(20));
 }
+
+/// Both sides wait for the other when one of them is shut down, at any moment of that wait.
+#[test]
+fn a_shutdown_ends_every_read_that_waits() {
+    let (done, ended) = std::sync::mpsc::channel();
+    for round in 0..20_000 {
+        let (ours, theirs) = local::pair().unwrap();
+        let readers = [&ours, &theirs].map(|side| {
+            let (mut side, done) = (side.try_clone().unwrap(), done.clone());
+            std::thread::spawn(move || {
+                let read = side.read(&mut [0]);
+                done.send(()).unwrap();
+                read
+            })
+        });
+        for _ in 0..round % 100 * 20 {
+            std::hint::spin_loop();
+        }
+        ours.shutdown(std::net::Shutdown::Both).unwrap();
+        for reader in readers {
+            let waited = ended.recv_timeout(Duration::from_secs(10));
+            waited.unwrap_or_else(|_| panic!("a read still waits in round {round}"));
+            drop(reader);
+        }
+    }
+}

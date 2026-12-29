@@ -12,7 +12,10 @@ import time
 
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import Desk, add_host, cell, folders, links, second_host
+from workspace import MAC, Desk, add_host, cell, folders, links, second_host
+
+# A file that says what to start.
+BAD = 'bad.command' if MAC else 'bad.desktop'
 
 
 class Opened:
@@ -39,7 +42,7 @@ def follow(desk, x, y):
 
 
 def clipboard(desk):
-    return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=desk.env, timeout=5, capture_output=True).stdout.decode()
+    return desk.copied().decode()
 
 
 def terminal(desk, tmp):
@@ -50,7 +53,7 @@ def terminal(desk, tmp):
     (here/'page.html').write_text('<p>page</p>\n')
     (here/'run.sh').write_text('#!/bin/sh\ntouch started\n')
     (here/'run.sh').chmod(0o755)
-    (here/'bad.desktop').write_text('[Desktop Entry]\nExec=touch started\n')
+    (here/BAD).write_text('[Desktop Entry]\nExec=touch started\n')
     deep = away/'-'.join(['a-long-name'] * 9)/'and-more'
     deep.mkdir(parents=True)
     (deep/'crop.png').write_bytes(b'picture')
@@ -103,7 +106,7 @@ def terminal(desk, tmp):
             assert opened.next('a path that the program broke') == long
         print('PASS: a path on two lines opens from both')
 
-        show(f'https://example.test/a.png\n{away}/none.png\n{away}\n{here}/bad.desktop\nand/or\n{here}/run.sh\n')
+        show(f'https://example.test/a.png\n{away}/none.png\n{away}\n{here}/{BAD}\nand/or\n{here}/run.sh\n')
         follow(desk, *cell(5, 0))
         assert opened.next('a web link') == 'https://example.test/a.png'
         for row, name in ((1, 'missing'), (2, 'folder'), (3, 'starter'), (4, 'words')):
@@ -202,7 +205,8 @@ def conversation(desk, tmp):
     (project/'src/main.rs').write_text('fn main() {}\n')
     (project/'notes.md').write_text('notes\n')
     (tmp/'crop.png').write_bytes(b'picture')
-    answer = ANSWER.format(file=tmp/'crop.png', words='many words about it ' * 6, more='').rstrip()
+    # The short name on a Mac too: the places of the links depend on its length.
+    answer = ANSWER.format(file=str(tmp/'crop.png').removeprefix('/private'), words='many words about it ' * 6, more='').rstrip()
     long = '\n\n'.join(f'Paragraph {number}. ' + 'It has some words. ' * (number * 7 % 40) for number in range(60))
     talks = Sessions(desk, project, {'the answer': answer, 'the long one': long}, {'lookaround': 'echo one; echo two'})
     opened = Opened(desk, tmp)
@@ -217,7 +221,7 @@ def conversation(desk, tmp):
     for x, y, target in ((719, 281, tmp/'crop.png'), (907, 282, project/'src/main.rs'), (1127, 281, project/'notes.md'),
                          (570, 426, project/'src/main.rs')):
         desk.click(x, y)
-        assert opened.next(f'the link at {x}, {y}') == str(target)
+        assert Path(opened.next(f'the link at {x}, {y}')).resolve() == target
     # This one is not there.
     desk.click(574, 475)
     opened.nothing('a missing file')
@@ -272,7 +276,7 @@ def main():
     parser.add_argument('part', choices=parts)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='ol-', dir='/tmp', ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix='ol-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             parts[args.part](desk, Path(tmp))

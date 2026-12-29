@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from pair import state_of, wait_for
-from workspace import Desk, folders
+from workspace import MAC, Desk, folders, program
 
 STAMP = re.compile(rb'@@OTTIRI-BUILD-V1:([0-9a-f]{12})(\+d\.[0-9a-f]{12})?:(\d{10})@@')
 
@@ -29,6 +29,9 @@ def build(source, target, commit, later):
             return found[0].replace(found[1], commit).replace(found[3], b'%d' % (int(found[3]) + later))
         (target/name).write_bytes(STAMP.sub(other, data))
         (target/name).chmod(0o755)
+        if MAC:
+            # The system ends a program at once whose bytes are not the signed ones.
+            sp.run(['codesign', '--force', '--sign', '-', str(target/name)], check=True, stderr=sp.DEVNULL)
     return target
 
 
@@ -40,14 +43,14 @@ def look(desk):
 def host_program(desk):
     try:
         pid = int((state_of(desk.profile/'home')/'run/daemon.endpoint').read_bytes().splitlines()[0])
-        return Path(os.readlink(f'/proc/{pid}/exe'))
+        return program(pid)
     except (OSError, IndexError, ValueError):
         return None
 
 
 def window_program(desk):
     try:
-        return Path(os.readlink(f'/proc/{desk.window.pid}/exe'))
+        return program(desk.window.pid)
     except OSError:
         return None
 
@@ -219,7 +222,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='og-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='og-', dir=Path('/tmp').resolve()) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             settings(desk)

@@ -9,7 +9,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 pub type Stream = std::os::unix::net::UnixStream;
+#[cfg(target_os = "macos")]
+pub use stream::Stream;
 pub type Listener = std::os::unix::net::UnixListener;
 
 /// The longest path of an endpoint, in bytes: 107 on Linux, 103 on macOS.
@@ -93,8 +96,9 @@ pub fn bind(path: &Path) -> io::Result<Listener> {
 }
 
 /// The next connection.
+#[cfg_attr(target_os = "linux", allow(clippy::useless_conversion))]
 pub fn accept(listener: &Listener) -> io::Result<Stream> {
-    listener.accept().map(|(stream, _)| stream)
+    listener.accept().map(|(stream, _)| stream.into())
 }
 
 /// Remove what an ended listener left.
@@ -106,8 +110,9 @@ pub fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Two ends of one connection within this process.
+#[cfg_attr(target_os = "linux", allow(clippy::useless_conversion))]
 pub fn pair() -> io::Result<(Stream, Stream)> {
-    Stream::pair()
+    std::os::unix::net::UnixStream::pair().map(|(one, other)| (one.into(), other.into()))
 }
 
 /// Connect to `path` before `deadline`. `TimedOut` after it.
@@ -247,6 +252,138 @@ fn ready(fd: &impl AsRawFd, events: libc::c_short, time: Duration) -> io::Result
             error if error.kind() == io::ErrorKind::Interrupted => Ok(false),
             error => Err(error),
         },
+    }
+}
+
+/// A socket that waits with `poll` and only then reads. A read of macOS that waits by itself
+/// can miss a `shutdown` at that moment, on either side, and then waits forever: with a timeout
+/// too, and whatever is shut down after it.
+#[cfg(target_os = "macos")]
+mod stream {
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    pub struct Stream {
+        socket: UnixStream,
+        /// How long a read waits, in ms, for all clones as with a socket. 0: as long as it takes.
+        /// The socket itself refuses a timeout once the other side has closed.
+        patience: Arc<AtomicU64>,
+    }
+
+    impl Stream {
+        pub fn try_clone(&self) -> io::Result<Self> {
+            Ok(Self {
+                socket: self.socket.try_clone()?,
+                patience: self.patience.clone(),
+            })
+        }
+
+        pub fn set_read_timeout(&self, time: Option<Duration>) -> io::Result<()> {
+            let ms = match time {
+                None => 0,
+                Some(Duration::ZERO) => return Err(io::ErrorKind::InvalidInput.into()),
+                Some(time) => time.as_millis().clamp(1, i32::MAX as u128) as u64,
+            };
+            self.patience.store(ms, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// What does not read is as it is with the socket.
+    impl std::ops::Deref for Stream {
+        type Target = UnixStream;
+        fn deref(&self) -> &UnixStream {
+            &self.socket
+        }
+    }
+
+    impl Read for &Stream {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let time = match self.patience.load(Ordering::Relaxed) {
+                0 => -1,
+                ms => ms as libc::c_int,
+            };
+            loop {
+                let mut poll = libc::pollfd {
+                    fd: self.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one initialized pollfd.
+                match unsafe { libc::poll(&mut poll, 1, time) } {
+                    0 => return Err(io::ErrorKind::WouldBlock.into()),
+                    1.. => {}
+                    _ => return Err(io::Error::last_os_error()),
+                }
+                let (at, size) = (buffer.as_mut_ptr().cast(), buffer.len());
+                // SAFETY: `at` is writable for `size` bytes.
+                let count = unsafe { libc::recv(self.as_raw_fd(), at, size, libc::MSG_DONTWAIT) };
+                if let Ok(count) = usize::try_from(count) {
+                    return Ok(count);
+                }
+                let error = io::Error::last_os_error();
+                // Another clone was faster.
+                if error.kind() != io::ErrorKind::WouldBlock {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    impl Read for Stream {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            (&*self).read(buffer)
+        }
+    }
+
+    impl Write for &Stream {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            (&self.socket).write(buffer)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Write for Stream {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            (&self.socket).write(buffer)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl From<UnixStream> for Stream {
+        fn from(socket: UnixStream) -> Self {
+            Self {
+                socket,
+                patience: Arc::default(),
+            }
+        }
+    }
+
+    impl From<OwnedFd> for Stream {
+        fn from(fd: OwnedFd) -> Self {
+            UnixStream::from(fd).into()
+        }
+    }
+
+    impl AsRawFd for Stream {
+        fn as_raw_fd(&self) -> RawFd {
+            self.socket.as_raw_fd()
+        }
+    }
+
+    impl AsFd for Stream {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.socket.as_fd()
+        }
     }
 }
 

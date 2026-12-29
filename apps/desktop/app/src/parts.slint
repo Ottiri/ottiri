@@ -19,6 +19,12 @@ export global Theme {
 }
 
 // Lucide outlines (ISC), as used by the prototype.
+// Slint's `control` is Ctrl, and Cmd on a Mac, where its `meta` is Ctrl.
+export global Shortcut {
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
+    out property <string> key: root.mac ? "Cmd" : "Ctrl";
+}
+
 export global Icons {
     out property <string> terminal: "M7 11l2-2-2-2M11 13h4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z";
     out property <string> laptop: "M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2zM20.054 15.987H3.946";

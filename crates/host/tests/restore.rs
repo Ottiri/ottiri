@@ -283,6 +283,24 @@ fn shell_with_job(c: &mut Client, t: Uuid, cwd: &std::path::Path, job: &str) -> 
     job
 }
 
+/// A command that sleeps. A Mac shows nobody the environment of its own programs, so that a
+/// `sleep` whose shell is gone cannot be told from a stranger's.
+fn nap() -> String {
+    if cfg!(target_os = "macos") {
+        let me = std::env::current_exe().unwrap();
+        format!("env NAP=1 '{}' --exact the_nap", me.display())
+    } else {
+        "sleep 5000".into()
+    }
+}
+
+#[test]
+fn the_nap() {
+    if std::env::var_os("NAP").is_some() {
+        std::thread::sleep(Duration::from_secs(5000));
+    }
+}
+
 /// A background job ends with its Host, also one that ignores the hangup, and the shell
 /// comes back.
 #[test]
@@ -325,7 +343,7 @@ fn a_background_job_that_survived_a_crash_is_ended() {
         &mut c,
         t,
         &h.project("app"),
-        "nohup sleep 5000 >/dev/null 2>&1",
+        &format!("nohup {} >/dev/null 2>&1", nap()),
     );
     let shell = h.state_json()["terminals"][0]["leader"]["pid"]
         .as_i64()
@@ -405,8 +423,8 @@ fn a_job_of_an_ended_shell_ends_with_the_host() {
     let t = Uuid::new_v4();
     let mut s = serve(&h, &f);
     let (mut c, _) = client(&h);
-    let job = "nohup sleep 5000 >/dev/null 2>&1";
-    let job = shell_with_job(&mut c, t, &h.project("app"), job);
+    let job = format!("nohup {} >/dev/null 2>&1", nap());
+    let job = shell_with_job(&mut c, t, &h.project("app"), &job);
     c.input(t, "exit\n");
     c.terminals_where(|l| l.iter().any(|i| i.exit_code.is_some()));
     assert!(alive(job));

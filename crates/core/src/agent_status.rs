@@ -2070,7 +2070,9 @@ mod tests {
         t.elapsed()
     }
 
-    /// The listener's backlog is full: the connect itself waits, within the deadline.
+    /// The listener's backlog is full: the connect itself waits, within the deadline. A Mac
+    /// refuses at once.
+    #[cfg(target_os = "linux")]
     #[test]
     fn event_client_deadline_covers_a_full_backlog() {
         use std::os::fd::AsRawFd;

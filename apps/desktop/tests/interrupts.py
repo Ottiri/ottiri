@@ -48,8 +48,7 @@ def interrupts(desk):
     works = begin('lookaround in the harbour', 'working')
     waits = begin('lighthouse in the fog', 'needs-you')
     # A shell is no work of an agent.
-    sp.run(desk.command + ['new', str(project), '/bin/sh'], env=desk.env | {'DISPLAY': ''}, timeout=20,
-           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    desk.new_shell(project)
     wait_for(lambda: len(reported(desk)) == 3, 'the shell', desk.window)
     newer = build(pair, desk.tmp/'newer', b'0123456789ab', 5000)
     host = desk.host_pid()
@@ -98,7 +97,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oi-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='oi-', dir=Path('/tmp').resolve()) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             interrupts(desk)
