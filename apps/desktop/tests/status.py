@@ -312,9 +312,10 @@ def stops_agent(host, size, agent, mark):
     time.sleep(1.5)
     assert host.status(id) == 'finished', (name, host.seen(id))
     host.sent(id, 'say this next', f'{name}: the next message', 4)
+    # The turn before is finished too: the message itself says that this is the next one.
+    said = wait_for(lambda: [line for line in host.conversation(id) if 'say this next' in line], f'{name}: the next message is kept', host.process)
     host.until(id, 'finished', f'{name}: the next turn')
-    said = [line for line in host.conversation(id) if 'say this next' in line]
-    assert said and not any('of two lines' in line and 'say this next' in line for line in said), name
+    assert not any('of two lines' in line and 'say this next' in line for line in said), name
 
     # The turn of the message before is over: a Stop that was meant for it does nothing.
     host.sent(id, 'slow again')
