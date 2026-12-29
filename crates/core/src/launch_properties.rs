@@ -1,7 +1,9 @@
 //! Properties of starting a Terminal that fixed bugs left behind.
 
 use super::*;
-use crate::testutil::{path_str, Fixture};
+#[cfg(unix)]
+use crate::testutil::path_str;
+use crate::testutil::Fixture;
 use proptest::prelude::*;
 
 fn agent() -> impl Strategy<Value = Option<String>> {
@@ -15,6 +17,13 @@ fn agent() -> impl Strategy<Value = Option<String>> {
     ]))
     .prop_map(|a| a.map(str::to_string))
 }
+
+/// The file that npm makes for it.
+const CLAUDE: &str = if cfg!(windows) {
+    "claude.cmd"
+} else {
+    "claude"
+};
 
 proptest! {
     /// Bug: a Terminal of a Host that runs without a terminal had no TERM: no colours, and
@@ -89,6 +98,7 @@ proptest! {
     /// Bug: a Claude Code session of a project opened through a link was not found, because Claude
     /// Code files it under the real folder, and the Terminal began a new one. It resumes by either
     /// path, and a session that is nowhere is new.
+    #[cfg(unix)]
     #[test]
     fn a_session_is_found_through_a_link(
         folder in "[a-zA-Z0-9._ ä-]{0,8}[a-z]", link in "[A-Z]{1,8}", real in any::<bool>(), exists in any::<bool>(),
@@ -111,12 +121,12 @@ proptest! {
     /// held a relative entry. Only a full path in PATH counts, and the first one that has it.
     #[test]
     fn an_opened_agent_runs_from_a_full_path(
-        entries in proptest::collection::vec((prop_oneof!["(/[a-c]{1,2}){1,2}", "(\\./)?[a-c]{0,2}", "\\.\\."], any::<bool>()), 0..8),
+        entries in proptest::collection::vec((prop_oneof![if cfg!(windows) { "C:(/[a-c]{1,2}){1,2}" } else { "(/[a-c]{1,2}){1,2}" }, "(\\./)?[a-c]{0,2}", "\\.\\."], any::<bool>()), 0..8),
     ) {
-        let has = |p: &Path| entries.iter().any(|(dir, has)| *has && Path::new(dir).join("claude") == p);
+        let has = |p: &Path| entries.iter().any(|(dir, has)| *has && Path::new(dir).join(CLAUDE) == p);
         let found = resolve_on_path("claude", entries.iter().map(|e| PathBuf::from(&e.0)), &has);
-        let want = entries.iter().map(|e| Path::new(&e.0)).filter(|d| d.starts_with("/"))
-            .map(|d| d.join("claude")).find(|p| has(p));
+        let want = entries.iter().map(|e| Path::new(&e.0)).filter(|d| d.is_absolute())
+            .map(|d| d.join(CLAUDE)).find(|p| has(p));
         prop_assert_eq!(found.ok().map(PathBuf::from), want);
     }
 }

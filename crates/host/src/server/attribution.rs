@@ -696,6 +696,7 @@ mod tests {
         assert!(!raw.contains("m68"));
         let plain = hex(&Sha256::digest(b"m68")[..16]);
         assert!(!raw.contains(&plain));
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();

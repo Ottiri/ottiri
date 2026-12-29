@@ -281,9 +281,9 @@ proptest! {
         let mut t = tracker("codex");
         if asked {
             // The question at the start was answered with keys that are no text.
-            t.on_question(true);
+            t.on_question(Some("a"));
             t.on_input(b"1");
-            t.on_question(false);
+            t.on_question(None);
         }
         t.on_empty_composer();
         let mut typed = false;
@@ -297,17 +297,18 @@ proptest! {
 
     /// Bug: nothing showed that an agent asks at its start whether to trust the folder, and the
     /// Host stopped looking when Codex drew its input first. It is asked until the question is
-    /// gone, whatever is typed, and the start is over only with a report of the agent.
+    /// gone, whatever is typed, another question counts anew, and the start is over only with a report of the agent.
     #[test]
     fn a_question_at_the_start_needs_an_answer_until_it_is_gone(
         agent in select(vec!["claude", "codex"]),
-        looks in prop::collection::vec(any::<bool>(), 1..10),
+        looks in prop::collection::vec(select(vec![None, Some("a"), Some("b")]), 1..10),
         key in select(vec![&b"1"[..], b"\r", b"\x1b", b"y", b"\x1b[B"]),
         at in any::<Index>(),
         report in select(vec![AgentStatus::Working, AgentStatus::Finished, AgentStatus::NeedsYou]),
     ) {
         let mut t = tracker(agent);
         let over = at.index(looks.len());
+        let mut before = None;
         for (i, shown) in looks.iter().enumerate() {
             if i == over {
                 t.on_event(report).unwrap();
@@ -319,8 +320,10 @@ proptest! {
                 prop_assert_eq!(t.status(), Some(report));
                 continue;
             }
-            prop_assert_eq!(t.status(), shown.then_some(AgentStatus::NeedsYou));
-            if *shown {
+            prop_assert_eq!(changed, *shown != before);
+            before = *shown;
+            prop_assert_eq!(t.status(), shown.map(|_| AgentStatus::NeedsYou));
+            if shown.is_some() {
                 prop_assert!(!t.on_input(key), "{key:?}");
                 prop_assert!(!t.on_interrupted() && !t.on_resumed());
             }
@@ -342,10 +345,17 @@ proptest! {
             ("StopFailure", "finished"),
             ("SessionEnd", "ended"),
         ] {
-            let command = v["hooks"][event][0]["hooks"][0]["command"].as_str();
-            prop_assert!(command.is_some(), "{event}");
-            let want = format!("{} event - {status} --stdin", posix_quote(&exe));
-            prop_assert_eq!(command.unwrap(), want, "{}", event);
+            let hook = &v["hooks"][event][0]["hooks"][0];
+            // Windows starts the program itself, elsewhere a shell does.
+            let (command, args) = match cfg!(windows) {
+                true => (exe.clone(), serde_json::json!(["event", "-", status, "--stdin"])),
+                false => {
+                    let line = format!("{} event - {status} --stdin", posix_quote(&exe));
+                    (line, serde_json::Value::Null)
+                }
+            };
+            prop_assert_eq!(hook["command"].as_str(), Some(&*command), "{}", event);
+            prop_assert_eq!(&hook["args"], &args, "{}", event);
         }
     }
 

@@ -402,6 +402,7 @@ mod tests {
         let list = vec![entry("/a"), entry("/b")];
         save_atomic(&path, &list).unwrap();
         assert_eq!(load(&path).unwrap().terminals, list);
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;

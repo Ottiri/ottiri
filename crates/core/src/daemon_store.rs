@@ -60,11 +60,11 @@ pub fn validate_daemon_store(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "daemon_store_properties.rs"]
 mod properties;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};

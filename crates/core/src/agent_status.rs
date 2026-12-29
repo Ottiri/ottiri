@@ -88,8 +88,8 @@ pub struct Tracker {
     osc: OscScanner,
     /// Something that Enter could send may be in Codex's composer.
     typed: bool,
-    /// Needs you because of the question at the agent's start, before any turn.
-    asking: bool,
+    /// Needs you because of this question at the agent's start, before any turn.
+    asking: Option<&'static str>,
     /// What Codex last said of itself.
     codex: Option<CodexState>,
     /// Codex said that it is done, and its `notify` did not report the turn yet.
@@ -106,7 +106,7 @@ impl Tracker {
             status: None,
             osc: OscScanner::default(),
             typed: false,
-            asking: false,
+            asking: None,
             codex: None,
             done: false,
             waits: false,
@@ -143,7 +143,7 @@ impl Tracker {
                 return Ok(false);
             }
         }
-        self.asking = false;
+        self.asking = None;
         self.done = false;
         // A question can come from a subagent that the agent waits for.
         self.waits &= s == AgentStatus::NeedsYou;
@@ -196,14 +196,18 @@ impl Tracker {
     /// Whether the agent's question at its start (does the user trust the folder?) is on the
     /// screen. It needs an answer; once it is gone, the agent is as it was before: started,
     /// with nothing to report. Changes nothing once the agent had a status of its own.
-    pub fn on_question(&mut self, shown: bool) -> bool {
+    pub fn on_question(&mut self, shown: Option<&'static str>) -> bool {
         match (shown, self.status) {
-            (true, None) if self.agent.is_some() => {
-                self.asking = true;
+            (Some(_), None) if self.agent.is_some() => {
+                self.asking = shown;
                 self.set(AgentStatus::NeedsYou)
             }
-            (false, Some(AgentStatus::NeedsYou)) if self.asking => {
-                self.asking = false;
+            // Another one right after it, with a text of its own.
+            (Some(_), Some(AgentStatus::NeedsYou)) if self.asking.is_some() => {
+                std::mem::replace(&mut self.asking, shown) != shown
+            }
+            (None, Some(AgentStatus::NeedsYou)) if self.asking.is_some() => {
+                self.asking = None;
                 self.typed = false;
                 self.status = None;
                 true
@@ -214,13 +218,13 @@ impl Tracker {
 
     /// Whether the agent reported something of its own: its start is over.
     pub fn started(&self) -> bool {
-        self.status.is_some() && !self.asking
+        self.status.is_some() && self.asking.is_none()
     }
 
     /// Claude Code's screen says that the turn was interrupted: the "No" of a permission
     /// question fires no hook.
     pub fn on_interrupted(&mut self) -> bool {
-        self.agent == Some(HookAgent::Claude) && !self.asking && self.interrupt()
+        self.agent == Some(HookAgent::Claude) && self.asking.is_none() && self.interrupt()
     }
 
     /// Claude Code's screen says that it works although the turn was interrupted (it went on with
@@ -228,7 +232,7 @@ impl Tracker {
     /// hook says either.
     pub fn on_resumed(&mut self) -> bool {
         self.agent == Some(HookAgent::Claude)
-            && !self.asking
+            && self.asking.is_none()
             && matches!(
                 self.status,
                 Some(AgentStatus::Finished | AgentStatus::NeedsYou)
@@ -272,7 +276,7 @@ impl Tracker {
         let Some(agent) = self.agent else {
             return false;
         };
-        if agent == HookAgent::Pi || self.asking {
+        if agent == HookAgent::Pi || self.asking.is_some() {
             return false;
         }
         let interrupt = data == b"\x1b" || data == b"\x03";
@@ -324,7 +328,7 @@ impl Tracker {
                         Some(AgentStatus::Working | AgentStatus::NeedsYou)
                     );
                     match state {
-                        _ if self.asking => {}
+                        _ if self.asking.is_some() => {}
                         CodexState::Working => {
                             self.set(AgentStatus::Working);
                         }
@@ -519,8 +523,13 @@ pub const CLAUDE_NEEDS_YOU_MATCHER: &str =
 
 /// One Claude Code hook entry running `exe` with `args`.
 ///
-/// A command string for the POSIX shell ([`hook_command`], [`link_only_command`]).
+/// A command string for the POSIX shell ([`hook_command`], [`link_only_command`]). On Windows
+/// the shell can be PowerShell or Git Bash, so Claude Code starts the program itself there.
 fn claude_hook_entry(exe: &Path, args: &[&str]) -> serde_json::Value {
+    if cfg!(windows) {
+        let exe = exe.to_string_lossy();
+        return serde_json::json!({ "type": "command", "command": exe, "args": args, "timeout": 5 });
+    }
     let mut cmd = posix_quote(&exe.to_string_lossy());
     for a in args {
         cmd.push(' ');
@@ -1219,6 +1228,7 @@ mod tests {
         assert_eq!(codex().on_event(Finished), Ok(true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pi_extension_is_private_atomic_and_byte_identical() {
         let dir = tempfile::tempdir().unwrap();
@@ -1363,29 +1373,30 @@ mod tests {
     #[test]
     fn a_question_at_the_start_needs_you_until_it_is_gone() {
         for mut t in [claude(), codex()] {
-            assert!(!t.on_question(false));
-            assert!(t.on_question(true));
-            assert!(!t.on_question(true));
+            assert!(!t.on_question(None));
+            assert!(t.on_question(Some("Trust?")));
+            assert!(!t.on_question(Some("Trust?")));
+            assert!(t.on_question(Some("Sandbox?")), "another question");
             assert_eq!((t.status(), t.started()), (Some(NeedsYou), false));
             for key in [&b"\r"[..], b"1", b"y", b"\x1b", b"\x1b[B"] {
                 assert!(!t.on_input(key), "{key:?}");
             }
             assert!(!t.on_interrupted());
-            assert!(t.on_question(false));
+            assert!(t.on_question(None));
             assert_eq!(t.status(), None);
             assert!(!t.on_input(b"\r"), "the answer is no prompt");
             // Once the agent reported something, its screen says no more about its start.
             t.on_event(Working).unwrap();
-            assert!(t.started() && !t.on_question(true) && !t.on_question(false));
+            assert!(t.started() && !t.on_question(Some("Trust?")) && !t.on_question(None));
             t.on_event(NeedsYou).unwrap();
-            assert!(!t.on_question(false));
+            assert!(!t.on_question(None));
             assert_eq!(t.status(), Some(NeedsYou));
         }
         let mut shell = Tracker::new(&LaunchSpec {
             shell_mode: Some("raw".into()),
             ..Default::default()
         });
-        assert!(!shell.on_question(true));
+        assert!(!shell.on_question(Some("Trust?")));
     }
 
     /// Only a turn that runs or waits for an answer can be interrupted, and only Claude Code's.
@@ -1545,7 +1556,7 @@ mod tests {
         assert!(!c.on_output(&says("working")));
         // The question at the start is not over because Codex is idle.
         let mut t = codex();
-        assert!(t.on_question(true));
+        assert!(t.on_question(Some("Trust?")));
         assert!(!t.on_output(&says("idle")) && !t.on_output(&says("working")));
         assert_eq!(t.status(), Some(NeedsYou));
     }
@@ -1650,7 +1661,17 @@ mod tests {
     fn claude_settings_json_golden() {
         let v: serde_json::Value =
             serde_json::from_str(&claude_settings_json(Path::new("/opt/ottiri/ottirid"))).unwrap();
-        let cmd = |s: &str| serde_json::json!([{"type":"command","command":format!("'/opt/ottiri/ottirid' event - {s} --stdin"),"timeout":5}]);
+        let hook = |args: &str| match cfg!(windows) {
+            true => {
+                let args: Vec<&str> = args.split(' ').collect();
+                serde_json::json!([{"type":"command","command":"/opt/ottiri/ottirid","args":args,"timeout":5}])
+            }
+            false => {
+                let command = format!("'/opt/ottiri/ottirid' {args}");
+                serde_json::json!([{"type":"command","command":command,"timeout":5}])
+            }
+        };
+        let cmd = |s: &str| hook(&format!("event - {s} --stdin"));
         assert_eq!(
             v,
             serde_json::json!({"hooks":{
@@ -1661,14 +1682,14 @@ mod tests {
                 "Stop":[{"hooks":cmd("finished")}],
                 "StopFailure":[{"hooks":cmd("finished")}],
                 "SessionEnd":[{"hooks":cmd("ended")}],
-                "SessionStart":[{"matcher":"resume|clear|fork","hooks":[{"type":"command",
-                    "command":"'/opt/ottiri/ottirid' event --link-only - --stdin","timeout":5}]}],
+                "SessionStart":[{"matcher":"resume|clear|fork","hooks":hook("event --link-only - --stdin")}],
             }})
         );
         // Only hooks: nothing else of the user's settings is overridden.
         assert_eq!(v.as_object().unwrap().len(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn posix_quote_survives_a_shell() {
         let out = std::process::Command::new("/bin/sh")
@@ -2016,6 +2037,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn event_main_unreachable_socket_exits_zero_fast() {
         let dir = tempfile::tempdir().unwrap();
@@ -2055,8 +2077,10 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     use std::time::Duration;
 
+    #[cfg(unix)]
     fn event_to(sock: &Path) -> Duration {
         let id = Uuid::new_v4();
         let t = std::time::Instant::now();
@@ -2103,6 +2127,7 @@ mod tests {
     }
 
     /// A peer that answers hello and then trickles other frames, never the `res`.
+    #[cfg(unix)]
     #[test]
     fn event_client_deadline_covers_a_trickling_peer() {
         use ottiri_protocol::msg::ServerMsg;

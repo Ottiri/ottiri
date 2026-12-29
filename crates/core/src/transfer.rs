@@ -326,7 +326,7 @@ impl Uploads {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_probe(mut self, probe: Probe) -> Self {
         self.probe = probe;
         self
@@ -1214,6 +1214,7 @@ mod tests {
         assert!(d.is_dir);
         assert_eq!(d.version, None);
         assert!(file_stat(&s(&fx.dir.path().join("nope")), false).is_err());
+        #[cfg(unix)]
         {
             let l = fx.dir.path().join("d/link");
             std::os::unix::fs::symlink(&f, &l).unwrap();
@@ -1244,6 +1245,7 @@ mod tests {
         assert!(file_read(&s(fx.dir.path()), 0, 5).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn fifos_are_refused_without_blocking() {
         let fx = Fixture::new();
@@ -1318,6 +1320,7 @@ mod tests {
         assert_eq!((t.size, t.version.clone()), (9, sha(b"abcdefghi")));
         assert_eq!(fs::read(dir.join("a.bin")).unwrap(), b"abcdefghi");
         assert!(parts_in(&dir).is_empty());
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(dir.join("a.bin"))
@@ -1467,6 +1470,7 @@ mod tests {
         assert_eq!(b.final_path, s(&dir.join("free.txt")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn replace_keeps_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -1489,6 +1493,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn replace_writes_through_symlink() {
         let fx = Fixture::new();
@@ -1515,6 +1520,7 @@ mod tests {
         assert!(parts_in(&fx.dir.path().join("repo")).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn retargeted_link_is_refused() {
         let fx = Fixture::new();
@@ -1695,6 +1701,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn part_file_is_private_and_create_new() {
         use std::os::unix::fs::PermissionsExt;
@@ -1727,6 +1734,7 @@ mod tests {
         assert_eq!(fs::read(&victim).unwrap(), b"safe");
     }
 
+    #[cfg(unix)]
     #[test]
     fn swapped_part_file_is_refused() {
         let fx = Fixture::new();
@@ -1747,6 +1755,7 @@ mod tests {
 
     /// The part is swapped for a symlink while the commit hashes the destination: the check
     /// right before the rename catches it.
+    #[cfg(unix)]
     #[test]
     fn part_swapped_during_conditional_commit_is_refused() {
         let fx = Fixture::new();
@@ -1775,6 +1784,7 @@ mod tests {
     }
 
     /// The local part is swapped for a symlink before the download publishes it.
+    #[cfg(unix)]
     #[test]
     fn part_swapped_during_download_is_refused() {
         let fx = Fixture::new();
@@ -1918,6 +1928,7 @@ mod tests {
         assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
         assert_eq!(seen.last(), Some(&(big.len() as u64, big.len() as u64)));
         assert!(parts_in(&fx.dir.path().join("local")).is_empty());
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(

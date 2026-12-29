@@ -39,11 +39,11 @@ pub fn prepare_shared_dir(dir: &Path) -> io::Result<()> {
     files::make_private(dir)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "state_root_properties.rs"]
 mod properties;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

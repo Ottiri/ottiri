@@ -52,12 +52,7 @@ fn cached_summary(
 
 /// Pi IDs are project-scoped: the project directory without trailing separators.
 pub fn project_key(cwd: &str) -> String {
-    let path = cwd.trim_end_matches('/');
-    if path.is_empty() && cwd.starts_with('/') {
-        "/".into()
-    } else {
-        path.to_string()
-    }
+    crate::paths::without_end(cwd).to_string()
 }
 
 // Check every component below a trusted base, not just the final file. Never descend into
@@ -157,7 +152,7 @@ pub fn list_pi_projects(ctx: &HostCtx) -> Vec<CodexProjectInfo> {
 /// `cwd` is the resolved path Pi works in; trailing separators are dropped as Node's
 /// `path.resolve` drops them.
 pub fn session_dir_name(cwd: &str) -> String {
-    let p = cwd.trim_end_matches('/');
+    let p = crate::paths::without_end(cwd);
     let p = p.strip_prefix('/').unwrap_or(p);
     format!("--{}--", p.replace(['/', '\\', ':'], "-"))
 }
@@ -1178,6 +1173,7 @@ mod tests {
         assert!(cache.lock().unwrap().keys().all(|p| p.is_absolute()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pi_summary_cache_never_bypasses_confinement() {
         use std::os::unix::fs::symlink;
@@ -1255,6 +1251,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn pi_discovery_uses_header_cwd_and_rejects_symlinks() {
         use std::os::unix::fs::symlink;
@@ -1288,6 +1285,12 @@ mod tests {
         assert_eq!(project_key("/Work/A/"), project_key("/Work/A"));
         assert_eq!(project_key("/"), "/");
         assert_ne!(project_key("//Work/A"), project_key("//work/a"));
+        if cfg!(windows) {
+            assert_eq!(project_key(r"C:\Work\"), r"C:\Work");
+            assert_eq!(project_key(r"C:\"), r"C:\");
+            assert_eq!(session_dir_name(r"C:\Work\a\"), "--C--Work-a--");
+            assert!(crate::paths::paths_equal(r"C:\Work\", "c:/work"));
+        }
     }
 
     #[test]
@@ -1348,6 +1351,7 @@ mod tests {
         ] {
             fx.write(path, content);
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(
             fx.home().join(".pi/agent/prompts"),
             project.join(".pi/prompts/link"),
@@ -1367,14 +1371,16 @@ mod tests {
             .unwrap();
         assert_eq!(global_instructions.items.len(), 1);
         assert_eq!(global_instructions.items[0].name, "AGENTS.override.md");
-        let path_key = |p: &Path| project_key(&p.to_string_lossy());
+        let path_key =
+            |p: PathBuf| project_key(&p.components().collect::<PathBuf>().to_string_lossy());
         assert_eq!(
-            project_key(&global_instructions.items[0].path),
-            path_key(&fx.home().join(".pi/agent/AGENTS.override.md"))
+            path_key(global_instructions.items[0].path.clone().into()),
+            path_key(fx.home().join(".pi/agent/AGENTS.override.md"))
         );
         assert!(items
             .iter()
-            .all(|i| project_key(&i.path) != path_key(&fx.home().join(".claude/CLAUDE.md"))));
+            .all(|i| path_key(i.path.clone().into())
+                != path_key(fx.home().join(".claude/CLAUDE.md"))));
         // The Project's file remains visible even when a case-insensitive volume
         // reports AGENTS.MD through the AGENTS.md spelling alias.
         let project_instruction =
@@ -1555,6 +1561,7 @@ mod tests {
         assert!(matches!(look(&fx, &cwd), PiLookup::Unknown(_)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pi_session_file_symlinks_cannot_be_told() {
         let fx = Fixture::new();
@@ -1587,6 +1594,7 @@ mod tests {
 
     /// Files Pi skips (empty, unreadable, a symlink, a cut first line) never hide a session
     /// that one regular file names; they only keep absence from being proven.
+    #[cfg(unix)]
     #[test]
     fn pi_unclear_files_matter_only_for_absence() {
         use std::os::unix::fs::PermissionsExt;
@@ -1617,6 +1625,7 @@ mod tests {
         assert!(matches!(look(&fx, &cwd), PiLookup::Unknown(_)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pi_session_file_finds_canonical_cwd_of_symlinked_project() {
         let fx = Fixture::new();

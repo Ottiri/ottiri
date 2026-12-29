@@ -817,6 +817,26 @@ fn a_trust_question_needs_attention_until_it_is_gone() {
     }
 }
 
+/// Bug: Codex on Windows asks how to set up its sandbox right after the folder was trusted, and the
+/// clients still showed the first question.
+#[test]
+fn a_second_question_at_the_start_has_its_own_text() {
+    let mut e = env();
+    let t = e.open("codex");
+    for (asks, text) in [
+        ("codex-0.175.0-windows-trust-100x30", "Trust this folder?"),
+        (
+            "codex-0.175.0-windows-sandbox-100x30",
+            "Set up the Codex agent sandbox",
+        ),
+    ] {
+        e.show(&t, asks);
+        let shows = |p: &PermissionPrompt| p.options.is_empty() && p.text.contains(text);
+        wait_prompt(&mut e.desk, &t, |p| p.is_some_and(shows));
+        settles(&mut e, &t, Some(AgentStatus::NeedsYou));
+    }
+}
+
 /// Codex shows its composer first and asks over it a moment later.
 #[test]
 fn a_trust_question_after_the_composer_needs_attention() {

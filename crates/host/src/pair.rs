@@ -845,8 +845,7 @@ mod tests {
     fn a_machine_in_a_ring_is_told_so_and_keeps_its_keys() {
         let t = tempfile::tempdir().unwrap();
         // A home only its user may write, whatever the umask of the shell is.
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        ottiri_platform::files::make_private(t.path()).unwrap();
         let paths = paths(&t);
         let store = Store::new(paths.ring_dir.clone());
         let keys = store.load_or_create_keys().unwrap();

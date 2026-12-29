@@ -89,10 +89,14 @@ pub(crate) fn agent(name: &str, session: Option<&str>) -> LaunchSpec {
     }
 }
 
+/// A folder that is there on every computer.
+pub(crate) const ROOT: &str = if cfg!(windows) { "C:\\" } else { "/" };
+
 pub(crate) fn shell() -> LaunchSpec {
     LaunchSpec {
         shell_mode: Some("raw".into()),
-        shell_command: Some("/bin/sh".into()),
+        // The usual one of Windows has no fixed place.
+        shell_command: cfg!(unix).then(|| "/bin/sh".into()),
         cwd: "/w".into(),
         ..Default::default()
     }

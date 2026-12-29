@@ -7,12 +7,12 @@ answers. No account, credential or remote service is used."""
 import argparse
 import base64
 import json
-import os
 from pathlib import Path
 import shutil
 import socket
 import struct
 import subprocess as sp
+import sys
 import tempfile
 import threading
 import time
@@ -20,6 +20,7 @@ import uuid
 from http.server import ThreadingHTTPServer
 
 from agents import KIND_JSON, Model, configure
+from endpoint import WINDOWS, installed, own_environment, reachable
 from pair import stop, wait_for
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
@@ -31,7 +32,7 @@ class Host:
 
     def __init__(self, tmp, daemon):
         self.tmp, self.said, self.printed, self.answers, self.count = tmp, {}, {}, {}, 0
-        self.sessions, self.since = {}, {}
+        self.sessions, self.since, self.background, self.info, self.links = {}, {}, {}, {}, []
         for name in ('home', 'runtime'):
             (tmp/name).mkdir(mode=0o700)
         self.trusted, self.unknown = tmp/'riverbank', tmp/'unknown'
@@ -40,25 +41,27 @@ class Host:
         sp.run(['git', 'init', '-q', str(self.unknown)], check=True)
         self.model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
         threading.Thread(target=self.model.serve_forever, daemon=True).start()
-        self.env = env = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH') if key in os.environ}
-        env |= {'HOME': str(tmp/'home'), 'XDG_RUNTIME_DIR': str(tmp/'runtime'), 'SHELL': '/bin/sh',
-                'LANG': 'C.UTF-8', 'OTTIRI_LOCAL_RELAY': '1'}
+        self.env = env = own_environment(tmp/'home') | {'XDG_RUNTIME_DIR': str(tmp/'runtime'), 'OTTIRI_LOCAL_RELAY': '1'}
         env |= configure(tmp/'home', self.trusted, self.model.server_port)
+        # Claude would look for a tool first; the model here cannot.
+        env['ENABLE_TOOL_SEARCH'] = 'false'
+        settings = tmp/'home/.claude/settings.json'
+        kept = json.loads(settings.read_text())
+        kept['permissions']['allow'] = ['mcp__ottiri']
+        settings.write_text(json.dumps(kept))
         # A name as Codex's own models have: the Host reads its composer only then.
         config = tmp/'home/.codex/config.toml'
         config.write_text(config.read_text().replace('model = "mock"', 'model = "mock-1"'))
         self.log = (tmp/'host.log').open('wb')
-        shutil.copy2(daemon, tmp/'ottirid')
-        self.serve(tmp/'ottirid')
+        self.program = installed(daemon, tmp)
+        self.serve(self.program)
 
     def serve(self, daemon):
         self.process = sp.Popen([str(daemon), '--user-shell-env', '--profile', str(self.tmp/'profile'), 'serve'],
                                 env=self.env, cwd=self.tmp, stdout=self.log, stderr=self.log)
         path = self.tmp/'profile/xdg/runtime/ottirid.sock'
-        wait_for(path.exists, 'the socket', self.process)
-        self.link = socket.socket(socket.AF_UNIX)
-        wait_for(lambda: self.link.connect_ex(str(path)) == 0, 'the Host', self.process)
-        self.send({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test', 'capabilities': []})
+        self.link = wait_for(lambda: reachable(path), 'the Host', self.process)
+        self.send({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test', 'capabilities': ['term.open-url']})
         threading.Thread(target=self.read, daemon=True).start()
 
     def send(self, message):
@@ -75,13 +78,18 @@ class Host:
                 continue
             message = json.loads(body)
             if message['t'] == 'terminals':
+                self.listed = {info['terminal'] for info in message['list']}
                 for info in message['list']:
                     self.since[info['terminal']] = info.get('statusAtMs')
                     self.sessions[info['terminal']] = info['spec'].get('sessionId')
+                    self.background[info['terminal']] = info.get('background')
+                    self.info[info['terminal']] = info
                     said = self.said.setdefault(info['terminal'], [])
                     now = info.get('agentStatus'), info.get('permissionPrompt')
                     if not said or said[-1] != now:
                         said.append(now)
+            elif message['t'] == 'term.open-url':
+                self.links.append(message['url'])
             elif message['t'] == 'res':
                 self.answers[message.get('id')] = message
 
@@ -152,7 +160,7 @@ class Host:
     def tool(self, name, **given):
         """Calls one of Ottiri's tools as the user."""
         call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': given}}
-        said = sp.run([str(self.tmp/'ottirid'), 'mcp', '--socket', str(self.tmp/'profile/xdg/runtime/ottirid.sock')], env=self.env,
+        said = sp.run([str(self.program), 'mcp', '--socket', str(self.tmp/'profile/xdg/runtime/ottirid.sock')], env=self.env,
                       input=json.dumps(call) + '\n', capture_output=True, text=True, timeout=60).stdout
         result = next(one for one in map(json.loads, said.splitlines()) if one.get('id') == 1)['result']
         assert not result['isError'], (name, given, result)
@@ -464,7 +472,7 @@ def completions(host, size):
             wait_for(lambda: host.status(id) != 'working', f'the end of {text}', host.process, seconds=8)
             prompt(f'the one after {text.split()[0][1:]}')
         if agent == 'claude':
-            host.sent(id, '/add-dir /tmp')
+            host.sent(id, f'/add-dir {host.tmp}')
             shows(b'Adding')
             time.sleep(1)
             host.keys(id, ESC)
@@ -527,8 +535,14 @@ def trusts(host, size):
         prompt = host.said[id][-1][1]
         assert prompt and not prompt['options'] and 'Trust this folder?' in prompt['text'], prompt
         host.keys(id, *yes)
+        if WINDOWS and agent == 'codex':
+            # It asks next how to set up its sandbox, once: as an administrator, or without.
+            sandbox = lambda: 'Set up the Codex agent sandbox' in ((host.said[id][-1][1] or {}).get('text') or '')
+            wait_for(sandbox, 'the question about the sandbox', host.process)
+            assert host.status(id) == 'needs-you', host.said[id]
+            host.keys(id, DOWN, ENTER)
         host.until(id, None, f'{agent} starts')
-        time.sleep(4)
+        time.sleep(6 if WINDOWS else 4)
         assert host.seen(id)[-1] is None and 'working' not in host.seen(id), (agent, host.seen(id))
         host.type(id, 'slow question')
         host.keys(id, ENTER)
@@ -709,7 +723,113 @@ def commands_codex(host, size):
     commands_agent(host, size, 'codex', '"type":"compacted"')
 
 
-PARTS = refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
+def background(host, size):
+    """What Claude leaves running: it works until a task is over, a server stays on, and nothing outlives the Terminal."""
+    id = host.start('claude', host.trusted, size)
+    shown = host.background
+
+    def turn(word):
+        host.submit(id, f'please {word}')
+        host.until(id, 'needs-you', f'the question about {word}')
+        host.keys(id, ENTER)
+
+    def alive():
+        with socket.socket() as probe:
+            return probe.connect_ex(('127.0.0.1', port)) == 0
+
+    turn('leave-a-task')
+    wait_for(lambda: shown.get(id), 'the task is shown', host.process)
+    assert shown[id] == {'works': True, 'label': 'make-something.py', 'more': 0}, shown[id]
+    host.until(id, 'finished', 'after the task', seconds=40)
+    assert 'finished' not in host.seen(id)[:-1], host.seen(id)
+    assert (host.trusted/'made-behind').exists(), 'finished before its task was'
+    # What it is called says nothing. Its port does.
+    turn('leave-a-server')
+    port = int(wait_for(lambda: (host.trusted/'port').exists() and (host.trusted/'port').read_text(), 'the port', host.process))
+    host.until(id, 'finished', 'with a server that stays on', seconds=60)
+    assert shown[id] == {'works': False, 'label': 'open-something.py', 'more': 0}, shown[id]
+    assert alive(), 'the server has ended'
+    host.ask({'t': 'term.close', 'terminal': id})
+    wait_for(lambda: not alive(), 'the server ends with its Terminal', host.process, seconds=20)
+    print(f'PASS: Claude waits for its tasks and not for its servers ({size[0]} columns)', flush=True)
+
+
+def tools_agent(host, size, agent):
+    """Ottiri's own tools know their agent, and a link that its programs open goes to the window."""
+    id = host.start(agent, host.trusted, size)
+
+    def turn(word):
+        since = len(Model.prompts)
+        host.submit(id, f'please {word} for {agent}')
+        wait_for(lambda: len(Model.prompts) > since, f'{agent} asks the model', host.process, seconds=20)
+        # A command can need a yes.
+        wait_for(lambda: host.status(id) in ('finished', 'needs-you'), f'{agent}: {word}', host.process, seconds=20)
+        if host.status(id) == 'needs-you':
+            # The hook comes before the question is on the screen.
+            time.sleep(1.5)
+            host.keys(id, ENTER)
+        host.until(id, 'finished', f'{agent} has done: {word}')
+
+    turn('who-am-i')
+    assert id in Model.asked, 'the tool does not know its Terminal'
+    turn('make-a-page')
+    artifacts = host.info[id].get('artifacts')
+    assert artifacts and artifacts[0]['title'] == 'The plan', artifacts
+    host.ask({'t': 'term.attended', 'terminals': [id], 'ttlMs': 60_000, 'attendant': str(uuid.uuid4())})
+    turn('open-a-link')
+    wait_for(lambda: LINK in host.links, f'the link of {agent}', host.process)
+    host.links.clear()
+    print(f'PASS: {agent} knows itself, makes an Artifact and opens a link ({size[0]} columns)', flush=True)
+
+
+LINK = 'https://example.com/a?b=1&c=%20d'
+
+
+def tools(host, size):
+    tools_agent(host, size, 'claude')
+
+
+def tools_codex(host, size):
+    tools_agent(host, size, 'codex')
+
+
+def tools_pi(host, size):
+    tools_agent(host, size, 'pi')
+
+
+def opens(host, size):
+    """An agent with Control opens another one, writes to it and closes it."""
+    if sys.platform == 'darwin':
+        return print('SKIP: a Mac names no person at the socket, so only the window can give Control')
+    id = host.start('claude', host.trusted, size)
+    host.ask({'t': 'term.rights', 'terminal': id, 'change': {'op': 'control', 'on': True}})
+
+    def turn(name, **given):
+        before, turns = set(host.info), len(host.said[id])
+        Model.commands = {'use-control': (f'ottiri_{name}', given)}
+        host.submit(id, f'please use-control to {name}')
+        wait_for(lambda: len(host.said[id]) > turns, name, host.process)
+        host.until(id, 'finished', f'{name} is done', seconds=60)
+        assert '\\"code\\"' not in Model.results[-1], (name, given, Model.results[-1])
+        return set(host.info) - before
+
+    for agent in 'claude', 'codex', 'pi':
+        # Pi takes no messages from Ottiri.
+        talks = agent != 'pi'
+        first = {'firstMessage': f'the first words for {agent}'} if talks else {}
+        other, = turn('open', project=str(host.trusted), agent=agent, **first)
+        for words in ('the first', 'more') if talks else ():
+            if words == 'more':
+                turn('send', target=other, text=f'more words for {agent}')
+            wait_for(lambda: any(f'{words} words for {agent}' in one for one in Model.prompts), f'{agent} gets {words} words',
+                     host.process, seconds=30)
+            host.until(other, 'finished', f'{agent} is done with {words}')
+        turn('close', terminal=other)
+        wait_for(lambda: other not in host.listed, f'{agent} is closed', host.process)
+    print(f'PASS: an agent opens others, writes to them and closes them ({size[0]} columns)', flush=True)
+
+
+PARTS = background, opens, tools, tools_codex, tools_pi, refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
 
 
 def main():
@@ -719,15 +839,35 @@ def main():
     parser.add_argument('--raw', type=Path, help='keep what the agents printed here')
     args = parser.parse_args()
     for size in (100, 30), (60, 40):
-        with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(prefix='o1-', dir=None if WINDOWS else Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
             host = Host(Path(tmp), args.daemon.resolve(strict=True))
-            Model.commands = {'run-it-long': 'for n in 1 2 3 4 5 6 7 8 9; do sleep 1; done; touch made-too-long', 'run-it': 'touch made-by-codex',
+            # Codex runs them in PowerShell on Windows.
+            count = 'sleep 9' if WINDOWS else 'for n in 1 2 3 4 5 6 7 8 9; do sleep 1; done'
+            python = Path(sys.executable).as_posix()
+            left = {'leave-a-task': 'make-something', 'leave-a-server': 'open-something'}
+            (host.trusted/'make-something.py').write_text('import time; time.sleep(12); open("made-behind", "w")')
+            (host.trusted/'open-something.py').write_text(
+                'import socket, time; it = socket.create_server(("127.0.0.1", 0)); '
+                'open("port", "w").write(str(it.getsockname()[1])); time.sleep(1000)')
+            page = host.trusted/'page'
+            page.mkdir()
+            (page/'index.html').write_text('<!doctype html><title>A plan</title><h1>Plan</h1>')
+            # As most programs open a link. PowerShell starts a quoted program with `&` only.
+            link = f'"{python}" -m webbrowser "{LINK}"'
+            commands = {'who-am-i': ('ottiri_whoami', {}),
+                              'make-a-page': ('ottiri_artifact_publish', {'path': str(page), 'title': 'The plan'}),
+                              'open-a-link for codex': f'& {link}' if WINDOWS else link,
+                              'open-a-link': ('ash', {'command': link, 'description': 'Open it'}),
+                              **{word: ('Bash', {'command': f'"{python}" {name}.py 2>/dev/null', 'description': 'Leave it',
+                                                 'run_in_background': True}) for word, name in left.items()},
+                              'run-it-long': f'{count}; touch made-too-long', 'run-it': 'touch made-by-codex',
                               **{f'run-long-{n}': f'sleep 6; touch made-long-{n}' for n in range(3)},
                               'new-file': ('Write', {'file_path': str(host.trusted/'never-made'), 'content': 'x'}),
                               'web-page': ('WebFetch', {'url': 'http://127.0.0.1:9/', 'prompt': 'x'})}
             try:
                 for part in PARTS:
                     if args.only in (None, part.__name__):
+                        Model.commands = dict(commands)
                         part(host, size)
             finally:
                 host.close(args.raw)

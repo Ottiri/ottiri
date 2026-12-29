@@ -1,10 +1,16 @@
 //! Properties of what only a person may change that fixed bugs left behind.
 
-use super::super::property_kit::{agent, bench, few, id, record};
+#[cfg(unix)]
+use super::super::property_kit::{agent, few, record};
+use super::super::property_kit::{bench, id};
+use super::super::terminal::spawn;
+#[cfg(unix)]
 use super::super::terminal::unresolved;
 use super::*;
+#[cfg(unix)]
 use proptest::prelude::*;
 
+#[cfg(unix)]
 proptest! {
     #![proptest_config(few(64))]
     /// Bug: an agent that spoke like the Ottiri app over the local socket, or through the bridge,
@@ -39,4 +45,28 @@ proptest! {
             prop_assert_eq!(asked.ok(), Some(inside));
         }
     }
+}
+
+/// The same with a program that really runs in a Terminal, on every system.
+#[test]
+fn a_program_in_a_running_terminal_is_no_person() {
+    let b = bench();
+    let spec = ottiri_core::launch::LaunchSpec {
+        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        shell_mode: Some("raw".into()),
+        ..Default::default()
+    };
+    let t = spawn(&b.d, id(0), spec, Default::default(), 80, 24, 0).unwrap();
+    let inside = t.info().pid;
+    let mut reg = b.d.reg.lock().unwrap();
+    reg.terminals.insert(id(0), t.clone());
+    let control = |pid| {
+        let change = RightsChange::Control { on: true };
+        check_change(&reg, Ingress::Local, pid, &change)
+    };
+    assert!(inside.is_some() && control(inside).is_err());
+    let ours = control(Some(std::process::id()));
+    assert_eq!(ours.is_ok(), !cfg!(target_os = "macos"), "{ours:?}");
+    drop(reg);
+    t.kill(std::time::Duration::ZERO);
 }

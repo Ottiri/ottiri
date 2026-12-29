@@ -995,6 +995,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn known_project_canonical_match() {
         let dir = tempfile::tempdir().unwrap();
@@ -1019,6 +1020,7 @@ pub(crate) mod tests {
         assert!(!known_project(&ctx2, &format!("{}x", s(&gone))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_storage_containment() {
         let dir = tempfile::tempdir().unwrap();
@@ -1146,6 +1148,7 @@ pub(crate) mod tests {
         assert!(check(Role::Mobile, &ctx, &desk).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn project_sessions_rule() {
         let dir = tempfile::tempdir().unwrap();
@@ -1197,6 +1200,7 @@ pub(crate) mod tests {
         assert_eq!(both(&cwd), Ok(()));
     }
 
+    #[cfg(unix)]
     fn call(method: &str, params: Value) -> ClientMsg {
         ClientMsg::Call {
             method: method.into(),
@@ -1330,8 +1334,7 @@ pub(crate) mod tests {
     pub(crate) fn daemon(dir: &Path) -> Arc<Daemon> {
         let paths = crate::paths::resolve(dir, None, None);
         // The Store refuses a home that others may write, which a loose umask makes of `dir`.
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        ottiri_platform::files::make_private(dir).unwrap();
         let ownership =
             match crate::server::ring::ownership::StoreOwnershipLease::acquire(&paths.ring_dir)
                 .unwrap()

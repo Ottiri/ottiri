@@ -143,7 +143,7 @@ mod tests {
             ottiri_core::files::save_dropped_file(&ctx, "aGk=".into(), "b.jpg".into()).unwrap();
         let drops = Drops::new(Duration::from_millis(200));
         let (typed, r) = drops.reserve(&ctx, std::slice::from_ref(&p)).unwrap();
-        let canon = std::fs::canonicalize(&p).unwrap();
+        let canon = ottiri_platform::files::canonical(&p).unwrap();
         // Typed as the agents read it.
         assert_eq!(typed, [typed_path(&canon.to_string_lossy()).unwrap()]);
         old(Path::new(&p));

@@ -2109,6 +2109,7 @@ mod tests {
             assert!(!complete_pending_reset(&store).unwrap(), "idempotent");
         }
     }
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     /// A Ring of another computer (version 1) that takes `daemon` in (version 2), then a phone
@@ -2214,6 +2215,7 @@ mod tests {
         ring.stop(ByeReason::quit());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stored_object_bounds_cover_histories_and_reject_each_sparse_oversize() {
         let temp = tempfile::tempdir().unwrap();
@@ -2249,6 +2251,7 @@ mod tests {
             ottiri_core::companion_policy::MAX_COMPANION_POLICY_JSON_BYTES
         );
     }
+    #[cfg(unix)]
     #[test]
     fn private_ring_file_size_bound_rejects_sparse_oversize_before_allocation() {
         let temp = tempfile::tempdir().unwrap();
@@ -2264,6 +2267,7 @@ mod tests {
         assert!(read_private(&path, PrivateRingFile::Keys).is_err());
         assert_eq!(fs::metadata(&path).unwrap().len(), length);
     }
+    #[cfg(unix)]
     #[test]
     fn private_files_refuse_symlinks_and_tighten_modes() {
         let t = tempfile::tempdir().unwrap();

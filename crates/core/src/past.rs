@@ -599,6 +599,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn project_sessions_skips_symlinks_and_bad_ids() {
         let fx = Fixture::new();
@@ -766,6 +767,7 @@ mod tests {
         assert_eq!(clip("abcdef", 3), "abc");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rename_index_is_confined() {
         let fx = Fixture::new();

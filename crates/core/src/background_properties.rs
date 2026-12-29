@@ -88,6 +88,7 @@ proptest! {
     fn a_server_left_running_is_no_work_however_it_is_started(
         server in select(vec![
             "npm run dev", "pnpm dev", "npx vite", "python3 -m http.server 8000",
+            "npm.cmd run dev", "python3.13 -m http.server", r"'C:\Program Files\Python\python.exe' -m http.server",
             "tail -f app.log", "docker compose up", "cargo watch -x check",
         ]),
         before in select(vec!["", "cd app && ", "npm ci; ", "PORT=3000 ", "nohup ", "timeout 60 "]),

@@ -153,23 +153,6 @@ fn start(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// Rows of `words`, each as full as it can be.
-fn wrap(words: &[String], cols: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    for word in words {
-        let row = rows.last_mut().unwrap();
-        if row.is_empty() {
-            row.push_str(word);
-        } else if width(row) + 1 + width(word) <= cols {
-            row.push(' ');
-            row.push_str(word);
-        } else {
-            rows.push(word.clone());
-        }
-    }
-    rows
-}
-
 /// Replace all below the composer of `f` with `rows`.
 fn below(m: &mut ScreenModel, f: &Framed, rows: &[String]) {
     assert!(rows.len() < usize::from(f.from.rows) - f.bottom, "no room");
@@ -449,14 +432,19 @@ proptest! {
     }
 
     /// Bug: Codex wraps the session's title in its status row on a narrow screen, writes the
-    /// effort `default` there, and the title can be a question. None of it was known, so a reply
-    /// waited for ever.
+    /// effort `default` there, and the title can be a question. The folder wraps too when it is
+    /// long, can hold spaces, and is written another way on Windows. None of it was known, so a
+    /// reply waited for ever.
     #[test]
     fn codex_status_row_is_known_with_any_title_and_effort(
         f in any_framed(HookAgent::Codex),
         model in "(gpt|GPT)-[1-9](\\.[0-9])?(-[A-Z][a-z]{2,6})?",
         effort in select(vec!["none", "minimal", "low", "medium", "high", "xhigh", "default"]),
-        dir in "[/~](/[a-z]{1,8}){1,3}",
+        dir in prop_oneof![
+            "[/~](/[a-z]{1,8}){1,3}",
+            "(/[a-z]{1,9}(-[a-z0-9]{1,9}){0,3}){2,5}( [a-z]{1,9}){0,3}(/[a-z]{1,9}){0,2}",
+            r"(C:|~|\\\\[a-z]{3})\\[A-Z][a-z]{1,9}( [a-z]{1,9}){0,2}(\\[a-z]{1,5}){0,3}(-[a-z]{1,9}){0,3}",
+        ],
         title in prop::collection::vec(plain_word(), 0..12),
         asks in any::<bool>(),
         typing in any::<bool>(),
@@ -473,10 +461,19 @@ proptest! {
                 words.last_mut().unwrap().push('?');
             }
         }
-        let rows = wrap(&words, cols - 2);
-        prop_assume!(rows.len() <= 3);
+        let mut rows = vec![String::new()];
+        for piece in words.join(" ").split_inclusive([' ', '-', '/']) {
+            let last = rows.last_mut().unwrap();
+            if width(last) + width(piece.trim_end()) > cols - 2 {
+                *last = last.trim_end().into();
+                rows.push(piece.into());
+            } else {
+                last.push_str(piece);
+            }
+        }
+        prop_assume!(rows.len() <= 6 && rows.iter().all(|row| width(row) <= cols - 2));
         // A question alone on its row says nothing about where it came from.
-        prop_assume!(!asks || rows.len() == 1 || rows[0].split(" · ").count() > 2);
+        prop_assume!(!asks || rows.len() == 1 || !rows[0].ends_with(" ·"));
         let mut rows: Vec<String> = rows.iter().map(|r| format!("  {r}")).collect();
         // A full row above the short warning: see the next one.
         prop_assume!(typing || width(rows.last().unwrap()) + 2 <= cols);
@@ -666,6 +663,7 @@ proptest! {
         command in "/[a-z]{2,10}( [a-z]{2,8}){0,2}",
         hint in prop::option::of("\\[[a-z]{2,8}\\]( [a-z<>]{2,8})?"),
         drawn in any::<bool>(),
+        parked in any::<bool>(),
         list in prop_oneof![
             Just(Vec::new()),
             Just(vec!["  No commands match \"/x\"".to_string()]),
@@ -693,7 +691,10 @@ proptest! {
         caret(&mut m, f.head, col);
         if drawn {
             m.feed(b"\x1b[?25l\x1b[7m \x1b[0m");
-            m.feed(format!("\x1b[{};{}H", f.head + 1, col + 1).as_bytes());
+            // The console of Windows leaves the hidden cursor elsewhere.
+            if !parked {
+                m.feed(format!("\x1b[{};{}H", f.head + 1, col + 1).as_bytes());
+            }
         }
         let ready = composer_on(HookAgent::Claude, &m);
         if closed {
@@ -716,6 +717,7 @@ proptest! {
         name in "@[a-z./]{1,60}",
         fill in any::<bool>(),
         drawn in any::<bool>(),
+        parked in any::<bool>(),
         closed in any::<bool>(),
     ) {
         let room = usize::from(f.from.cols) - 4;
@@ -747,9 +749,15 @@ proptest! {
         caret(&mut m, row, col);
         if full && closed {
             m.feed(b"\x1b[?25l");
+            if parked {
+                m.feed(if drawn { b"\x1b[7m \x1b[0m" } else { b"" });
+                m.feed(b"\x1b[999;999H");
+            }
         } else if drawn {
             m.feed(b"\x1b[?25l\x1b[7m \x1b[0m");
-            m.feed(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+            if !parked {
+                m.feed(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+            }
         }
         let got = composer_text_on(HookAgent::Claude, &m);
         prop_assert_eq!(got.as_deref(), closed.then_some(text.as_str()), "{}", shown(&m));
@@ -1041,49 +1049,52 @@ proptest! {
         }
     }
 
-    /// Bug: nothing said that an agent asks at its start whether to trust the folder. It asks only
-    /// while the question, its two answers with one focus, and its keys end the screen.
+    /// Bug: nothing said that an agent asks at its start whether to trust the folder, nor that Codex
+    /// asks on Windows how to set up its sandbox. It asks only while the question, its answers with
+    /// one focus, and its keys end the screen.
     #[test]
-    fn a_trust_question_is_seen_with_any_focus_and_only_at_the_end(
+    fn a_start_question_is_seen_with_any_focus_and_only_at_the_end(
         which in any::<Index>(),
         second in any::<bool>(),
         after in prop::option::of("[a-z]{2,9}( [a-z]{2,9}){0,2}"),
         twice in any::<bool>(),
         instead in any::<bool>(),
-        mac in any::<bool>(),
+        ctrl in select(vec!["^", "⌃", "ctrl+"]),
     ) {
-        let all = named(&["claude-2.1.358-trust-", "codex-0.175.0-trust-"]);
+        let all = named(&["claude-2.1.358-trust-", "codex-0.175.0-trust-", "codex-0.175.0-windows-"]);
         let from = all[which.index(all.len())];
         let mut m = from.screen();
-        // Bug: nobody heard of this question on a Mac, where Codex names the Ctrl key otherwise.
+        // Bug: nobody heard of this question on a Mac and on Windows, where Codex names the Ctrl
+        // key otherwise.
         let keys = m.rows().iter().position(|r| r.contains("^c quit"));
-        if let (true, Some(keys)) = (mac, keys) {
-            let named = m.rows()[keys].replace('^', "⌃");
+        if let Some(keys) = keys {
+            let named = m.rows()[keys].replace('^', ctrl);
             draw(&mut m, keys, &named);
         }
         let rows = m.rows();
-        prop_assert!(trust_question_on(from.agent, &m), "{}", shown(&m));
+        prop_assert!(start_question_on(from.agent, &m).is_some(), "{}", shown(&m));
         let is_answer = |r: &String| {
-            ["No, exit", "Yes, I trust this folder", "Trust and continue", "Back to Agent"]
-                .iter()
+            let trust = ["No, exit", "Yes, I trust this folder", "Trust and continue", "Back to Agent"];
+            let sandbox = ["Set up default", "Use non-admin", " Quit"];
+            trust.iter().chain(&sandbox)
                 .any(|a| r.contains(a))
         };
         let answers: Vec<usize> = (0..rows.len()).filter(|i| is_answer(&rows[*i])).collect();
-        prop_assert_eq!(answers.len(), 2, "{}", shown(&m));
+        prop_assert!(answers.len() >= 2, "{}", shown(&m));
         let mark = if from.agent == HookAgent::Claude { '❯' } else { '›' };
         for (k, at) in answers.iter().enumerate() {
             let label = rows[*at].trim_start_matches([' ', mark]);
-            let focus = (k == 1) == second || twice;
+            let focus = k == usize::from(second) || twice;
             let lead = if focus { mark } else { ' ' };
             draw(&mut m, *at, &format!(" {lead} {label}"));
         }
-        prop_assert_eq!(trust_question_on(from.agent, &m), !twice, "{}", shown(&m));
+        prop_assert_eq!(start_question_on(from.agent, &m).is_some(), !twice, "{}", shown(&m));
         if let Some(after) = after {
             let last = rows.iter().rposition(|r| !r.is_empty()).unwrap();
             let at = if instead { last } else { last + 1 };
             prop_assume!(at < rows.len());
             draw(&mut m, at, &format!("  {after}"));
-            prop_assert!(!trust_question_on(from.agent, &m), "{}", shown(&m));
+            prop_assert!(!start_question_on(from.agent, &m).is_some(), "{}", shown(&m));
         }
     }
 

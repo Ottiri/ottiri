@@ -169,6 +169,8 @@ def claude(desk, talks, project):
     talks.finished(id, 'hello')
     session = talks.info(id)['spec']['sessionId']
     file, = (desk.tmp/'home/.claude/projects').glob(f'*/{session}.jsonl')
+    # Claude can write its answer after it said that it has finished.
+    talks.until(lambda: '"type":"assistant"' in file.read_text(), 'the answer in the file of the session')
     tell(file, history(project))
     desk.says('Should I add a test for the export?')
     time.sleep(1)

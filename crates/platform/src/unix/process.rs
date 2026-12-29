@@ -210,6 +210,11 @@ fn started_with(pid: i32) -> io::Result<(Vec<OsString>, Vec<OsString>)> {
     Ok((own(words), own(environment)))
 }
 
+/// The environment for a new Terminal: that of this process.
+pub fn environment_for_terminals() -> Vec<(OsString, OsString)> {
+    std::env::vars_os().collect()
+}
+
 /// The short name of what `pid` runs, as a list of processes shows it.
 pub fn name(pid: i32) -> Option<String> {
     #[cfg(target_os = "linux")]

@@ -1,7 +1,7 @@
 //! Properties of the Daemon's list of Terminals that fixed bugs left behind.
 
 use super::super::outbox::Outbox;
-use super::super::property_kit::{agent, bench, few, id, list, record, shell};
+use super::super::property_kit::{agent, bench, few, id, list, record, shell, ROOT};
 use super::super::terminal::{ended, UNRESOLVED_EXIT};
 use super::*;
 use crate::server::TestHook;
@@ -187,7 +187,7 @@ fn a_stop_during_the_start_keeps_every_terminal() {
         let records: Vec<_> = (0..3)
             .map(|n| {
                 let mut s = shell();
-                s.cwd = "/".into();
+                s.cwd = ROOT.into();
                 record(id(n), s, Map::new())
             })
             .collect();
@@ -327,7 +327,7 @@ proptest! {
         let records: Vec<_> = all.iter().enumerate().map(|(n, (left, runs))| {
             let is_agent = !matches!(left, Left::Shell | Left::ShellClosing);
             let mut s = if is_agent { agent("claude", Some(&format!("s{n}"))) } else { shell() };
-            s.cwd = "/".into();
+            s.cwd = ROOT.into();
             let mut p = record(id(n), s, Map::new());
             // Never really started here: a living agent always has something left.
             let odd = *runs || *left == Left::Agent;
@@ -383,13 +383,14 @@ proptest! {
 
 /// A list of Terminals that cannot be read at a start is still there for the next one: the Host
 /// does not start, says which file it is, and saves nothing over it.
+#[cfg(unix)]
 #[test]
 fn a_list_that_cannot_be_read_is_not_replaced() {
     use std::os::unix::fs::PermissionsExt;
     let b = bench();
     let path = b.d.cfg.paths.state.clone();
     let mut s = agent("claude", Some("s1"));
-    s.cwd = "/".into();
+    s.cwd = ROOT.into();
     state::save_atomic_with(&path, &[record(id(0), s, Map::new())], &[]).unwrap();
     let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o000);

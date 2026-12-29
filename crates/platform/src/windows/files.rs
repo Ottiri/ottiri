@@ -210,12 +210,15 @@ pub fn make_usual(_: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// What the file of a program has after its name, in the order in which Windows looks.
+pub const PROGRAM_ENDS: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
+
 /// Whether `path` is a program that can be started.
 pub fn is_program(path: &Path) -> bool {
     let end = path.extension().and_then(|it| it.to_str());
     let starts = |end: &str| {
-        let ends = ["exe", "com", "cmd", "bat"];
-        ends.iter().any(|it| it.eq_ignore_ascii_case(end))
+        let mut ends = PROGRAM_ENDS.iter();
+        ends.any(|it| it[1..].eq_ignore_ascii_case(end))
     };
     end.is_some_and(starts) && path.is_file()
 }

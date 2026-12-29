@@ -19,7 +19,7 @@ use ottiri_core::background::Watch;
 use ottiri_core::launch::{relaunch_spec, LaunchSpec, RelaunchChange};
 use ottiri_core::prompt::{
     claude_refused_on, codex_nothing_typed_on, composer_empty_on, composer_images_on, composer_on,
-    composer_text_on, extract_styled, screen_tail, trust_question_on, ScreenModel,
+    composer_text_on, extract_styled, is_windows_path, screen_tail, start_question_on, ScreenModel,
 };
 use ottiri_core::terminal::state::{Leader, PersistedTerminal, ProcIdentity};
 use ottiri_protocol::agent_control::TerminalRights;
@@ -732,20 +732,23 @@ pub(crate) fn pasted_text(text: &str) -> std::borrow::Cow<'_, str> {
 /// How the path of a dropped file is typed: as it is when every character is one no agent
 /// reads specially (letters, digits, `/._-+,@:%=~`); otherwise in double quotes with `"` and
 /// `\` escaped by `\`. Claude Code strips the outer quotes and then the backslash escapes;
-/// Codex reads a pasted path as one shell word. `None` for a path with a control character
+/// Codex reads a pasted path as one shell word. In a path of Windows both leave `\` alone, and
+/// it cannot have a `"`. `None` for a path with a control character
 /// (ESC, a newline…), which is never typed.
 pub(crate) fn typed_path(path: &str) -> Option<String> {
     if path.chars().any(char::is_control) {
         return None;
     }
-    let plain = |c: char| c.is_alphanumeric() || "/._-+,@:%=~".contains(c);
+    let windows = is_windows_path(path);
+    let plain =
+        |c: char| c.is_alphanumeric() || "/._-+,@:%=~".contains(c) || (windows && c == '\\');
     if path.chars().all(plain) {
         return Some(path.to_string());
     }
     let mut q = String::with_capacity(path.len() + 2);
     q.push('"');
     for c in path.chars() {
-        if c == '"' || c == '\\' {
+        if !windows && (c == '"' || c == '\\') {
             q.push('\\');
         }
         q.push(c);
@@ -2082,8 +2085,8 @@ impl Terminal {
         }
     }
 
-    /// The prompt worker's look at the settled screen of an agent that starts: its question
-    /// whether to trust the folder needs an answer, and no hook reports it.
+    /// The prompt worker's look at the settled screen of an agent that starts: its questions
+    /// before it takes input (whether to trust the folder) need an answer, and no hook reports them.
     pub fn read_question(&self, d: &Daemon) {
         if !self.starting.load(Ordering::SeqCst) {
             return;
@@ -2094,7 +2097,7 @@ impl Terminal {
                 self.starting.store(false, Ordering::SeqCst);
                 return;
             };
-            trust_question_on(s.agent, &s.model)
+            start_question_on(s.agent, &s.model)
         };
         let changed = {
             let mut c = self.status.lock().unwrap();
@@ -2107,7 +2110,7 @@ impl Terminal {
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
-            if shown {
+            if shown.is_some() {
                 d.push.notify(self.id, self.run, AgentStatus::NeedsYou);
             }
         }
@@ -3056,7 +3059,7 @@ impl Terminal {
 
     /// Name a process that led this Terminal's session, or one still leading it (tests only,
     /// before the Terminal is shared).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_pid_for_test(self: &mut Arc<Self>, pid: u32, ended: bool) {
         let t = Arc::get_mut(self).expect("not shared yet");
         t.pid = Some(pid);
@@ -4933,6 +4936,8 @@ mod status_tests {
     /// the old Terminal after that (late input) is applied to it at the hand-over, and the
     /// attached Mobiles are told. The replacement is a real process: its PTY's size is read
     /// back.
+    // Every program that stays prints something at its start on Windows.
+    #[cfg(unix)]
     #[test]
     fn hand_over_applies_a_size_taken_while_the_replacement_started() {
         use super::super::outbox::{Out, PaceCfg};
@@ -4956,14 +4961,10 @@ mod status_tests {
             ended: None,
         };
         let prev = unresolved(&d, persisted());
-        let prog = dir.path().join("quiet");
-        std::fs::write(&prog, "#!/bin/sh\nexec sleep 100\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = LaunchSpec {
             cwd: dir.path().to_string_lossy().into_owned(),
             shell_mode: Some("raw".into()),
-            shell_command: Some(prog.to_string_lossy().into_owned()),
+            shell_command: Some("/bin/cat".into()),
             ..Default::default()
         };
         // Started at the size read before the late input.
@@ -5492,6 +5493,9 @@ mod status_tests {
                 "/home/$HOME/`x`;|&#*?[]<>(){}!/p.jpg",
                 Some("\"/home/$HOME/`x`;|&#*?[]<>(){}!/p.jpg\""),
             ),
+            (r"C:\Users\é\p.jpg", Some(r"C:\Users\é\p.jpg")),
+            (r"C:\a b\p.jpg", Some(r#""C:\a b\p.jpg""#)),
+            (r"\\nas\a&b\p.jpg", Some(r#""\\nas\a&b\p.jpg""#)),
             ("/home/a\x1b[201~/p.jpg", None),
             ("/home/a\nb/p.jpg", None),
             ("/home/a\rb/p.jpg", None),

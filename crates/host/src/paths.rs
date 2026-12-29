@@ -178,8 +178,10 @@ pub use ottiri_platform::local::check_path as check_endpoint;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+    #[cfg(unix)]
     #[test]
     fn xdg_preferred() {
         let p = resolve(Path::new("/h"), Some(Path::new("/r")), None);
@@ -201,20 +203,24 @@ mod tests {
         );
         // Whatever XDG says, the record is under the home.
         assert_eq!(resolve(home, None, None).endpoint, p.endpoint);
-        write_endpoint(&p.endpoint, std::process::id(), Path::new("/x/daemon.sock")).unwrap();
+        let socket = home.join("daemon.sock");
+        write_endpoint(&p.endpoint, std::process::id(), &socket).unwrap();
         assert_eq!(
             read_endpoint(&p.endpoint),
-            Some((std::process::id(), PathBuf::from("/x/daemon.sock")))
+            Some((std::process::id(), socket))
         );
-        let mode = fs::metadata(&p.endpoint).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&p.endpoint).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         // One starter at a time.
         let start = hold_exclusive(&start_path(home)).unwrap().unwrap();
         assert!(hold_exclusive(&start_path(home)).unwrap().is_none());
         drop(start);
         assert!(hold_exclusive(&start_path(home)).unwrap().is_some());
         // Removed only by its own pid.
-        write_endpoint(&p.endpoint, 999_999_999, Path::new("/x/daemon.sock")).unwrap();
+        write_endpoint(&p.endpoint, 999_999_999, &home.join("daemon.sock")).unwrap();
         remove_endpoint_of(&p.endpoint, 42);
         assert!(p.endpoint.exists());
         remove_endpoint_of(&p.endpoint, 999_999_999);
@@ -278,6 +284,7 @@ mod tests {
         assert_eq!(p.lock, PathBuf::from("/s/daemon.lock"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn private_dir_mode() {
         let t = tempfile::tempdir().unwrap();
@@ -302,6 +309,7 @@ mod tests {
         assert!(ensure_private_dir(&file).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_path_too_long() {
         let p = PathBuf::from(format!("/{}", "x".repeat(199)));
@@ -311,6 +319,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "paths_properties.rs"]
 mod properties;

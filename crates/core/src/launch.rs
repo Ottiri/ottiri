@@ -31,7 +31,8 @@ impl CommandPlan {
         #[cfg(windows)]
         {
             cmd.env_clear();
-            std::env::vars_os().for_each(|(name, value)| cmd.env(name, value));
+            let all = ottiri_platform::process::environment_for_terminals();
+            all.iter().for_each(|(name, value)| cmd.env(name, value));
         }
         for a in &self.args {
             cmd.arg(a);
@@ -504,7 +505,10 @@ fn resolve_on_path(
     path_entries
         .into_iter()
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(bin))
+        .flat_map(|dir| {
+            let ends = ottiri_platform::files::PROGRAM_ENDS.iter();
+            ends.map(move |end| dir.join(format!("{bin}{end}")))
+        })
         .find(|p| is_exec(p))
         .and_then(|p| p.to_str().map(str::to_string))
         .ok_or_else(|| {
@@ -512,9 +516,14 @@ fn resolve_on_path(
         })
 }
 
-/// [`resolve_on_path`] against this process's `PATH` (a Terminal inherits it).
-fn resolve_on_path_env(bin: &str) -> Result<String, String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+/// [`resolve_on_path`] against the `PATH` that a Terminal gets.
+pub(crate) fn resolve_on_path_env(bin: &str) -> Result<String, String> {
+    let all = ottiri_platform::process::environment_for_terminals();
+    let path = all.into_iter().find(|(name, _)| match cfg!(windows) {
+        true => name.eq_ignore_ascii_case("PATH"),
+        false => name == "PATH",
+    });
+    let path = path.map(|it| it.1).unwrap_or_default();
     resolve_on_path(
         bin,
         std::env::split_paths(&path),
@@ -740,7 +749,10 @@ mod tests {
         assert_builder(&plan);
 
         let default = plan_command(&ctx, &raw).unwrap();
-        let expected = "bash";
+        let expected = match cfg!(windows) {
+            true => ottiri_platform::process::usual_shell(),
+            false => "bash".into(),
+        };
         assert_eq!(default.program, expected);
         assert!(default.args.is_empty());
         assert_builder(&default);
@@ -1478,6 +1490,7 @@ mod tests {
 
     /// A Terminal started through a symlink: Claude Code keeps its sessions under the real
     /// directory's Project key, and the resume decision looks there too.
+    #[cfg(unix)]
     #[test]
     fn claude_session_under_the_real_directory_of_a_symlinked_cwd() {
         let fx = Fixture::new();
@@ -1775,11 +1788,24 @@ mod tests {
     /// its bare name.
     #[test]
     fn an_agent_opened_by_an_agent_runs_the_resolved_executable() {
-        let entries = ["", "relative", "/planted", "/opt/agents"].map(PathBuf::from);
-        let is_exec = |p: &Path| p.ends_with("claude") && p != Path::new("/planted/claude");
+        let file = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        };
+        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        let planted = root.join("planted").join(file);
+        let agents = root.join("agents");
+        let entries = [
+            PathBuf::new(),
+            "relative".into(),
+            root.join("planted"),
+            agents.clone(),
+        ];
+        let is_exec = |p: &Path| p.ends_with(file) && p != planted;
         assert_eq!(
             resolve_on_path("claude", entries.clone(), &is_exec),
-            Ok("/opt/agents/claude".into())
+            Ok(agents.join(file).to_string_lossy().into_owned())
         );
         assert!(resolve_on_path("codex", entries, &is_exec).is_err());
         let fx = Fixture::new();

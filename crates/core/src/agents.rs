@@ -22,21 +22,7 @@ pub fn detect_agent_binary(binary: String) -> Result<AgentBinaryProbe, String> {
     {
         return Err(format!("Unknown agent binary: {}", binary));
     }
-    use std::process::Command;
-
-    let mut lookup = Command::new("which");
-    lookup.arg(&binary);
-    // CREATE_NO_WINDOW
-
-    // `where` can return multiple matches (e.g. claude.cmd + claude.ps1) — the first line is
-    // the one PATH order would pick, same as what a terminal would run.
-    let path = lookup
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
-        .filter(|s| !s.is_empty());
+    let path = crate::launch::resolve_on_path_env(&binary).ok();
 
     let Some(path) = path else {
         return Ok(AgentBinaryProbe {
@@ -46,13 +32,8 @@ pub fn detect_agent_binary(binary: String) -> Result<AgentBinaryProbe, String> {
         });
     };
 
-    let mut ver_cmd = {
-        let mut c = Command::new(&binary);
-        c.arg("--version");
-        c
-    };
-
-    let version = ver_cmd
+    let version = std::process::Command::new(&path)
+        .arg("--version")
         .output()
         .ok()
         .filter(|o| o.status.success())

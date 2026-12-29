@@ -31,20 +31,11 @@ pub(in super::super) struct Master {
     // Before the console: closing that waits as long as somebody could still read its output.
     ends: Option<(File, File)>,
     console: Console,
-    #[cfg(test)]
-    size: std::cell::Cell<(u16, u16)>,
 }
 
 impl Master {
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        #[cfg(test)]
-        self.size.set((cols, rows));
         self.console.resize(cols, rows).map_err(|e| e.to_string())
-    }
-
-    #[cfg(test)]
-    pub fn size(&self) -> (u16, u16) {
-        self.size.get()
     }
 
     /// There are no jobs in the foreground: one Job holds everything.
@@ -73,8 +64,6 @@ pub(in super::super) fn start(
     let master = Master {
         ends: Some((input, output)),
         console,
-        #[cfg(test)]
-        size: (cols, rows).into(),
     };
     let job = Job::new().map_err(|e| format!("failed to make a Job: {e}"))?;
     let line = command.get_argv();

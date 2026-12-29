@@ -51,8 +51,8 @@ pub(crate) fn surface(cfg: &Config) -> Option<ottiri_core::AgentSurface> {
 /// The `BROWSER` helper script of this Daemon's Terminals, in the first of
 /// [`browser_dirs`] whose path can be `BROWSER` as it is (no whitespace, `:` or `%`, which
 /// `xdg-open` would split or substitute) and that is a private directory of this user.
-/// `None` (Terminals keep the `BROWSER` they inherit) without an event executable, off
-/// Unix, or when no such directory can be had.
+/// `None` (Terminals keep the `BROWSER` they inherit) without an event executable, or when no such
+/// directory can be had.
 pub(crate) fn browser(cfg: &Config) -> Option<std::path::PathBuf> {
     {
         use ottiri_core::open_url::{usable_as_browser, write_browser_script, BROWSER_SCRIPT};
@@ -70,6 +70,7 @@ pub(crate) fn browser(cfg: &Config) -> Option<std::path::PathBuf> {
             } else {
                 dir.join(BROWSER_SCRIPT)
             };
+            let path = path.with_extension(std::env::consts::EXE_EXTENSION);
             if !usable_as_browser(&path) {
                 why.push(format!("{} cannot be BROWSER", path.display()));
                 continue;
@@ -100,10 +101,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// Where the `BROWSER` helper may go, in order: next to the Claude Code hook settings, next
 /// to the socket (`$XDG_RUNTIME_DIR/ottiri` when set), then `/tmp/ottiri-browser-<uid>`
 /// (made 0700, refused unless it is this user's own directory): a home whose path has a
-/// space still gets the helper.
+/// space still gets the helper. On Windows it is a second name of the Host's program, with the
+/// rights of that file: not for the folder of the state, where every file must be private.
 pub(crate) fn browser_dirs(cfg: &Config) -> Vec<std::path::PathBuf> {
     let mut v = Vec::new();
-    if let Some(d) = cfg.paths.claude_hooks.parent() {
+    if let Some(d) = cfg.paths.claude_hooks.parent().filter(|_| cfg!(unix)) {
         v.push(d.to_path_buf());
     }
     if let Some(d) = cfg.paths.socket.parent() {
@@ -277,7 +279,7 @@ pub(crate) fn changed(d: &Daemon, t: &Terminal) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

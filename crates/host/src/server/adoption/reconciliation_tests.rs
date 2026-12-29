@@ -196,8 +196,16 @@ impl Fixture {
         } else {
             let desktop_dir = desktop_store(&profile);
             let registered = CompanionProfile::for_stores(
-                desktop_dir.canonicalize().unwrap().to_str().unwrap().into(),
-                store.dir.canonicalize().unwrap().to_str().unwrap().into(),
+                ottiri_platform::files::canonical(&desktop_dir)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .into(),
+                ottiri_platform::files::canonical(&store.dir)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .into(),
                 identity(&desktop, "desktop"),
                 identity(&daemon, "daemon"),
                 client.endpoint().to_str().unwrap().into(),
@@ -365,8 +373,16 @@ fn register_standalone_profile(f: &Fixture) {
     let store = Store::new(f.handle.d.cfg.paths.ring_dir.clone());
     let desktop_dir = desktop_store(&f.profile);
     let profile = CompanionProfile::for_stores(
-        desktop_dir.canonicalize().unwrap().to_str().unwrap().into(),
-        store.dir.canonicalize().unwrap().to_str().unwrap().into(),
+        ottiri_platform::files::canonical(&desktop_dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+        ottiri_platform::files::canonical(&store.dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
         identity(&f.desktop, "desktop"),
         identity(&f.daemon, "daemon"),
         f.client.endpoint().to_str().unwrap().into(),
@@ -1156,5 +1172,6 @@ fn ctrl_c_during_a_refusal_window_stays_cancelled() {
         matches!(result, Err(StandaloneCommandError::Unfinished { .. })),
         "{result:?}"
     );
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    // Windows takes 2 s to say that nothing listens at an address of this computer.
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }

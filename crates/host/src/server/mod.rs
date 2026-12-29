@@ -97,7 +97,11 @@ pub(crate) type ConnId = u64;
 /// mode keeps its own state in its profile, but runs the user's agents.
 fn agents_home(cfg: &Config) -> PathBuf {
     let home = ottiri_profile::shell_overrides()
-        .and_then(|overrides| overrides.iter().find(|(name, _)| name == "HOME"))
+        .and_then(|overrides| {
+            overrides
+                .iter()
+                .find(|(name, _)| name == ottiri_platform::HOME)
+        })
         .and_then(|(_, home)| home.clone());
     if let Some(home) = home {
         return home.into();

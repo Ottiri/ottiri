@@ -65,6 +65,7 @@ use super::terminal::{
 };
 use super::{registry::Daemon, TestPoint};
 use ottiri_core::chat::ChatAgent;
+use ottiri_core::prompt::is_windows_path;
 use ottiri_protocol::msg::{
     ReplyState, ReplyStatusEntry, ReturnReason, SUBMIT_NEEDS_YOU, SUBMIT_NO_NONBLOCK,
     SUBMIT_QUEUE_FULL, SUBMIT_QUEUE_MAX, SUBMIT_STUCK,
@@ -136,7 +137,7 @@ fn image_paths(line: &str) -> usize {
         let s = s.trim();
         let s = if quoted(s) { &s[1..s.len() - 1] } else { s };
         let s = s.to_ascii_lowercase();
-        s.starts_with(['/', '~'])
+        (s.starts_with(['/', '~']) || is_windows_path(&s))
             && [".png", ".jpg", ".jpeg", ".gif", ".webp"]
                 .iter()
                 .any(|end| s.ends_with(end))
@@ -146,7 +147,10 @@ fn image_paths(line: &str) -> usize {
     }
     let mut paths = 0;
     let mut from = 0;
-    let ends = line.match_indices(" /").map(|(i, _)| i);
+    let ends = line
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .filter(|i| line[i + 1..].starts_with('/') || is_windows_path(&line[i + 1..]));
     for end in ends.chain([line.len()]) {
         if !is_image(&line[from..end]) {
             return 0;
@@ -2266,6 +2270,8 @@ mod tests {
         assert!(shown("two\n/a/b.png\nend", "[Image #1] two\nend"));
         assert!(shown("/a/b.png\n\"/a/b c.JPG\"", "[Image #1] [Image #2]"));
         assert!(shown("/a/b.png /a/b\\ c.png", "[Image #1] [Image #2]"));
+        assert!(shown(r"C:\a b\c.png D:/a.png", "[Image #1] [Image #2]"));
+        assert!(shown(r#""\\nas\a b.png""#, "[Image #1]"));
         // One of them is no picture.
         assert!(shown("/a/b.png\n/a/c.png\nend", "[Image #1] /a/c.png end"));
         assert!(shown("/a/b.png\n/a/c.png\nend", "[Image #1] /a/b.png end"));
@@ -2709,6 +2715,7 @@ mod tests {
         });
         assert_eq!(r.known(T, id(1)), Some(returned(ReturnReason::Stuck)));
         assert_eq!(admit(&r, id(2), "b"), Err(REPLIES_DOWN.into()));
+        until("told", || !f.events().is_empty());
         assert_eq!(f.events(), vec![(id(1), returned(ReturnReason::Stuck))]);
     }
 

@@ -16,6 +16,12 @@ fn name() -> impl Strategy<Value = String> {
         "[abc]{1,2} -> [abc]{1,2}",
     ]
     .prop_map(|n| n.replace('/', "_"))
+    // Windows has no such names; and a name there does not differ by its case only.
+    .prop_filter("no name on Windows", |n| {
+        !cfg!(windows)
+            || !n.contains(|c: char| "\\:*?\"<>|".contains(c) || c.is_control() || c.is_uppercase())
+                && !n.ends_with([' ', '.'])
+    })
 }
 
 fn names(n: usize) -> impl Strategy<Value = Vec<String>> {
@@ -260,18 +266,14 @@ proptest! {
 /// The first of `reads` that changes the index of a repository in which git wants to note that
 /// a file has another time and the same text.
 fn wrote_the_index(reads: &[u8], age: u64) -> Option<u8> {
-    use std::os::unix::fs::MetadataExt;
     let fx = Fixture::new();
     let root = git_repo(&fx.home().join("repo"))?;
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
     fx.set_mtime(&root.join("README.md"), old);
     let index = || {
-        let m = fs::metadata(root.join(".git/index")).unwrap();
-        (
-            m.ino(),
-            m.mtime_nsec(),
-            fs::read(root.join(".git/index")).unwrap(),
-        )
+        let index = root.join(".git/index");
+        let as_file = ottiri_platform::files::fingerprint(&index).unwrap();
+        (as_file, fs::read(index).unwrap())
     };
     let before = index();
     let cwd = path_str(&root);

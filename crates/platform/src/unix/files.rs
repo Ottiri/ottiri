@@ -168,6 +168,9 @@ pub fn make_usual(file: &File) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(0o644))
 }
 
+/// What the file of a program has after its name.
+pub const PROGRAM_ENDS: &[&str] = &[""];
+
 /// Whether `path` is a program that can be started.
 pub fn is_program(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|it| it.is_file() && it.mode() & 0o111 != 0)

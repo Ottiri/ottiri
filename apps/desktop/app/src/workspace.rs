@@ -363,8 +363,10 @@ fn step(order: &[Key], active: Option<&Key>, by: i32) -> Option<Key> {
 
 /// `~` as a shell on this computer reads it.
 fn at_home(path: &str) -> String {
-    match (path.strip_prefix('~'), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => home + rest,
+    match (path.strip_prefix('~'), std::env::var(ottiri_platform::HOME)) {
+        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            home + rest
+        }
         _ => path.to_owned(),
     }
 }
@@ -2395,7 +2397,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     }
     // The name of the entry in the app menu: docks and window lists find name and icon by it.
     slint::set_xdg_app_id("ottiri").context("naming the window")?;
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = std::env::var_os(ottiri_platform::HOME) {
         let aliases = ottiri_hostlink::ssh_config::list_hosts(Path::new(&home));
         ui.set_ssh_aliases(model(
             aliases.iter().take(5).map(|alias| label(alias).into()),

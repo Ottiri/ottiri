@@ -230,6 +230,8 @@ impl PromptCell {
             text_only: false,
         });
         self.spent = None;
+        // The text of the question before it.
+        self.current.take_if(|c| c.fingerprint.is_none());
         self.gen += 1;
     }
 

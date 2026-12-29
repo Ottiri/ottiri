@@ -664,9 +664,9 @@ def mouse(desk):
     desk.submit('pasted-large.png')
     desk.xd('sleep', '2')
     desk.shot('large-image')
-    wait_for((project/'pasted-large.png').exists, 'the pasted large image', desk.window)
-    time.sleep(.5)
     large = (desk.tmp/'large.png').read_bytes()
+    copy = project/'pasted-large.png'
+    wait_for(lambda: copy.exists() and copy.stat().st_size >= len(large), 'the pasted large image', desk.window)
     assert len(large) > 6_000_000 and (project/'pasted-large.png').read_bytes() == large
     if not MAC:
         again = sp.run(['xclip', '-selection', 'clipboard', '-t', 'image/png', '-o'], env=desk.env, timeout=10, capture_output=True)

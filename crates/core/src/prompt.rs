@@ -165,12 +165,20 @@ impl ScreenModel {
     }
 
     /// Where the caret shows: the terminal's own, or the one Claude Code 2.1.358 draws itself, an
-    /// inverse cell where it leaves the hidden cursor.
+    /// inverse cell where it leaves the hidden cursor. The console of Windows puts that cursor
+    /// elsewhere: the caret is then the only inverse cell of the screen.
     fn drawn_caret(&self) -> Option<(u16, u16)> {
         let screen = self.parser.screen();
         let (row, col) = screen.cursor_position();
-        let drawn = || screen.cell(row, col).is_some_and(vt100::Cell::inverse);
-        (!screen.hide_cursor() || drawn()).then_some((row, col))
+        let inverse = |row, col| screen.cell(row, col).is_some_and(vt100::Cell::inverse);
+        if !screen.hide_cursor() || inverse(row, col) {
+            return Some((row, col));
+        }
+        let (rows, cols) = screen.size();
+        let mut all = (0..rows)
+            .flat_map(|row| (0..cols).map(move |col| (row, col)))
+            .filter(|(row, col)| inverse(*row, *col));
+        all.next().filter(|_| all.next().is_none())
     }
 
     /// The caret (row, column) when Claude Code's input is one slash command, with its arguments or
@@ -229,16 +237,27 @@ impl ScreenModel {
     pub fn caret_past_blank(&self) -> Option<usize> {
         let screen = self.parser.screen();
         let (_, cols) = screen.size();
-        // Claude Code wraps the blank after a full row: it leaves the cursor at the start of an
-        // empty row and draws no caret there.
-        let (row, col) = screen.cursor_position();
         let ends = self.row_ends();
         let end = |row: u16| ends.get(usize::from(row)).copied();
-        if col == 2 && row > 0 && end(row) == Some(0) && end(row - 1) == Some(usize::from(cols) - 2)
+        let full = |row: u16| end(row) == Some(usize::from(cols) - 2) && end(row + 1) == Some(0);
+        // Claude Code wraps the blank after a full row: it leaves the cursor at the start of an
+        // empty row, mostly without a caret there.
+        let drawn = self.drawn_caret();
+        for (row, col) in [Some(screen.cursor_position()), drawn]
+            .into_iter()
+            .flatten()
         {
-            return Some(usize::from(row) - 1);
+            if col == 2 && row > 0 && full(row - 1) {
+                return Some(usize::from(row) - 1);
+            }
         }
-        let (row, col) = self.drawn_caret()?;
+        let Some((row, col)) = drawn else {
+            // The console of Windows puts that cursor elsewhere: the empty row ends the input.
+            let shown = self.rows();
+            let rule = shown.iter().rposition(|row| is_rule(row.trim_end()))?;
+            let row = rule.checked_sub(2)?;
+            return full(row as u16).then_some(row);
+        };
         let cell = |c: u16| screen.cell(row, c);
         let filled = |c: u16| cell(c).is_some_and(|x| x.has_contents() && x.contents() != " ");
         if col < 2 || filled(col - 1) || (col..cols).any(filled) {
@@ -1810,18 +1829,18 @@ fn codex_warning_cut_at(row: &str, end: Option<&usize>, cols: usize) -> bool {
 }
 
 /// How many rows Codex's status row takes from `r[at]` (`None`: it does not start there).
-/// One, or up to [`CODEX_STATUS_ROWS_MAX`] when Codex wrapped its thread title at a word on
-/// a phone's narrow screen, as recorded (`codex-0.174.0-composer-working-60x40`:
+/// One, or some more ([`CODEX_STATUS_ROWS_MAX`]) when Codex wrapped its directory or its thread title
+/// ([`codex_wrapped`]) on a narrow screen, as recorded (`codex-0.174.0-composer-working-60x40`:
 /// `GPT-6-Luna low · /tmp/…/proj · Run busy.sh` / `and wait`; live at 60×40:
-/// `… · /tmp/…/proj ·` / `Reply with ready`). What Codex wraps is only the last part, the
-/// title, so a wrap is read only:
-/// - after a first row that is a status row with its directory whole (`<model> <effort> ·
-///   <directory>`, then ` · ` and the title's start, or a bare ` ·` when the title's first
+/// `… · /tmp/…/proj ·` / `Reply with ready`). A wrap is read only:
+/// - after a first row that is a status row (`<model> <effort> · <directory>`, or the start of
+///   the directory, then ` · ` and the title's start, or a bare ` ·` when the title's first
 ///   word did not fit);
 /// - over rows indented like it, each a real wrap in the grid's real width (`g.cols`, from
 ///   the screen model, and the cells the row above fills, `g.ends`: its next word did not
 ///   fit), plain text (not a Codex hint row, a question, an option or a key hint:
-///   [`is_status_line`]) with no ` · ` (it would be another part);
+///   [`is_status_line`]) with no ` · ` (it would be another part) but the one that ends the
+///   directory;
 /// - and only when Codex's hint row follows right below (`← for agents · …`, `tab to queue
 ///   message`, `⚠ 1 warning · f2 to view`), as in every recording: a heading or a picker's
 ///   text below a status row (`Select a workspace to continue`) is not followed by one. Codex
@@ -1839,22 +1858,41 @@ fn codex_status_rows(r: &[&str], head: usize, at: usize, g: Grid) -> Option<usiz
     }
     let base = first.trim_end();
     let base = base.strip_suffix(" ·").unwrap_or(base);
-    if !is_codex_status_row(base) || g.cols == 0 {
+    // The whole directory can be on the next row.
+    let bare = base != first.trim_end()
+        && !base.contains(" · ")
+        && is_codex_status_row(&format!("{base} · /"));
+    if !(bare || is_codex_status_row(base)) || g.cols == 0 {
         return None;
     }
     let indent = first.chars().take_while(|c| *c == ' ').count();
     // A title that began on the first row may be a question, as the first prompt was.
-    let titled = first.split(" · ").count() > 2;
-    let mut n = 1;
-    while n < CODEX_STATUS_ROWS_MAX {
+    let mut titled = first.split(" · ").count() > 2;
+    // The directory so far, while it can go on.
+    let open = bare || !titled && base == first.trim_end();
+    let mut folder = open.then(|| first.trim_end().to_string());
+    let (mut n, mut most) = (1, CODEX_STATUS_ROWS_MAX);
+    while n < most {
         let Some(row) = r.get(at + n) else { break };
         let lead = row.chars().take_while(|c| *c == ' ').count();
-        let word = row.trim().split(' ').next().unwrap_or("");
         let above = g.ends.get(at + n - 1).copied().unwrap_or(usize::MAX);
-        let wrapped = !word.is_empty()
-            && lead == indent
-            && above.saturating_add(1 + word.chars().count()) > g.cols
-            && !row.contains(" · ")
+        // The separator goes to the next row when the directory fills this one.
+        let (end, title) = match format!(" {}", row.trim()).split_once(" ·") {
+            Some((end, title)) => (end.trim().to_string(), Some(title.trim().to_string())),
+            None => (row.trim().to_string(), None),
+        };
+        let longer = folder.as_ref().map(|start| {
+            let joined = end.is_empty() || start.ends_with(['-', '/']);
+            let gap = if joined { "" } else { " " };
+            format!("{start}{gap}{end}")
+        });
+        let goes_on = longer.as_deref().is_some_and(is_codex_status_row);
+        titled |= goes_on && title.is_some();
+        let wrapped = lead == indent
+            && codex_wrapped(r[at + n - 1], above, row, g.cols)
+            && title
+                .as_ref()
+                .is_none_or(|title| goes_on && !title.contains(" · "))
             && !is_composer_footer(HookAgent::Codex, row)
             && is_status_line(if titled {
                 row.trim_end().trim_end_matches('?')
@@ -1864,6 +1902,10 @@ fn codex_status_rows(r: &[&str], head: usize, at: usize, g: Grid) -> Option<usiz
         if !wrapped {
             break;
         }
+        if goes_on {
+            most = (n + CODEX_STATUS_ROWS_MAX).min(2 * CODEX_STATUS_ROWS_MAX);
+        }
+        folder = longer.filter(|_| goes_on && title.is_none());
         n += 1;
     }
     let hint = r.get(at + n).is_some_and(|row| {
@@ -1880,16 +1922,27 @@ fn codex_title_wraps(r: &[&str], at: usize, g: Grid) -> bool {
     let Some(row) = r.get(at + 1) else {
         return false;
     };
-    let word = row.trim().split(' ').next().unwrap_or("");
     let above = g.ends.get(at).copied().unwrap_or(usize::MAX);
     let warning = at + 2 == r.len() && codex_warning_cut_at(row, g.ends.get(at + 1), g.cols);
-    !word.is_empty()
-        && !warning
+    !warning
         && !is_composer_footer(HookAgent::Codex, row)
-        && above.saturating_add(1 + word.chars().count()) > g.cols
+        && codex_wrapped(r[at], above, row, g.cols)
 }
 
-/// The most rows Codex's status row is read across when it wraps.
+/// Whether Codex moved the start of `row` down because it did not fit into `above`, which
+/// fills `end` cells. It breaks at a space, and after a `-` or a `/` inside a word.
+fn codex_wrapped(above: &str, end: usize, row: &str, cols: usize) -> bool {
+    let row = row.trim();
+    let piece = row
+        .split_inclusive(['-', '/', ' '])
+        .next()
+        .unwrap_or("")
+        .trim_end();
+    let gap = usize::from(!above.trim_end().ends_with(['-', '/']));
+    !piece.is_empty() && end.saturating_add(gap + piece.chars().count()) > cols
+}
+
+/// The most rows that the title in Codex's status row is read across, and the directory before it.
 const CODEX_STATUS_ROWS_MAX: usize = 3;
 
 /// Codex's status row under its framed composer (0.174), as recorded:
@@ -1912,8 +1965,30 @@ fn is_codex_status_row(row: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
         && EFFORTS.contains(&effort)
-        && parts[1].trim().starts_with(['/', '~'])
-        && !parts[1].contains(char::is_whitespace)
+        && is_shown_folder(parts[1].trim())
+}
+
+/// Whether `text` starts as an absolute path of Windows: `C:\…`, `C:/…` or `\\server\…`.
+pub fn is_windows_path(text: &str) -> bool {
+    match text.as_bytes() {
+        [b'\\', b'\\', ..] => true,
+        [drive, b':', b'\\' | b'/', ..] => drive.is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
+/// A directory as Codex shows it: absolute (also `C:\…` and `\\server\…`) or home-relative.
+/// One with spaces must be deeper than `/one`, which could be a command and its description.
+fn is_shown_folder(text: &str) -> bool {
+    let first = text.split(char::is_whitespace).next().unwrap_or("");
+    let rooted = first.starts_with('/') && first.matches('/').count() > 1;
+    match first == text {
+        true => text.starts_with(['/', '~']) || is_windows_path(text),
+        false => {
+            (rooted || first.starts_with("~/") || first.starts_with(r"~\"))
+                || is_windows_path(first)
+        }
+    }
 }
 
 /// A row between Claude Code's input box and its own footer row: the user's status line
@@ -2182,51 +2257,80 @@ pub fn codex_nothing_typed_on(m: &ScreenModel) -> bool {
     !m.pending() && composer_empty_on(HookAgent::Codex, m)
 }
 
-/// Whether the screen is `agent`'s question at its start whether to trust the folder, and
-/// nothing else: the question, both answers with the focus on one of them, and as the last
-/// row the dialog's own keys (Claude Code 2.1.358, codex-cli 0.175).
-pub fn trust_question_on(agent: HookAgent, m: &ScreenModel) -> bool {
+/// The questions that an agent asks at its start, each with its answers and, as the last row,
+/// the dialog's own keys (Claude Code 2.1.358, codex-cli 0.175): whether to trust the folder,
+/// and on Windows how Codex shall set up its sandbox.
+const START_QUESTIONS: &[(HookAgent, &str, &[&str], &str)] = &[
+    (
+        HookAgent::Claude,
+        "Trust this folder?",
+        &["No, exit", "Yes, I trust this folder"],
+        "enter to confirm · esc to cancel",
+    ),
+    (
+        HookAgent::Codex,
+        "Trust this folder? Codex can ",
+        &["Trust and continue", "Back to Agent Command Center"],
+        "enter continue · esc back · ^c quit",
+    ),
+    (
+        HookAgent::Codex,
+        "Set up the Codex agent sandbox to protect ",
+        &[
+            "Set up default sandbox (requires Administrator permissions)",
+            "Use non-admin sandbox (higher risk if prompt injected)",
+            "Quit",
+        ],
+        "enter select · esc back",
+    ),
+];
+
+/// The question that `agent` asks at its start ([`START_QUESTIONS`]) when the screen is that and
+/// nothing else: the question, its answers with the focus on one of them, and its keys.
+pub fn start_question_on(agent: HookAgent, m: &ScreenModel) -> Option<&'static str> {
     let rows = m.rows();
     let rows: Vec<&str> = rows
         .iter()
         .map(|r| r.trim())
         .filter(|r| !r.is_empty())
         .collect();
-    let (question, answers, keys): (_, [&str; 2], _) = match agent {
-        HookAgent::Claude => (
-            "Trust this folder?",
-            ["No, exit", "Yes, I trust this folder"],
-            "enter to confirm · esc to cancel",
-        ),
-        HookAgent::Codex => (
-            "Trust this folder? Codex can ",
-            ["Trust and continue", "Back to Agent Command Center"],
-            "enter continue · esc back · ^c quit",
-        ),
-        HookAgent::Pi => return false,
+    let (last, above) = rows.split_last().filter(|_| !m.pending())?;
+    // Codex writes ⌃ on a Mac and ctrl+ on Windows.
+    let last = last.replace('⌃', "^").replace("ctrl+", "^");
+    let asked = |(of, question, answers, keys): &(HookAgent, &str, &[&str], &str)| {
+        let asks = |row: &&&str| match of {
+            HookAgent::Claude => **row == *question,
+            _ => row.starts_with(question),
+        };
+        *of == agent
+            && last.eq_ignore_ascii_case(keys)
+            && above.iter().filter(asks).count() == 1
+            && one_focused(agent, above, answers)
     };
-    let asks = |row: &&str| match agent {
-        HookAgent::Claude => **row == *question,
-        _ => row.starts_with(question),
-    };
-    let Some((last, above)) = rows.split_last() else {
-        return false;
-    };
-    if m.pending()
-        // Codex writes ⌃ on a Mac.
-        || !last.replace('⌃', "^").eq_ignore_ascii_case(keys)
-        || above.iter().filter(|r| asks(r)).count() != 1
-    {
-        return false;
-    }
+    let found = START_QUESTIONS.iter().find(|it| asked(it))?;
+    Some(found.1)
+}
+
+/// Whether `rows` end with `answers`, each maybe wrapped, and one of them has the focus.
+fn one_focused(agent: HookAgent, mut rows: &[&str], answers: &[&str]) -> bool {
     let mut focused = 0;
-    let mut answer = |row: &str, label: &str| {
-        let bare = row.trim_start_matches(|c| is_marker(agent, c)).trim_start();
-        focused += usize::from(bare.len() < row.len());
-        bare.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ' ')) == label
-    };
-    let n = above.len();
-    n > 2 && answer(above[n - 2], answers[0]) && answer(above[n - 1], answers[1]) && focused == 1
+    for answer in answers.iter().rev() {
+        let found = (1..=3.min(rows.len())).find_map(|n| {
+            let (above, shown) = rows.split_at(rows.len() - n);
+            let shown = shown.join(" ");
+            let bare = shown
+                .trim_start_matches(|c| is_marker(agent, c))
+                .trim_start();
+            let label = bare.trim_start_matches(|c: char| c.is_ascii_digit() || ". ".contains(c));
+            (label == *answer).then_some((above, bare.len() < shown.len()))
+        });
+        let Some((above, focus)) = found else {
+            return false;
+        };
+        rows = above;
+        focused += usize::from(focus);
+    }
+    focused == 1
 }
 
 /// The cell a recognised composer's input starts at: its head row, and the column after
@@ -3731,7 +3835,12 @@ $ ";
             is("/clear")
         );
         assert_eq!(screen("", &format!("{command}{caret}"), 10), is("/clear"));
-        // Drawn as text or as part of the command, two colours, the caret elsewhere or unknown.
+        // The console of Windows leaves the hidden cursor elsewhere.
+        assert_eq!(
+            screen("", &format!("{command}{caret}{hint}"), 30),
+            is("/clear")
+        );
+        // Drawn as text or as part of the command, two colours, the caret unknown.
         for (input, col) in [
             (format!("{command}{caret}[name]"), 10),
             (format!("{command}{caret}\x1b[34m[name]\x1b[39m"), 10),
@@ -3739,7 +3848,7 @@ $ ";
                 format!("{command}{caret}\x1b[37m[na\x1b[35mme]\x1b[39m"),
                 10,
             ),
-            (format!("{command}{caret}{hint}"), 11),
+            (format!("{command}{caret}{hint}{caret}"), 30),
             (format!("{command} {hint}"), 10),
         ] {
             assert_eq!(screen("", &input, col), is("/clear  [name]"), "{input:?}");

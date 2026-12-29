@@ -1095,6 +1095,7 @@ mod tests {
         assert_eq!(s.model, "gpt-6-luna");
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_meta_in_reads_first_line_confined() {
         let dir = tempfile::tempdir().unwrap();

@@ -393,7 +393,7 @@ mod native {
             Ok(stream)
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
@@ -421,6 +421,11 @@ mod native {
             let stale = UnixListener::bind(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             drop(stale);
+            // A program that another test starts at this moment holds a copy for an instant.
+            let until = Instant::now() + IO;
+            while std::os::unix::net::UnixStream::connect(&path).is_ok() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let server = serve(path.clone(), |value: String, _| value).unwrap();
             assert_eq!(
                 exchange::<_, String>(&path, &"replaced stale").unwrap(),

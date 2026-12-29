@@ -1,6 +1,9 @@
 //! The owned Pi extension (`src/pi_status.js`) driven by `pi_status_harness.mjs` with a fake
 //! Pi package and a fake hook client. Skipped (with a note) where `node` is not on `PATH`.
 
+// The fake hook client is a script.
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;

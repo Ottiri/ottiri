@@ -5,7 +5,7 @@ use ottiri_core::agent_status::HookAgent;
 use ottiri_core::prompt::{
     claude_refused_on, codex_nothing_typed_on, composer, composer_at, composer_empty_on,
     composer_images, composer_images_on, composer_on, composer_text, composer_text_at,
-    composer_text_on, extract, extract_styled, screen_tail, trust_question_on, Found, ScreenModel,
+    composer_text_on, extract, extract_styled, screen_tail, start_question_on, Found, ScreenModel,
 };
 use serde_json::Value;
 use std::fs;
@@ -579,7 +579,7 @@ fn the_screen_tells_a_refusal_a_trust_question_and_an_empty_composer() {
             for agent in [HookAgent::Claude, HookAgent::Codex, HookAgent::Pi] {
                 let asks = on("question") && agent == fx.agent;
                 assert_eq!(
-                    trust_question_on(agent, &m),
+                    start_question_on(agent, &m).is_some(),
                     asks,
                     "{} as {agent:?}",
                     fx.name
@@ -591,7 +591,7 @@ fn the_screen_tells_a_refusal_a_trust_question_and_an_empty_composer() {
             }
         }
     }
-    assert_eq!(told, 2 * 14);
+    assert_eq!(told, 2 * 18);
 }
 
 /// A trust question in a transcript, or answered, is not the agent's question.
@@ -604,9 +604,9 @@ fn only_the_agents_own_trust_question_counts() {
         "\x1b[9;2H \x1b[10;2H ",
     ] {
         let mut m = fx.model();
-        assert!(trust_question_on(fx.agent, &m));
+        assert!(start_question_on(fx.agent, &m).is_some());
         m.feed(b"\x1b[13;1H");
         m.feed(more.as_bytes());
-        assert!(!trust_question_on(fx.agent, &m), "{more:?}");
+        assert!(!start_question_on(fx.agent, &m).is_some(), "{more:?}");
     }
 }

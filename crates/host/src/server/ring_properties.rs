@@ -14,6 +14,7 @@ use ottiri_protocol::ring::{b64, testing, SignedRoster};
 use proptest::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::OnceLock;
 
@@ -302,6 +303,7 @@ proptest! {
 
     /// Bug: a file of the Store that was far too large was read whole, and one that others could
     /// read stayed so. A link, a folder or a pipe under its name is never followed.
+    #[cfg(unix)]
     #[test]
     fn a_private_file_is_read_only_as_one(
         what in 0usize..8, kind in 0usize..5, over in 0u64..3, mode in 0u32..0o100,

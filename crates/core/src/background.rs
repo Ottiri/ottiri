@@ -284,7 +284,18 @@ fn bare(words: Vec<String>) -> Vec<String> {
         let assigns = first.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         });
-        let program = first.rsplit('/').next().unwrap_or_default().to_string();
+        let program = file_name(first);
+        // Windows knows a program with its ending too.
+        let short = [".exe", ".cmd"]
+            .iter()
+            .find_map(|end| program.strip_suffix(end));
+        let program = short.unwrap_or(program);
+        // `python3.13` is the same as `python3`.
+        let version = program.strip_prefix("python3.");
+        let program = match version.is_some_and(|it| it.parse::<u8>().is_ok()) {
+            true => "python3".to_string(),
+            false => program.to_string(),
+        };
         let keyword = matches!(
             program.as_str(),
             "do" | "then" | "else" | "while" | "until" | "if" | "!" | "{" | "}" | "done" | "fi"
@@ -321,6 +332,11 @@ fn bare(words: Vec<String>) -> Vec<String> {
             return words;
         }
     }
+}
+
+/// The last part of a path as any system writes it.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 /// Programs that run others or a script: the name after them says what runs.
@@ -387,7 +403,9 @@ pub fn stays_on(line: &str) -> bool {
         "watch" | "watchexec" | "entr" | "nodemon" | "live-server" | "http-server" | "serve"
         | "uvicorn" | "gunicorn" | "ngrok" | "caddy" => !has(&["--version", "--help"]),
         "cargo" => what == "watch",
-        "python" | "python3" => has(&["http.server"]) || has(&["runserver"]) || has(&["uvicorn"]),
+        "python" | "python3" | "py" => {
+            has(&["http.server"]) || has(&["runserver"]) || has(&["uvicorn"])
+        }
         "flask" => what == "run",
         "rails" => matches!(what, "server" | "s"),
         "php" => short('S'),
@@ -414,7 +432,7 @@ pub fn stays_on(line: &str) -> bool {
 /// Whether the command line of a process is a test run's.
 pub fn test_run<S: AsRef<str>>(argv: &[S]) -> bool {
     argv.iter().take(6).any(|w| {
-        let name = w.as_ref().rsplit('/').next().unwrap_or_default();
+        let name = file_name(w.as_ref());
         name.split(|c: char| !c.is_ascii_alphanumeric())
             .any(|part| {
                 matches!(
@@ -501,12 +519,12 @@ fn named(line: &str) -> Option<String> {
     // A script says more than what reads it.
     if matches!(
         program,
-        "sh" | "bash" | "zsh" | "python" | "python3" | "node" | "ruby" | "perl"
+        "sh" | "bash" | "zsh" | "python" | "python3" | "py" | "node" | "ruby" | "perl"
     ) {
-        if program.starts_with("python") && next == Some("-m") {
+        if program.starts_with("py") && next == Some("-m") {
             next = rest.next();
         }
-        let script = next.and_then(|w| w.rsplit('/').next());
+        let script = next.map(file_name);
         let script = script.filter(|w| plain(w, 32));
         return Some(script.unwrap_or(program).to_string());
     }

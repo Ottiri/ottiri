@@ -1793,6 +1793,7 @@ mod tests {
             st.file.mobiles.insert(b.0, reg(b.1, 2));
         }
         p.inner.save().unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(t.path().join("ring").join("push.json"))

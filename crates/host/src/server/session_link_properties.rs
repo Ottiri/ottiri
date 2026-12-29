@@ -50,6 +50,7 @@ fn put(b: &Bench, codex: bool, n: usize, there: There) {
         There::Directory => std::fs::create_dir(&path).unwrap(),
         There::Symlink => {
             std::fs::write(home.join("real"), body).unwrap();
+            #[cfg(unix)]
             std::os::unix::fs::symlink(home.join("real"), &path).unwrap();
         }
         _ => std::fs::write(&path, body).unwrap(),
@@ -86,7 +87,7 @@ proptest! {
         codex: bool,
         there in prop::sample::select(vec![
             There::Session, There::Session, There::Session, There::Nothing, There::Directory,
-            There::Symlink, There::Other, There::Elsewhere, There::Subagent,
+            if cfg!(unix) { There::Symlink } else { There::Nothing }, There::Other, There::Elsewhere, There::Subagent,
         ]),
         from_elsewhere in prop::bool::weighted(0.15), held in prop::bool::weighted(0.15),
         frozen in prop::bool::weighted(0.1), broken in prop::bool::weighted(0.1),

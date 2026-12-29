@@ -30,7 +30,7 @@ const RING_LOCK: &str = ".host.ring.lock";
 const ENROLLMENT_HEADER: &str = "ottiri-enrollment-v1\n";
 const SHELL_MODE_HEADER: &[u8] = b"ottiri-shell-mode-v1\n";
 const SHELL_PATH_VARIABLES: [&str; 6] = [
-    "HOME",
+    ottiri_platform::HOME,
     "XDG_RUNTIME_DIR",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -38,7 +38,7 @@ const SHELL_PATH_VARIABLES: [&str; 6] = [
     "XDG_STATE_HOME",
 ];
 const SHELL_RESTORED_VARIABLES: [&str; 7] = [
-    "HOME",
+    ottiri_platform::HOME,
     "XDG_RUNTIME_DIR",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -196,7 +196,10 @@ impl DaemonEnvironment {
 
     fn values(&self) -> Vec<(&'static str, OsString)> {
         vec![
-            ("HOME", self.paths.home.clone().into_os_string()),
+            (
+                ottiri_platform::HOME,
+                self.paths.home.clone().into_os_string(),
+            ),
             (
                 "XDG_RUNTIME_DIR",
                 self.paths.xdg_runtime.clone().into_os_string(),
@@ -675,7 +678,7 @@ fn managed_directories(paths: &ProfilePaths) -> [PathBuf; 7] {
 }
 
 pub fn validate_root_spelling(root: &Path) -> Result<(), ProfileError> {
-    if std::env::var_os("HOME").is_some_and(|home| root == Path::new(&home))
+    if std::env::var_os(ottiri_platform::HOME).is_some_and(|home| root == Path::new(&home))
         || root
             .components()
             .any(|part| part.as_os_str() == STATE_FOLDER)
@@ -1047,7 +1050,10 @@ mod tests {
             );
         }
         let env = prepared.daemon_environment();
-        assert_eq!(env.get("HOME"), Some(paths.home.clone().into_os_string()));
+        assert_eq!(
+            env.get(ottiri_platform::HOME),
+            Some(paths.home.clone().into_os_string())
+        );
         assert_eq!(env.get("DISPLAY"), None);
     }
 

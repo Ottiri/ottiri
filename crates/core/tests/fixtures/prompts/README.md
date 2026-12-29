@@ -120,10 +120,10 @@ Menus, recorded the same day (each fixture's `source` says what was typed or pas
 
 ## What the Agent Status reads: Claude Code 2.1.358, codex-cli 0.175.0
 
-`claude-2.1.358-*`, `codex-0.175.0-trust-*` and `codex-0.175.0-shaded-*` were recorded on
+`claude-2.1.358-*`, `codex-0.175.0-trust-*`, `codex-0.175.0-windows-*` (on Windows) and `codex-0.175.0-shaded-*` were recorded on
 2026-12-25 through a Host, with a temporary home and a model server on loopback. `says` in the
 sidecar names what the screen tells that no hook reports: `refused` (`claude_refused_on`),
-`question` (`trust_question_on`) or `nothing-typed` (`codex_nothing_typed_on`); every fixture
+`question` (`start_question_on`) or `nothing-typed` (`codex_nothing_typed_on`); every fixture
 without it must say none of them.
 
 - After "No" to a command Claude Code prints `⎿  Interrupted · What should Claude do instead?`,

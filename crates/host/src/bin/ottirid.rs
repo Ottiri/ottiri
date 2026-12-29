@@ -20,7 +20,7 @@ const INTERNAL_LOCAL_FEED: &str = "OTTIRID_INTERNAL_LOCAL_UPDATES";
 const USAGE: &str = "usage: ottirid [--user-shell-env] --profile ABSOLUTE_PATH serve\n       ottirid --profile ABSOLUTE_PATH upgrade --from ORIGINAL_OTTIRID\n       ottirid --profile ABSOLUTE_PATH update\n       ottirid --profile ABSOLUTE_PATH rollback --to ORIGINAL_OTTIRID\n       ottirid --profile ABSOLUTE_PATH pair --relay wss://RELAY\n       ottirid connect\n       ottirid --version\n       ottirid licenses";
 const RESTORED_VARIABLES: [(&str, &str, &str); 7] = [
     (
-        "HOME",
+        ottiri_platform::HOME,
         "OTTIRID_INTERNAL_ORIGINAL_HOME_SET",
         "OTTIRID_INTERNAL_ORIGINAL_HOME",
     ),
@@ -76,6 +76,9 @@ fn main() {
 
 fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if std::env::current_exe().is_ok_and(|it| ottiri_core::open_url::is_browser(&it)) {
+        return ottiri_host::cli::terminal_command("open-url", &args).unwrap_or(2);
+    }
     if args == [OsString::from("connect")] {
         return bridge::run();
     }

@@ -2757,6 +2757,10 @@ fn command_text(
 
 /// The shell a user's `open --shell` starts.
 fn default_shell() -> String {
+    if cfg!(windows) {
+        let shell = ottiri_platform::process::usual_shell();
+        return shell.to_string_lossy().into_owned();
+    }
     std::env::var("SHELL")
         .ok()
         .filter(|s| std::path::Path::new(s).is_absolute())

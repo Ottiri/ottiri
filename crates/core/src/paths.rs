@@ -3,9 +3,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Whether `a` and `b` name one directory: a trailing `/` makes no difference.
+const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+/// `folder` without separators at its end. A root keeps one.
+pub fn without_end(folder: &str) -> &str {
+    let short = folder.trim_end_matches(SEPARATORS);
+    let is_root = short.is_empty() || (cfg!(windows) && short.ends_with(':'));
+    let end = short.len() + usize::from(is_root && short.len() < folder.len());
+    &folder[..end]
+}
+
+/// Whether `a` and `b` name one directory: a trailing `/` makes no difference. On Windows the
+/// kind of its slashes and the case of its letters make none either.
 pub fn paths_equal(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+    let (a, b) = (without_end(a), without_end(b));
+    a == b
+        || (cfg!(windows)
+            && a.replace('/', "\\")
+                .eq_ignore_ascii_case(&b.replace('/', "\\")))
 }
 
 // Walk up from the project path to find the git repository root. Returns None if we never

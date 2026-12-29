@@ -2564,6 +2564,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_file_confinement() {
         use std::os::unix::fs::symlink;

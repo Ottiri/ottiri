@@ -11,3 +11,6 @@ pub mod process;
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
+
+/// The variable that names the home folder of the user.
+pub const HOME: &str = "USERPROFILE";

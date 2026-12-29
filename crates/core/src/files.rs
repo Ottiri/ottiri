@@ -369,6 +369,7 @@ mod tests {
             "{file_name}"
         );
         assert_eq!(rest, "my shot1.png");
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&p).unwrap().permissions().mode();
@@ -408,7 +409,7 @@ mod tests {
         assert!(sub.exists());
         // A kept file stays, however old; `keep` sees its canonical path.
         let kept = fx.write("tmp/ottiri-clipboard/kept.png", "x");
-        let canon = std::fs::canonicalize(&kept).unwrap();
+        let canon = ottiri_platform::files::canonical(&kept).unwrap();
         let later = now + Duration::from_secs(120);
         sweep_dropped_files_except(&ctx, Duration::from_secs(60), later, &|p| p == canon);
         assert!(kept.exists());
@@ -469,10 +470,11 @@ mod tests {
         let fx = Fixture::new();
         let ctx = fx.ctx();
         let p = save_dropped_file(&ctx, "aGk=".into(), "photo.jpg".into()).unwrap();
-        let canon = std::fs::canonicalize(&p).unwrap();
+        let canon = ottiri_platform::files::canonical(&p).unwrap();
         assert_eq!(dropped_file(&ctx, &p), Some(canon));
     }
 
+    #[cfg(unix)]
     #[test]
     fn dropped_file_rejects_outside_symlink_and_dir() {
         let fx = Fixture::new();

@@ -6,7 +6,6 @@ import argparse
 import json
 import re
 import signal
-import socket
 import struct
 import subprocess as sp
 import tempfile
@@ -16,6 +15,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from endpoint import WINDOWS, connect
 from pair import stop, wait_for
 from workspace import Desk, folders, picture
 
@@ -166,9 +166,7 @@ class Model(BaseHTTPRequestHandler):
 def reported(desk, wanted='terminals', field='list'):
     """What the Host says over its own socket. By default: the sessions it lists now,
     in the order of the window."""
-    with socket.socket(socket.AF_UNIX) as link:
-        link.settimeout(10)
-        link.connect(str(desk.profile/'xdg/runtime/ottirid.sock'))
+    with connect(desk.profile/'xdg/runtime/ottirid.sock', 10) as link:
         hello = json.dumps({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test',
                             'capabilities': []}).encode()
         link.sendall(struct.pack('>IB', len(hello) + 1, KIND_JSON) + hello)
@@ -199,7 +197,7 @@ def configure(home, project, port):
     (home/'.claude.json').write_text(json.dumps({
         'hasCompletedOnboarding': True, 'theme': 'dark', 'autoUpdates': False,
         'customApiKeyResponses': {'approved': [key[-20:]], 'rejected': []},
-        'projects': {str(project): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
+        'projects': {Path(project).as_posix(): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
     (home/'.codex').mkdir()
     (home/'.codex/config.toml').write_text(f'''
 model = "mock"
@@ -209,7 +207,7 @@ check_for_update_on_startup = false
 name = "mock"
 base_url = "{url}/v1"
 wire_api = "responses"
-[projects."{project}"]
+[projects.{json.dumps(str(project))}]
 trust_level = "trusted"
 ''')
     (home/'.pi/agent').mkdir(parents=True)
@@ -217,7 +215,9 @@ trust_level = "trusted"
         'baseUrl': url, 'api': 'anthropic-messages', 'apiKey': 'mock', 'models': [{'id': 'mock'}]}}}))
     (home/'.pi/agent/settings.json').write_text(json.dumps({'defaultProvider': 'mock', 'defaultModel': 'mock'}))
     return {'ANTHROPIC_BASE_URL': url, 'ANTHROPIC_API_KEY': key, 'DISABLE_AUTOUPDATER': '1',
-            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'PI_OFFLINE': '1'}
+            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'PI_OFFLINE': '1',
+            # On Windows it asks the system for the home and not the environment.
+            **({'CODEX_HOME': str(home/'.codex')} if WINDOWS else {})}
 
 
 def agents(desk):

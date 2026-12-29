@@ -10,11 +10,16 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use windows_sys::core::HRESULT;
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, SetConsoleCtrlHandler, COORD,
     HPCON,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT, PIPE_WAIT};
 use windows_sys::Win32::System::Threading::{
@@ -29,8 +34,79 @@ use windows_sys::Win32::System::Threading::{
 /// moves its own lines.
 const RESIZE_QUIRK: u32 = 2;
 
+/// The newer console counts the cells of each character on its own, as our terminals do.
+const WIDTH_OF_CHARACTERS: u32 = 0x10;
+
 /// The longest command line that Windows takes, with the end mark.
 const LINE_MAX: usize = 32_767;
+
+type Function = unsafe extern "system" fn() -> isize;
+type Create = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
+type Resize = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
+type Close = unsafe extern "system" fn(HPCON);
+
+/// Who makes the consoles.
+struct Maker {
+    create: Create,
+    resize: Resize,
+    close: Close,
+    flags: u32,
+}
+
+/// Microsoft's own newer console (`conpty.dll` with `OpenConsole.exe`) when it lies beside this
+/// program, else the one of the system. The newer one passes on what a program writes, and is the
+/// same on every Windows; the one of the system draws the screen again in its own way, and is at
+/// times one column off at the right edge.
+fn maker() -> &'static Maker {
+    static MAKER: OnceLock<Maker> = OnceLock::new();
+    MAKER.get_or_init(|| {
+        beside().unwrap_or(Maker {
+            create: CreatePseudoConsole,
+            resize: ResizePseudoConsole,
+            close: ClosePseudoConsole,
+            flags: RESIZE_QUIRK,
+        })
+    })
+}
+
+fn beside() -> Option<Maker> {
+    let folder = std::env::current_exe().ok()?;
+    let library = folder.with_file_name("conpty.dll");
+    let console = folder.with_file_name("OpenConsole.exe");
+    if !library.is_file() || !console.is_file() {
+        return None;
+    }
+    // SAFETY: a whole path that ends with NUL. The library stays loaded.
+    let library = unsafe {
+        let path = wide(library.as_os_str());
+        LoadLibraryExW(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if library.is_null() {
+        return None;
+    }
+    // SAFETY: these functions have the types that Microsoft's header `conpty.h` gives them.
+    unsafe {
+        Some(Maker {
+            create: std::mem::transmute::<Function, Create>(GetProcAddress(
+                library,
+                c"ConptyCreatePseudoConsole".as_ptr().cast(),
+            )?),
+            resize: std::mem::transmute::<Function, Resize>(GetProcAddress(
+                library,
+                c"ConptyResizePseudoConsole".as_ptr().cast(),
+            )?),
+            close: std::mem::transmute::<Function, Close>(GetProcAddress(
+                library,
+                c"ConptyClosePseudoConsole".as_ptr().cast(),
+            )?),
+            flags: WIDTH_OF_CHARACTERS,
+        })
+    }
+}
 
 /// Closing it hangs up on the programs inside. That can take until somebody has read the rest
 /// of its output, and the output ends only then.
@@ -54,7 +130,13 @@ impl Console {
         // SAFETY: two valid handles, which the system copies, and a writable place.
         succeeded(unsafe {
             let (keys, screen) = (keys.as_raw_handle(), screen.as_raw_handle());
-            CreatePseudoConsole(size(cols, rows), keys, screen, RESIZE_QUIRK, &mut console.0)
+            (maker().create)(
+                size(cols, rows),
+                keys,
+                screen,
+                maker().flags,
+                &mut console.0,
+            )
         })?;
         let file = File::from;
         let (input, output) = (OwnedHandle::from(input), OwnedHandle::from(output));
@@ -63,7 +145,7 @@ impl Console {
 
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         // SAFETY: an open console.
-        succeeded(unsafe { ResizePseudoConsole(self.0, size(cols, rows)) })
+        succeeded(unsafe { (maker().resize)(self.0, size(cols, rows)) })
     }
 
     /// Start a program in it and in `job`.
@@ -134,7 +216,7 @@ impl Drop for Console {
     fn drop(&mut self) {
         if self.0 != 0 {
             // SAFETY: open until here.
-            unsafe { ClosePseudoConsole(self.0) };
+            unsafe { (maker().close)(self.0) };
         }
     }
 }
@@ -222,9 +304,19 @@ fn command_line(start: &Start) -> io::Result<(PathBuf, Vec<u16>)> {
         let kinds = ["cmd", "bat"];
         kinds.iter().any(|kind| it.eq_ignore_ascii_case(kind))
     });
+    let behind = match script {
+        true => behind_npm(&program, || {
+            find("node".as_ref(), var("PATH"), var("PATHEXT"), None)
+        }),
+        false => Some((program.clone(), None)),
+    };
     let mut line = Vec::new();
-    if !script {
+    if let Some((program, script)) = behind {
         quote(program.as_os_str(), &mut line);
+        if let Some(script) = script {
+            line.push(b' '.into());
+            quote(script.as_os_str(), &mut line);
+        }
         for argument in arguments {
             line.push(b' '.into());
             quote(argument, &mut line);
@@ -244,6 +336,36 @@ fn command_line(start: &Start) -> io::Result<(PathBuf, Vec<u16>)> {
     fits(&line)?;
     let system = var("SystemRoot").unwrap_or(OsStr::new(r"C:\Windows"));
     Ok((Path::new(system).join(r"System32\cmd.exe"), line))
+}
+
+/// What a script that npm made starts: a program, or `node` with a file. Started without the
+/// command interpreter, it takes line breaks and four times as long a line.
+fn behind_npm(
+    script: &Path,
+    node: impl FnOnce() -> Option<PathBuf>,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    if script.metadata().ok()?.len() > 4096 {
+        return None;
+    }
+    let text = std::fs::read_to_string(script).ok()?;
+    let folder = script.parent()?;
+    // The last line: ["%_prog%"] "%dp0%\node_modules\…" %*
+    let last = text.lines().rfind(|line| !line.trim().is_empty())?;
+    let (before, rest) = last.split_once("\"%dp0%\\")?;
+    let (file, rest) = rest.split_once('"')?;
+    let plain = !file.contains('%') && rest.trim() == "%*" && file.starts_with("node_modules\\");
+    let file = Some(folder.join(file)).filter(|it| plain && it.is_file())?;
+    if before.is_empty() {
+        let program = file.extension()?.eq_ignore_ascii_case("exe");
+        return program.then_some((file, None));
+    }
+    if !before.trim_end().ends_with("\"%_prog%\"") || !text.contains("SET \"_prog=node\"") {
+        return None;
+    }
+    let own = folder.join("node.exe");
+    let node = if own.is_file() { own } else { node()? };
+    let program = node.extension()?.eq_ignore_ascii_case("exe");
+    program.then_some((node, Some(file)))
 }
 
 fn fits(line: &[u16]) -> io::Result<()> {
@@ -518,6 +640,42 @@ mod tests {
             let mut made = Vec::new();
             quote(word.as_ref(), &mut made);
             assert_eq!(String::from_utf16(&made).unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn the_program_behind_a_script_of_npm_starts_without_the_interpreter() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        std::fs::create_dir_all(at(r"node_modules\one")).unwrap();
+        for name in [r"node_modules\one\x.exe", r"node_modules\one\y.js"] {
+            std::fs::write(at(name), "").unwrap();
+        }
+        let node = Path::new(r"C:\some where\node.exe");
+        let behind = |text: &str| {
+            std::fs::write(at("it.cmd"), text.replace('\n', "\r\n")).unwrap();
+            behind_npm(&at("it.cmd"), || Some(node.into()))
+        };
+        let program = (at(r"node_modules\one\x.exe"), None);
+        let native = "@ECHO off\n\"%dp0%\\node_modules\\one\\x.exe\"   %*\n";
+        assert_eq!(behind(native), Some(program));
+        let begin = "IF EXIST \"%dp0%\\node.exe\" (\n) ELSE (\n  SET \"_prog=node\"\n)\n";
+        let last = "endLocal & goto #_ & \"%_prog%\"  \"%dp0%\\node_modules\\one\\y.js\" %*\n";
+        let script = Some(at(r"node_modules\one\y.js"));
+        let expected = Some((node.into(), script.clone()));
+        assert_eq!(behind(&format!("{begin}{last}")), expected);
+        // The Node beside it comes first.
+        std::fs::write(at("node.exe"), "").unwrap();
+        let expected = Some((at("node.exe"), script));
+        assert_eq!(behind(&format!("{begin}{last}")), expected);
+        for other in [
+            last.to_owned(),
+            begin.to_owned(),
+            native.replace(" %*", " --more %*"),
+            native.replace("x.exe", "gone.exe"),
+            native.replace("x.exe", "y.js"),
+        ] {
+            assert_eq!(behind(&other), None, "{other}");
         }
     }
 

@@ -10,6 +10,8 @@
 //!   `term.open-url` over the Daemon's local socket and exits 0 only when the Daemon queued
 //!   the link for an attending Desktop; otherwise it prints why on stderr and exits non-zero,
 //!   so the program falls back to printing the link.
+//! - On Windows a program can start no script there: `BROWSER` is this program under a second
+//!   name, and under that name it is `open-url` ([`is_browser`]).
 //!
 //! The Terminal named in the environment is not a credential: only the Host's own user can
 //! reach the local socket, and that user can already type into every Terminal there. What
@@ -28,8 +30,16 @@ use uuid::Uuid;
 
 /// `<terminal>.<run>`: the Terminal a `BROWSER` helper opens links for.
 pub const BROWSER_ID_ENV: &str = "OTTIRI_BROWSER_ID";
-/// The file name of the helper script in the Daemon's private directory.
+/// The name of the helper script in the Daemon's private directory, on Windows without `.exe`.
 pub const BROWSER_SCRIPT: &str = "ottiri-browser";
+
+/// Whether this program was started as the `BROWSER` of a Terminal.
+pub fn is_browser(program: &Path) -> bool {
+    cfg!(windows)
+        && program
+            .file_stem()
+            .is_some_and(|name| name.to_string_lossy().starts_with(BROWSER_SCRIPT))
+}
 /// How long the helper waits for the Daemon, connecting included.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -53,8 +63,11 @@ pub fn browser_script(exe: &Path, socket: &Path) -> String {
 }
 
 /// Whether `path` can be `BROWSER` as it is: `xdg-open` splits the variable at `:` and runs
-/// each entry unquoted (word splitting), and substitutes `%s`.
+/// each entry unquoted (word splitting), and substitutes `%s`. Nothing does that on Windows.
 pub fn usable_as_browser(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.is_absolute();
+    }
     path.to_str().is_some_and(|p| {
         path.is_absolute()
             && !p.is_empty()
@@ -69,13 +82,27 @@ pub fn usable_as_browser(path: &Path) -> bool {
     })
 }
 
-/// Write [`browser_script`] to `path` (0700, atomically). The directory must exist. Unix
-/// only: elsewhere the Daemon sets no `BROWSER`.
+/// Give `exe` its second name `path`, unless it has it. The one before it can still run.
+#[cfg(windows)]
+pub fn write_browser_script(path: &Path, exe: &Path, _: &Path) -> io::Result<()> {
+    let identity = |path: &Path| ottiri_platform::files::identity(&std::fs::File::open(path)?);
+    let old = path.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    match identity(path) {
+        Ok(before) if before == identity(exe)? => return Ok(()),
+        Ok(_) if std::fs::remove_file(path).is_err() => std::fs::rename(path, &old)?,
+        _ => {}
+    }
+    // Another drive has no second name for it.
+    std::fs::hard_link(exe, path).or_else(|_| std::fs::copy(exe, path).map(drop))
+}
+
+/// Write [`browser_script`] to `path` (0700, atomically). The directory must exist.
+#[cfg(unix)]
 pub fn write_browser_script(path: &Path, exe: &Path, socket: &Path) -> io::Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o700);
     let r = options
         .open(&tmp)
@@ -91,10 +118,15 @@ pub fn write_browser_script(path: &Path, exe: &Path, socket: &Path) -> io::Resul
 }
 
 /// The variables a Terminal's run gets so its programs open links on the attending
-/// Desktop: `BROWSER` (the script) and [`BROWSER_ID_ENV`].
+/// Desktop: `BROWSER` (the script) and [`BROWSER_ID_ENV`]. With `/` on Windows too: some programs
+/// take `\\` for an escape.
 pub fn terminal_env(script: &Path, terminal: Uuid, run: u64) -> [(String, String); 2] {
+    let mut script = script.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        script = script.replace('\\', "/");
+    }
     [
-        ("BROWSER".into(), script.to_string_lossy().into_owned()),
+        ("BROWSER".into(), script),
         (BROWSER_ID_ENV.into(), format!("{terminal}.{run}")),
     ]
 }
@@ -322,18 +354,23 @@ mod tests {
         assert!(s.ends_with(
             "exec '/h/.ottiri/server/1.6.0/ottirid' open-url --socket '/run/x'\\''s.sock' -- \"$@\"\n"
         ));
-        assert!(usable_as_browser(Path::new(
-            "/home/u/.ottiri/daemon/ottiri-browser"
-        )));
-
-        for bad in ["relative/x", "/a b/x", "/a:b/x", "/a%s/x", "/a'b", "/a$b"] {
-            assert!(!usable_as_browser(Path::new(bad)), "{bad}");
+        if cfg!(windows) {
+            assert!(usable_as_browser(Path::new(r"C:\Users\A B\ottiri-browser")));
+            assert!(!usable_as_browser(Path::new("relative")));
+        } else {
+            assert!(usable_as_browser(Path::new(
+                "/home/u/.ottiri/daemon/ottiri-browser"
+            )));
+            for bad in ["relative/x", "/a b/x", "/a:b/x", "/a%s/x", "/a'b", "/a$b"] {
+                assert!(!usable_as_browser(Path::new(bad)), "{bad}");
+            }
         }
         let env = terminal_env(Path::new("/s"), T.parse().unwrap(), 7);
         assert_eq!(env[0], ("BROWSER".into(), "/s".into()));
         assert_eq!(env[1], (BROWSER_ID_ENV.into(), format!("{T}.7")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_script_runs_the_helper_with_the_link() {
         // A stand-in helper that records its arguments.
@@ -354,10 +391,26 @@ mod tests {
         write_browser_script(&script, &exe, Path::new("/d.sock")).unwrap();
         let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        let st = std::process::Command::new(&script)
-            .arg("https://example.com/a?b=1&c=$HOME")
-            .status()
-            .unwrap();
+        let run = || {
+            std::process::Command::new(&script)
+                .arg("https://example.com/a?b=1&c=$HOME")
+                .status()
+        };
+        // A program that another test starts at this moment holds a file just written open for an
+        // instant, and then nobody can run it: the script (an error) or the helper (126).
+        let busy = |it: &io::Result<std::process::ExitStatus>| match it {
+            Ok(it) => it.code() == Some(126),
+            Err(error) => error.kind() == io::ErrorKind::ExecutableFileBusy,
+        };
+        let mut st = run();
+        for _ in 0..200 {
+            if !busy(&st) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            st = run();
+        }
+        let st = st.unwrap();
         // The helper's exit code is the script's.
         assert_eq!(st.code(), Some(3));
         assert_eq!(

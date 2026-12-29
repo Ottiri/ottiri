@@ -15,3 +15,6 @@ pub fn computer_name() -> String {
     let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
     String::from_utf8_lossy(&name[..end]).into_owned()
 }
+
+/// The variable that names the home folder of the user.
+pub const HOME: &str = "HOME";

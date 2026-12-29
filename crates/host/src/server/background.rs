@@ -3,13 +3,10 @@
 //!
 //! Claude Code runs each shell and monitor in a session of its own below itself. A shell writes
 //! to `…/tasks/<id>.output`, which names the task; a monitor writes into a pipe, and its command
-//! line holds the command.
+//! line holds the command. On Windows there are no such sessions, and the command line of either
+//! holds the command.
 
 use super::registry::Daemon;
-#[cfg(windows)]
-use ottiri_core::background::Seen;
-#[cfg(windows)]
-use ottiri_protocol::msg::BackgroundTask;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
@@ -121,15 +118,7 @@ impl Inner {
     }
 }
 
-#[cfg(unix)]
-#[path = "background/unix.rs"]
+#[cfg_attr(unix, path = "background/unix.rs")]
+#[cfg_attr(windows, path = "background/windows.rs")]
 mod system;
-#[cfg(unix)]
 pub(super) use system::look;
-
-/// Nothing is seen here yet, so an agent waits for none of its tasks.
-#[cfg(windows)]
-pub(super) fn look(_: u32, tasks: &[BackgroundTask]) -> (Vec<(String, Seen)>, bool) {
-    let gone = |task: &BackgroundTask| (task.id.clone(), Seen::default());
-    (tasks.iter().map(gone).collect(), false)
-}

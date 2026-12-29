@@ -687,6 +687,7 @@ mod tests {
         assert_eq!(last_line(&no_home, &claude_spec("s1")), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn last_line_refuses_symlinks() {
         use std::os::unix::fs::symlink;
@@ -752,6 +753,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn mkfifo(p: &Path) {
         use std::os::unix::ffi::OsStrExt;
         let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
@@ -761,14 +763,17 @@ mod tests {
 
     /// Run `f` between the path checks and the open of the next confined read on this
     /// thread.
+    #[cfg(unix)]
     fn before_open(f: impl Fn(&Path) + 'static) {
         BEFORE_OPEN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     }
 
+    #[cfg(unix)]
     fn no_hook() {
         BEFORE_OPEN.with(|h| *h.borrow_mut() = None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn last_line_fifo_returns_none_promptly() {
         let fx = Fixture::new();
@@ -797,6 +802,7 @@ mod tests {
         assert_eq!(claude::last_line_in(&proj.join("f1.jsonl")), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn last_line_swap_between_check_and_open() {
         use std::os::unix::fs::symlink;

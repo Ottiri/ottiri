@@ -558,6 +558,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join("a")).unwrap().count(), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_became_a_link_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -667,6 +668,7 @@ mod tests {
         assert_eq!(fs::read_dir(&at).unwrap().count(), 4);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_is_taken_without_hidden_files_and_links() {
         let dir = tempfile::tempdir().unwrap();

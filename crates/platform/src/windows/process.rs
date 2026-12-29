@@ -2,6 +2,7 @@
 
 use super::job::Job;
 use super::pipe::{owned, raw, wide};
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
@@ -11,23 +12,32 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessCommandLineInformation,
 };
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING,
+    WAIT_OBJECT_0,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetProcessId, GetProcessTimes, OpenEventW, OpenProcess,
-    QueryFullProcessImageNameW, ResetEvent, SetEvent, Sleep, TerminateProcess, WaitForSingleObject,
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, EVENT_MODIFY_STATE, INFINITE,
+    CreateEventW, GetCurrentProcess, GetProcessId, GetProcessTimes, OpenEventW, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, ResetEvent, SetEvent, Sleep, TerminateProcess,
+    WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, EVENT_MODIFY_STATE, INFINITE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{CommandLineToArgvW, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, SW_SHOWNORMAL};
 
 /// What the system knows about a process. Windows has neither process groups nor sessions in
@@ -58,8 +68,8 @@ pub fn all() -> Vec<i32> {
     all.map(|(pid, _)| pid).filter(|pid| *pid > 0).collect()
 }
 
-/// Each process with its parent.
-fn snapshot() -> io::Result<Vec<(i32, i32)>> {
+/// Each process with the number of the one that started it (see [`Facts::parent`]).
+pub fn snapshot() -> io::Result<Vec<(i32, i32)>> {
     // SAFETY: the entry names its own size, and the handle is ours.
     unsafe {
         let list = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
@@ -86,6 +96,155 @@ pub fn program(pid: i32) -> io::Result<PathBuf> {
         return Err(io::Error::last_os_error());
     }
     Ok(std::ffi::OsString::from_wide(&path[..size as usize]).into())
+}
+
+/// The words of the command line of `pid`, the program first.
+pub fn arguments(pid: i32) -> io::Result<Vec<OsString>> {
+    let process = Handle::open(pid)?;
+    // The text follows its description. Neither is longer than this.
+    let mut told = vec![0u64; 9 * 1024];
+    let size = std::mem::size_of_val(&told[..]) as u32;
+    // SAFETY: the buffer is writable for the size given and aligned for the description, whose
+    // text lies in the buffer too.
+    let line = unsafe {
+        let what = ProcessCommandLineInformation;
+        let out = told.as_mut_ptr();
+        let mut used = 0;
+        let status = NtQueryInformationProcess(raw(&process.0), what, out.cast(), size, &mut used);
+        if status < 0 {
+            return Err(io::Error::other(format!("no command line: {status:#x}")));
+        }
+        let text = &*out.cast::<UNICODE_STRING>();
+        if text.Buffer.is_null() {
+            return Ok(Vec::new());
+        }
+        std::slice::from_raw_parts(text.Buffer, text.Length as usize / 2)
+    };
+    // An empty line would give the name of this program.
+    if line.is_empty() {
+        return Ok(Vec::new());
+    }
+    let line: Vec<u16> = line.iter().copied().chain(Some(0)).collect();
+    // SAFETY: the line ends with a zero, and so does each of the words, whose list is freed once.
+    unsafe {
+        let mut count = 0;
+        let words = CommandLineToArgvW(line.as_ptr(), &mut count);
+        if words.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let list = std::slice::from_raw_parts(words, count as usize).iter();
+        let word = |at: &*mut u16| {
+            let length = (0..).take_while(|n| *at.add(*n) != 0).count();
+            OsString::from_wide(std::slice::from_raw_parts(*at, length))
+        };
+        let list = list.map(word).collect();
+        LocalFree(words.cast());
+        Ok(list)
+    }
+}
+
+/// The environment for a new Terminal: that of this process, with what was installed since it
+/// started, which Windows keeps for each user.
+pub fn environment_for_terminals() -> Vec<(OsString, OsString)> {
+    let mut all: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    for (name, value) in environment_of_user().unwrap_or_default() {
+        let known = all.iter_mut().find(|it| it.0.eq_ignore_ascii_case(&name));
+        let Some((_, ours)) = known else {
+            all.push((name, value));
+            continue;
+        };
+        if name.eq_ignore_ascii_case("PATH") {
+            let mut places: Vec<PathBuf> = std::env::split_paths(ours).collect();
+            for place in std::env::split_paths(&value) {
+                let new = |it: &PathBuf| !it.as_os_str().eq_ignore_ascii_case(&place);
+                if places.iter().all(new) {
+                    places.push(place);
+                }
+            }
+            *ours = std::env::join_paths(places).unwrap_or(std::mem::take(ours));
+        }
+    }
+    all
+}
+
+/// What a program gets that this user starts from the desktop now.
+fn environment_of_user() -> io::Result<Vec<(OsString, OsString)>> {
+    let mut found = Vec::new();
+    // SAFETY: the block is a list of texts that each end with a zero, with an empty one at its
+    // end, and it is freed once.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        let access = TOKEN_QUERY | TOKEN_DUPLICATE;
+        if OpenProcessToken(GetCurrentProcess(), access, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = owned(token)?;
+        let mut block = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut block, raw(&token), 0) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut at = block.cast::<u16>().cast_const();
+        while *at != 0 {
+            let length = (0..).take_while(|n| *at.add(*n) != 0).count();
+            let pair = std::slice::from_raw_parts(at, length);
+            // Those of a drive begin with the mark.
+            if let Some(mark) = pair
+                .iter()
+                .position(|c| *c == b'='.into())
+                .filter(|n| *n > 0)
+            {
+                let text = |part| OsString::from_wide(part);
+                found.push((text(&pair[..mark]), text(&pair[mark + 1..])));
+            }
+            at = at.add(length + 1);
+        }
+        DestroyEnvironmentBlock(block);
+    }
+    Ok(found)
+}
+
+/// The short name of what `pid` runs, in small letters and without `.exe`.
+pub fn name(pid: i32) -> Option<String> {
+    let program = program(pid).ok()?;
+    let name = program.file_name()?.to_string_lossy().to_lowercase();
+    Some(name.strip_suffix(".exe").unwrap_or(&name).to_owned())
+}
+
+/// The processes that wait for TCP connections.
+pub struct Listening(std::collections::HashSet<u32>);
+
+impl Listening {
+    pub fn now() -> Self {
+        // For IPv4 and IPv6: a count, then rows of so many numbers, the last one the process.
+        let tables = [(2, 6), (23, 14)];
+        Self(
+            tables
+                .into_iter()
+                .flat_map(|it| Self::table(it.0, it.1))
+                .collect(),
+        )
+    }
+
+    fn table(family: u32, row: usize) -> Vec<u32> {
+        let mut table = vec![0u32; 4096];
+        // It can grow between two calls.
+        for _ in 0..4 {
+            let mut size = std::mem::size_of_val(&table[..]) as u32;
+            let (out, what) = (table.as_mut_ptr().cast(), TCP_TABLE_OWNER_PID_LISTENER);
+            // SAFETY: the buffer is writable for the size given.
+            if unsafe { GetExtendedTcpTable(out, &mut size, 0, family, what, 0) } == 0 {
+                let rows = table[1..].chunks_exact(row).take(table[0] as usize);
+                return rows.map(|it| it[row - 1]).collect();
+            }
+            table.resize(size as usize / 4 + 1024, 0);
+        }
+        Vec::new()
+    }
+
+    /// Whether `pid` is one of them.
+    pub fn held_by(&self, pid: i32) -> bool {
+        self.0.contains(&(pid as u32))
+    }
 }
 
 /// One process, and never another one that got its number later.

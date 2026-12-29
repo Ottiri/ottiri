@@ -274,16 +274,15 @@ impl Drop for StoreOperation {
 mod tests {
     use super::*;
     use crate::server::{Config, Server, StartError, TestHook, TestPoint};
-    use std::os::unix::fs::symlink;
-    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, MetadataExt};
     use std::sync::mpsc;
     use std::time::Duration;
 
     /// A home only its user may write, whatever the umask of the shell is.
     fn private_home() -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
-        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        ottiri_platform::files::make_private(home.path()).unwrap();
         home
     }
     fn directory(home: &Path) -> PathBuf {
@@ -295,6 +294,7 @@ mod tests {
             StoreOwnership::Busy => panic!("unexpected Store owner"),
         }
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_preserves_safe_shared_ancestor_and_existing_store_bytes() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -337,6 +337,7 @@ mod tests {
             b"opaque installed bytes"
         );
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_tightens_each_readable_private_directory_without_replacing_data() {
         use std::os::unix::fs::PermissionsExt;
@@ -386,6 +387,7 @@ mod tests {
             );
         }
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_unsafe_later_component_does_not_tighten_earlier_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -454,6 +456,7 @@ mod tests {
             assert!(!dir.join("runtime-owner.lock").exists());
         }
     }
+    #[cfg(unix)]
     #[test]
     fn ownership_post_lock_validation_refuses_readable_private_directory_without_repair() {
         use std::os::unix::fs::PermissionsExt;
@@ -467,6 +470,7 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_home_aliases_contend_and_separate_stores_do_not() {
         use std::os::unix::fs::PermissionsExt;
@@ -486,6 +490,7 @@ mod tests {
         drop(lease);
         let _successor = acquired(&directory(&alias));
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_rejects_private_directory_and_lock_symlinks_nonregular_and_unsafe_ancestry()
     {
@@ -520,6 +525,7 @@ mod tests {
             assert!(!home.path().join("untouched").exists());
         }
     }
+    #[cfg(unix)]
     #[test]
     fn canonical_store_rejects_writable_home_shared_ancestor_and_private_leaves() {
         use std::os::unix::fs::PermissionsExt;
@@ -558,6 +564,9 @@ mod tests {
             let shared = home.path().join(ottiri_core::STATE_FOLDER);
             let outside = private_home();
             if link {
+                #[cfg(windows)]
+                continue;
+                #[cfg(unix)]
                 symlink(outside.path(), &shared).unwrap();
             } else {
                 fs::write(&shared, b"not a directory").unwrap();
@@ -615,10 +624,13 @@ mod tests {
         let home = private_home();
         let paths = crate::paths::resolve(home.path(), None, None);
         crate::paths::ensure_private_dir(paths.socket.parent().unwrap()).unwrap();
-        fs::create_dir(&paths.socket).unwrap();
-        assert!(Server::start(Config::new(home.path().into(), paths.clone())).is_err());
-        drop(acquired(&paths.ring_dir));
-        fs::remove_dir(&paths.socket).unwrap();
+        // A named pipe is not in the way of a folder.
+        if cfg!(unix) {
+            fs::create_dir(&paths.socket).unwrap();
+            assert!(Server::start(Config::new(home.path().into(), paths.clone())).is_err());
+            drop(acquired(&paths.ring_dir));
+            fs::remove_dir(&paths.socket).unwrap();
+        }
         let mut cfg = Config::new(home.path().into(), paths.clone());
         let abort = Arc::new(crate::server::StopLatch::default());
         abort.trigger();

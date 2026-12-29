@@ -65,7 +65,7 @@ pub(crate) fn write_receipt(paths: &ottiri_profile::ProfilePaths) -> io::Result<
 }
 
 fn connect_verified() -> Result<Stream, String> {
-    let home = dirs::home_dir().ok_or("this user has no home folder")?;
+    let home = std::env::home_dir().ok_or("this user has no home folder")?;
     let root = home.join(PROFILE_NAME);
     let paths = ottiri_profile::inspect(&root).map_err(|error| error.to_string())?;
     verify_socket_path(&paths.daemon_socket)?;
