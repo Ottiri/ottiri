@@ -127,7 +127,7 @@ def habits(desk):
     os.kill(pid, signal.SIGKILL)
     time.sleep(3)
     desk.shot('h-dead')
-    desk.click(1320, 134)
+    desk.click(866, 531)
     def again():
         try:
             return desk.host_pid() != pid

@@ -1166,7 +1166,9 @@ fn menu_region_clear(agent: HookAgent, r: &[&str], top: usize, footer: bool) -> 
         // On a phone's narrow screen a short hint is a long row too.
         Some(BoxRow::Short) => lead * 2 >= width || alone,
         Some(BoxRow::Footed) => alone,
-        None => false,
+        // Words that nobody recorded yet, set to the right edge in the right half: a menu's rows
+        // start at the left, and the rest of a long one is not alone.
+        None => alone && lead * 2 >= width && end + 2 == width,
     }
 }
 
@@ -1230,13 +1232,26 @@ fn claude_box_row(text: &str) -> Option<BoxRow> {
     }
 }
 
+/// `new task? /clear to save 352.2k tokens`: what 2.1.358 says there once nobody wrote to it for a
+/// while (`claude-2.1.358-idle-*`). It stays until the next message.
+fn is_claude_idle(item: &str) -> bool {
+    item.strip_prefix("new task? /clear to save ")
+        .and_then(|rest| rest.strip_suffix(" tokens"))
+        .is_some_and(|n| {
+            let n = n.strip_suffix(['k', 'm', 'K', 'M']).unwrap_or(n);
+            n.starts_with(|c: char| c.is_ascii_digit())
+                && n.chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        })
+}
+
 /// One item of [`claude_box_row`]: `Some(true)` a short hint, `Some(false)` a long hint or
 /// a (possibly cut) notice.
 fn claude_box_item(item: &str) -> Option<bool> {
     if is_claude_box_hint(item) {
         return Some(true);
     }
-    if CLAUDE_BOX_HINTS_FOOTED.contains(&item) || is_claude_notice(item) {
+    if CLAUDE_BOX_HINTS_FOOTED.contains(&item) || is_claude_idle(item) || is_claude_notice(item) {
         return Some(false);
     }
     let cut = item.strip_suffix('…')?;

@@ -1260,6 +1260,93 @@ pub(crate) mod tests {
         Manager::new(mc)
     }
 
+    /// A Host that goes silent without hanging up: while a person looks at it, it is first shown
+    /// as interrupted, takes nothing that is typed, and is dialed again a little later. Nobody
+    /// asks a Host that is not looked at.
+    #[test]
+    fn a_silent_host_is_shown_and_dialed_again_while_a_person_looks() {
+        let peer = socket_peer(vec![greeting(1, 1)], false);
+        let rec = Recorder::new();
+        let m = socket_manager(&peer, rec.clone());
+        m.configure(vec![test_host("h_aaaaaaaa", "sock")]).unwrap();
+        rec.wait_status(|s| s.usable());
+        let host = m.host("h_aaaaaaaa").unwrap();
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(!host.status().interrupted, "nobody looks at it");
+
+        host.watch(Duration::from_secs(60));
+        let from = Instant::now();
+        rec.wait_status(|s| s.usable() && s.interrupted);
+        assert!(from.elapsed() < Duration::from_secs(4));
+        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None);
+        assert_eq!(typed.unwrap_err().code, crate::HostErrorCode::Offline);
+        assert_eq!(peer.accepts.load(Ordering::SeqCst), 1);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while peer.accepts.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "it is dialed again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        m.shutdown();
+    }
+
+    struct Shared {
+        way: LocalDialer,
+        full: Arc<AtomicBool>,
+    }
+    impl Dialer for Shared {
+        fn dial(
+            &self,
+            cancel: &crate::CancelToken,
+        ) -> Result<crate::dial::Dialed, crate::dial::DialError> {
+            self.way.dial(cancel)
+        }
+        fn describe(&self) -> String {
+            "shared".into()
+        }
+        fn far(&self) -> bool {
+            true
+        }
+        fn full(&self) -> bool {
+            self.full.load(Ordering::SeqCst)
+        }
+    }
+    struct Sharing(std::path::PathBuf, Arc<AtomicBool>);
+    impl Routes for Sharing {
+        fn dialer(&self, _: &HostConfig) -> Box<dyn Dialer> {
+            let way = LocalDialer {
+                path: self.0.clone(),
+            };
+            let full = self.1.clone();
+            Box::new(Shared { way, full })
+        }
+    }
+
+    /// While other Hosts fill the connection that a Host shares with them, its answer may only be
+    /// late: it is not called interrupted. Once the connection is free again, it is.
+    #[test]
+    fn a_host_is_not_blamed_for_what_others_send_over_its_connection() {
+        let peer = socket_peer(vec![greeting(1, 1)], false);
+        let rec = Recorder::new();
+        let full = Arc::new(AtomicBool::new(true));
+        let mut mc = test_config(rec.clone());
+        mc.routes = Arc::new(Sharing(peer.path.clone(), full.clone()));
+        let m = Manager::new(mc);
+        m.configure(vec![test_host("h_aaaaaaaa", "sock")]).unwrap();
+        rec.wait_status(|s| s.usable());
+        let host = m.host("h_aaaaaaaa").unwrap();
+        host.watch(Duration::from_secs(60));
+        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None);
+        assert_eq!(typed, Ok(()));
+        let until = Instant::now() + crate::pulse::ASK_AFTER + crate::pulse::INTERRUPTED;
+        while Instant::now() < until + Duration::from_secs(1) {
+            assert!(host.status().usable() && !host.status().interrupted);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        full.store(false, Ordering::SeqCst);
+        rec.wait_status(|s| s.interrupted);
+        m.shutdown();
+    }
+
     /// A computer whose version does not fit is shown as such. It is tried again by itself: once
     /// it is updated it is connected, and while it restarts it is no longer called unfit.
     #[test]

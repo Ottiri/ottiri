@@ -11,7 +11,7 @@
 
 use super::super::RingError;
 use super::transport::{is_would_block, Conn};
-use super::wire::{ByeReason, ClientFrame, CloseReason, PING};
+use super::wire::{ByeReason, ClientFrame, CloseReason, PING, PONG};
 use std::io;
 use std::net::{TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -57,6 +57,8 @@ struct ByeRequest {
 struct Traffic {
     left: usize,
     at: Instant,
+    /// Everything so far.
+    total: u64,
 }
 
 impl Traffic {
@@ -65,12 +67,28 @@ impl Traffic {
     const MUCH: usize = 64 * 1024;
 
     fn new(at: Instant) -> Traffic {
-        Traffic { left: 0, at }
+        Traffic {
+            left: 0,
+            at,
+            total: 0,
+        }
     }
 
     fn add(&mut self, bytes: usize, now: Instant) {
         self.left = self.left(now).saturating_add(bytes);
         self.at = now;
+        self.total += bytes as u64;
+    }
+
+    /// The first `before` bytes are known to have arrived.
+    fn arrived(&mut self, before: u64, now: Instant) {
+        self.left = self.left(now).min((self.total - before) as usize);
+        self.at = now;
+    }
+
+    /// How long a slow line needs for what is left.
+    fn takes(&self, now: Instant) -> Duration {
+        Duration::from_millis((self.left(now) * 1000 / Self::SLOW) as u64)
     }
 
     fn left(&self, now: Instant) -> usize {
@@ -84,12 +102,98 @@ impl Traffic {
     }
 }
 
+/// Whether someone wants to know soon that the Relay stopped answering. Nobody does on a phone.
+#[derive(Default)]
+struct Watch {
+    until: Option<Instant>,
+    now: bool,
+    /// The oldest ping without an answer. Whatever arrives answers it.
+    asked: Option<Instant>,
+    /// When its answer is due: it waits behind what was sent before it.
+    due: Option<Instant>,
+    last: Option<Instant>,
+    looked: Option<Instant>,
+    /// What is on the line both ways, and of that what we sent. Unlike [`Outbox::is_busy`] this
+    /// knows from each pong what has arrived.
+    line: Option<Traffic>,
+    out: Option<Traffic>,
+    /// For each ping without its pong, how much there was before it: both ways, and sent.
+    pings: std::collections::VecDeque<[u64; 2]>,
+}
+
+/// How long one [`Outbox::watch`] lasts.
+const WATCH: Duration = Duration::from_secs(3);
+/// While it lasts, a silence this long is asked about.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// The loop did not come round for this long: this computer slept, or stood still.
+const STOOD_STILL: Duration = Duration::from_millis(2500);
+
+impl Watch {
+    fn moved(&mut self, bytes: usize, ours: bool, now: Instant) {
+        let new = || Traffic::new(now);
+        self.line.get_or_insert_with(new).add(bytes, now);
+        self.out
+            .get_or_insert_with(new)
+            .add(if ours { bytes } else { 0 }, now);
+    }
+
+    fn pinged(&mut self) {
+        let total = |it: &Option<Traffic>| it.as_ref().map_or(0, |it| it.total);
+        self.pings.push_back([total(&self.line), total(&self.out)]);
+    }
+
+    /// The oldest ping is answered, so what was on the line before it has arrived.
+    fn ponged(&mut self, now: Instant) {
+        let Some([line, out]) = self.pings.pop_front() else {
+            return;
+        };
+        for (it, before) in [(&mut self.line, line), (&mut self.out, out)] {
+            if let Some(it) = it {
+                it.arrived(before, now);
+            }
+        }
+    }
+
+    /// Whether to ping now. `heard`: when the last byte came.
+    fn look(&mut self, now: Instant, heard: Instant) -> bool {
+        if self.looked.is_some_and(|at| now - at > STOOD_STILL) {
+            self.due = self.due.map(|due| due.max(now));
+        }
+        self.looked = Some(now);
+        if self.asked.is_some_and(|asked| heard > asked) {
+            (self.asked, self.due) = (None, None);
+        }
+        let backlog = self.out.as_ref().map_or(Duration::ZERO, |it| it.takes(now));
+        let line = self
+            .line
+            .as_ref()
+            .map_or(Duration::ZERO, |it| it.takes(now));
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let watched = self.until.is_some_and(|until| now < until);
+        // A full line is asked too, to learn what has arrived.
+        let quiet = since(heard) >= WATCH_EVERY
+            || line > WATCH_EVERY && self.last.is_none_or(|at| since(at) >= WATCH_EVERY);
+        let ask = self.asked.is_none() && (self.now || watched && quiet);
+        self.now = false;
+        if ask {
+            (self.asked, self.last) = (Some(now), Some(now));
+            self.due = Some(now + backlog);
+        }
+        ask
+    }
+
+    fn unanswered(&self, now: Instant) -> Option<Duration> {
+        self.due.and_then(|due| now.checked_duration_since(due))
+    }
+}
+
 /// The sending half, shared by the client and its handler.
 #[derive(Clone)]
 pub(crate) struct Outbox {
     tx: Sender<Out>,
     queued: Arc<AtomicUsize>,
     traffic: Arc<Mutex<Traffic>>,
+    watch: Arc<Mutex<Watch>>,
     cap: usize,
     waker: Arc<UdpSocket>,
     closed: Arc<Mutex<Option<CloseReason>>>,
@@ -122,7 +226,7 @@ impl Outbox {
                 .closed_error()
                 .unwrap_or(RingError::Closed(CloseReason::Local)));
         }
-        self.moved(n);
+        self.moved(n, true);
         self.wake();
         Ok(())
     }
@@ -168,7 +272,8 @@ impl Outbox {
     }
 
     /// Counted when it is queued: what waits here is as much in the way as what is on the line.
-    fn moved(&self, bytes: usize) {
+    fn moved(&self, bytes: usize, ours: bool) {
+        self.watched().moved(bytes, ours, Instant::now());
         let mut t = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
         t.add(bytes, Instant::now());
     }
@@ -177,6 +282,33 @@ impl Outbox {
     pub(crate) fn is_busy(&self) -> bool {
         let t = self.traffic.lock().unwrap_or_else(|e| e.into_inner());
         t.busy(Instant::now())
+    }
+
+    fn watched(&self) -> std::sync::MutexGuard<'_, Watch> {
+        self.watch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn watch(&self, now: bool) {
+        let mut w = self.watched();
+        let fresh = w.until.is_none_or(|until| until <= Instant::now());
+        w.until = Some(Instant::now() + WATCH);
+        w.now |= now;
+        drop(w);
+        if fresh || now {
+            self.wake();
+        }
+    }
+
+    pub(crate) fn unanswered(&self) -> Option<Duration> {
+        self.watched().unanswered(Instant::now())
+    }
+
+    /// Whether what others send and get over this connection may hold up an answer.
+    pub(crate) fn is_full(&self) -> bool {
+        let w = self.watched();
+        w.line
+            .as_ref()
+            .is_some_and(|line| line.busy(Instant::now()))
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -207,6 +339,7 @@ pub(crate) fn spawn(
         tx,
         queued: Arc::new(AtomicUsize::new(0)),
         traffic: Arc::new(Mutex::new(Traffic::new(Instant::now()))),
+        watch: Arc::default(),
         cap: cfg.queue_bytes,
         waker: Arc::new(wake_tx),
         closed: Arc::new(Mutex::new(None)),
@@ -289,6 +422,9 @@ impl Io {
         let start = Instant::now();
         let mut last_rx = start;
         let mut next_ping = start + self.cfg.ping_interval;
+        let (mut heard, mut received) = (start, 0);
+        // A ping that waits for room.
+        let mut owed = false;
         loop {
             if self.outbox.local_close.load(Ordering::Acquire) {
                 return CloseReason::Local;
@@ -300,7 +436,10 @@ impl Io {
                 match self.ws.read() {
                     Ok(Message::Text(t)) => {
                         last_rx = Instant::now();
-                        self.outbox.moved(t.len());
+                        self.outbox.moved(t.len(), false);
+                        if t.as_str() == PONG {
+                            self.outbox.watched().ponged(last_rx);
+                        }
                         self.handler.text(t.as_str());
                     }
                     Ok(Message::Close(frame)) => {
@@ -337,6 +476,17 @@ impl Io {
             if now.duration_since(last_rx) >= self.cfg.dead_after {
                 return CloseReason::Dead;
             }
+            if self.ws.get_ref().received() != received {
+                (heard, received) = (now, self.ws.get_ref().received());
+            }
+            let watched = {
+                let mut w = self.outbox.watched();
+                owed |= w.look(now, heard);
+                w.until.is_some_and(|until| now < until)
+            };
+            if owed && self.pending.is_none() {
+                (next_ping, owed) = (now, false);
+            }
             let bye_deadline = self.bye_deadline();
             if bye_deadline.is_some_and(|d| now >= d) {
                 self.bye_timed_out = true;
@@ -345,6 +495,7 @@ impl Io {
             if now >= next_ping {
                 next_ping = now + self.cfg.ping_interval;
                 if self.pending.is_none() {
+                    self.outbox.watched().pinged();
                     if let Err(why) = self.write(Message::text(PING)) {
                         return why;
                     }
@@ -364,7 +515,11 @@ impl Io {
             }
             let timeout = deadline
                 .saturating_duration_since(Instant::now())
-                .min(Duration::from_secs(1));
+                .min(if watched {
+                    WATCH_EVERY / 4
+                } else {
+                    WATCH_EVERY
+                });
             let want_write = self.want_write || self.pending.is_some();
             match poll::wait(self.ws.get_ref().tcp(), want_write, &self.wake, timeout) {
                 Ok(r) => {

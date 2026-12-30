@@ -285,6 +285,22 @@ proptest! {
         prop_assert_eq!(!input(&sent).is_empty(), tracking);
     }
 
+    /// Bug: a notch of the wheel moved one line and a half, and the text less than half as far as
+    /// the fingers, because the distance was divided by a number that no longer held.
+    #[test]
+    fn a_notch_is_three_lines_and_the_text_follows_the_fingers(
+        notches in prop::collection::vec(-3i32..=3, 1..8), row in 10f32..60., steps in 1usize..40,
+        rows in -20i32..20,
+    ) {
+        let turned: f32 = notches.iter().map(|&it| lines_of(it as f32 * 60., row)).sum();
+        prop_assert_eq!(turned, notches.iter().sum::<i32>() as f32 * 3.);
+        // A swipe comes in many small parts, none of which is a notch.
+        let part = rows as f32 * row / steps as f32;
+        prop_assume!(part % 60. != 0.);
+        let swiped: f32 = (0..steps).map(|_| lines_of(part, row)).sum();
+        prop_assert!((swiped - rows as f32).abs() < 0.01, "{} for {}", swiped, rows);
+    }
+
     /// Bug: the wheel did nothing in a full-screen program that does not use the mouse, such as a
     /// pager.
     #[test]

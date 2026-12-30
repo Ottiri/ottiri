@@ -53,4 +53,26 @@ proptest! {
         let wanted = custom.unwrap_or(real[known].or(real[told]).unwrap_or("New chat").to_owned());
         prop_assert_eq!(title("local", &info, &known_titles), wanted);
     }
+
+    /// The terminal says that its Host is away after about three seconds at most, says nothing for
+    /// a shorter gap, and does not stop and start again until the Host answers.
+    #[test]
+    fn a_host_that_is_away_is_shown_once_and_for_as_long(states in prop::collection::vec(0usize..4, 1..80)) {
+        const STEP: Duration = Duration::from_millis(500);
+        let (mut away, start) = (Away::default(), Instant::now());
+        let (mut gone_for, mut before, mut at_once) = (0u32, false, false);
+        for (n, state) in states.into_iter().enumerate() {
+            let mut status = HostStatus::initial("barn", "1", 0);
+            // 0 answers, 1 connects, 2 is silent, 3 is offline.
+            status.set_kind([StatusKind::Connected, StatusKind::Reconnecting, StatusKind::Connected, StatusKind::Offline][state]);
+            status.interrupted = state == 2;
+            let shown = away.look("barn", Some(&status), start + STEP * n as u32);
+            gone_for = if state == 0 { 0 } else { gone_for + 1 };
+            at_once = state != 0 && (at_once || state >= 2);
+            prop_assert_eq!(shown, at_once || STEP * gone_for.saturating_sub(1) >= Away::GAP);
+            prop_assert!(!before || shown || state == 0);
+            before = shown;
+        }
+        prop_assert!(!away.look("mill", None, start), "another Host starts anew");
+    }
 }

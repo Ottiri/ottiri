@@ -127,6 +127,9 @@ impl OwnerRouting {
         self.sessions.attach(connector);
         *self.connector.lock().unwrap() = Arc::downgrade(connector);
     }
+    pub fn connector(&self) -> Option<Arc<Connector>> {
+        self.connector.lock().unwrap().upgrade()
+    }
     pub fn adopt(&self, chain: &RosterChain) {
         let effective = {
             let mut current = self.chain.lock().unwrap();

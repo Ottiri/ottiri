@@ -50,6 +50,7 @@ pub(crate) struct Sock {
     tcp: TcpStream,
     deadline: Option<Instant>,
     budget: Budget,
+    received: u64,
 }
 
 /// A cap on bytes read from the operating system; reads past it report `WouldBlock`. It sits
@@ -111,6 +112,7 @@ impl Read for Sock {
         if let Some(left) = &mut self.budget.left {
             *left -= n;
         }
+        self.received += n as u64;
         Ok(n)
     }
 }
@@ -161,6 +163,11 @@ impl Conn {
     /// Whether a read hit the cap since it was set.
     pub(crate) fn read_budget_spent(&self) -> bool {
         self.sock().budget.spent
+    }
+
+    /// How many bytes came so far, also of a message that is not complete yet.
+    pub(crate) fn received(&self) -> u64 {
+        self.sock().received
     }
 
     pub(crate) fn tcp(&self) -> &TcpStream {
@@ -402,6 +409,7 @@ fn dial_body(
         tcp,
         deadline: Some(deadline),
         budget: Budget::default(),
+        received: 0,
     };
     let conn = if url.tls {
         let cfg = match tls {
@@ -469,6 +477,7 @@ mod tests {
             tcp,
             deadline: None,
             budget: Budget::default(),
+            received: 0,
         };
         let mut got = Vec::new();
         let mut buf = [0; 16];

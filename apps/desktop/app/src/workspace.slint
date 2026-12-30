@@ -253,6 +253,14 @@ export component Workspace inherits Window {
     in property <bool> can-create;
     // The session's Host is out of reach. Its last output stays visible.
     in property <bool> offline;
+    // What the terminal says while its Host is away, and when the next try is.
+    in property <string> away;
+    in property <string> away-next;
+    in property <bool> away-moves;
+    // It is away, but not for long enough to say so.
+    in property <bool> away-soon;
+    callback away-tick();
+    Timer { interval: 500ms; running: root.away-soon || root.away != ""; triggered => { root.away-tick(); } }
     out property <int> anchor: terminal.anchor;
     out property <int> extent: terminal.extent;
     out property <bool> terminal-focused: terminal.terminal-focused;
@@ -789,9 +797,9 @@ export component Workspace inherits Window {
                 }
             }
             alert := Rectangle {
-                x: 0; y: bar.height; height: self.visible ? 52px : 0px; visible: root.notice != "" || (root.offline && root.has-session); background: #302a20; clip: true;
-                Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice != "" ? root.notice : root.session-host + (root.conversing ? " is offline. Your text is kept until it is back." : " is offline. This is its last output. What you type is not sent."); color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
-                if root.notice == "": Action {
+                x: 0; y: bar.height; height: self.visible ? 52px : 0px; visible: root.notice != "" || (root.away != "" && root.conversing); background: #302a20; clip: true;
+                Text { x: 26px; width: parent.width - 150px; height: parent.height; text: root.notice != "" ? root.notice : root.away + (root.away-moves ? "" : ".") + " Your text is kept until it is back."; color: Theme.amber; font-size: 13px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
+                if root.notice == "" && !root.away-moves: Action {
                     x: parent.width - self.width - 26px; y: 8px; width: self.min-width; text: root.session-host-id == "local" ? "Start Host" : "Reconnect";
                     clicked => { root.revive(root.session-host-id); root.focus-terminal(); }
                 }
@@ -801,6 +809,31 @@ export component Workspace inherits Window {
                 // The live screen keeps a margin; its cell grid decides the PTY size.
                 x: 18px; y: alert.y + alert.height + 10px; width: parent.width - 26px - (side.beside ? side.width : 0px); height: parent.height - self.y - 6px;
                 terminal := TerminalView { width: parent.width; height: parent.height; show-status: false; visible: !root.conversing; }
+                // The last output stays readable below it, and keeps its size.
+                if root.away != "" && root.has-session && !root.conversing: Rectangle {
+                    background: #101718.with-alpha(0.6);
+                    Rectangle {
+                        width: min(parent.width, away-words.preferred-width); height: away-words.preferred-height; border-radius: 11px;
+                        background: Theme.raised; border-width: 1px; border-color: Theme.line;
+                        accessible-role: groupbox; accessible-label: root.away;
+                        TouchArea { }
+                        away-words := VerticalLayout {
+                            padding: 16px; padding-left: 22px; padding-right: 22px; spacing: 10px; alignment: center;
+                            Text { text: root.away; color: Theme.fg; font-size: 14px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                            if root.away-moves: HorizontalLayout {
+                                alignment: center; spacing: 6px;
+                                private property <int> at;
+                                Timer { interval: 350ms; running: true; triggered => { at = mod(at + 1, 3); } }
+                                for dot in 3: Rectangle { width: 6px; height: 6px; border-radius: 3px; background: dot == at ? Theme.mint : Theme.line; }
+                            }
+                            if root.away-next != "": Text { text: root.away-next; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                            if !root.away-moves: HorizontalLayout {
+                                alignment: center;
+                                Action { text: root.session-host-id == "local" ? "Start Host" : "Reconnect"; clicked => { root.revive(root.session-host-id); root.focus-terminal(); } }
+                            }
+                        }
+                    }
+                }
                 if !root.has-session: VerticalLayout {
                     alignment: center; spacing: 14px;
                     Text { text: root.session-count == 0 ? "No terminals yet" : "Select a terminal"; color: Theme.muted; horizontal-alignment: center; font-size: 15px; }

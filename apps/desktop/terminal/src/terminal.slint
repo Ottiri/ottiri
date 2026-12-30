@@ -55,7 +55,8 @@ export component TerminalView inherits Rectangle {
     changed status => { root.accessibility-update(); }
     changed closed-reason => { root.accessibility-update(); }
     callback resize(int, int);
-    callback wheel(float, int, int, bool, bool, bool);
+    // Distance and row height in px, column, row, Shift, Ctrl, Alt.
+    callback wheel(float, float, int, int, bool, bool, bool);
     callback key(KeyEvent);
     callback paste(string);
     callback selection(int, int) -> string;
@@ -141,10 +142,8 @@ export component TerminalView inherits Rectangle {
             mouse-cursor: root.leads ? pointer : text;
             scroll-event(event) => {
                 let delta = event.modifiers.shift && event.delta-y == 0px ? event.delta-x : event.delta-y;
-                // On X11 one wheel detent is 120 logical px.
-                // Match three lines and accumulate fractional trackpad steps.
                 if event.modifiers.control { root.zoom(event.delta-y > 0px ? 1 : -1); return accept; }
-                root.wheel(delta / 40px, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
+                root.wheel(delta / 1px, root.cell-height / 1px, clamp(floor(self.mouse-x / root.cell-width), 0, root.columns - 1),
                     self.line,
                     event.modifiers.shift, root.mac && event.modifiers.meta, event.modifiers.alt);
                 return accept;

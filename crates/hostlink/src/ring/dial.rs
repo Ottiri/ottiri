@@ -5,6 +5,7 @@ use crate::dial::{Connection, Diagnosis, DialError, Dialed, Dialer};
 use crate::link::LinkIo;
 use ottiri_protocol::ring::relay::sessions::SessionStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub(crate) struct RelayDialer {
@@ -78,6 +79,25 @@ impl Dialer for RelayDialer {
     }
     fn authorized(&self) -> bool {
         self.authorized()
+    }
+    fn far(&self) -> bool {
+        true
+    }
+    fn watch(&self, now: bool) {
+        if let Some(connector) = self.owner.connector() {
+            connector.watch(now);
+        }
+    }
+    fn full(&self) -> bool {
+        self.owner.connector().is_some_and(|it| it.is_full())
+    }
+    fn unanswered(&self) -> Option<Duration> {
+        self.owner.connector()?.unanswered()
+    }
+    fn redial(&self) {
+        if let Some(connector) = self.owner.connector() {
+            connector.redial();
+        }
     }
 }
 struct RelayConnection {

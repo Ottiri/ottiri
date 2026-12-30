@@ -847,6 +847,19 @@ impl RingClient {
         self.outbox.is_busy()
     }
 
+    /// See [`super::connector::Connector::watch`].
+    pub(crate) fn watch(&self, now: bool) {
+        self.outbox.watch(now);
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.outbox.is_full()
+    }
+
+    pub(crate) fn unanswered(&self) -> Option<Duration> {
+        self.outbox.unanswered()
+    }
+
     /// Ends the connection without a goodbye, as when the Relay stops answering.
     pub(crate) fn give_up(&self) {
         self.outbox.shutdown();

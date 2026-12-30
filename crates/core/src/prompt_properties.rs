@@ -231,6 +231,8 @@ fn claude_note() -> impl Strategy<Value = String> {
         }),
         usage,
         time.prop_map(|t| format!("◎ /goal active ({t})")),
+        r"[1-9][0-9]{0,2}(\.[0-9])?[km]?"
+            .prop_map(|n| format!("new task? /clear to save {n} tokens")),
         Just("◎ /goal paused".to_string()),
         "(nano|vim|vi|emacs|notepad|hx)".prop_map(|e| format!("ctrl+g to edit in {e}")),
         select(vec![

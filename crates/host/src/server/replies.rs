@@ -514,6 +514,27 @@ pub(crate) enum Why {
     Paused,
 }
 
+impl Why {
+    /// For the agent that sent the message, and the user it tells.
+    fn told(self) -> &'static str {
+        match self {
+            Why::Screen(WaitReason::Draft) => {
+                "there is unsent text in the target's input box: the user can send or clear it"
+            }
+            Why::Screen(WaitReason::NoComposer) => {
+                "the target's screen does not show its input box: a menu or another screen may be \
+                 open there, which the user can close"
+            }
+            Why::Screen(WaitReason::Prompt) => "a question to the user is open in the target",
+            Why::GuardPending => {
+                "it is not certain that the target took the message before this one: the user can \
+                 look at its input box"
+            }
+            _ => "the target's screen did not come to rest",
+        }
+    }
+}
+
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -656,6 +677,8 @@ struct TermQueue {
     closed: bool,
     /// Why its head waits, as last logged.
     why: Option<Waiting>,
+    /// What held up the replies that the idle rule returned, for as long as the ledger has them.
+    held_up: VecDeque<(Uuid, Why)>,
     /// Admitted replies whose answer is not out yet, and their events meanwhile.
     unannounced: HashMap<Uuid, Vec<ReplyState>>,
 }
@@ -784,11 +807,19 @@ impl State {
         let Some(q) = self.terms.get_mut(&terminal) else {
             return;
         };
+        // No reason was looked for behind a reply whose Enter did not go out.
+        let why = q.why.as_ref().and_then(|w| w.why);
+        let why = why.unwrap_or(Why::GuardPending);
         let (typing, waiting): (VecDeque<Item>, VecDeque<Item>) = std::mem::take(&mut q.items)
             .into_iter()
             .partition(|i| i.typing);
         q.items = typing;
         q.idle_since = None;
+        if reason == ReturnReason::NotReady {
+            q.held_up.extend(waiting.iter().map(|i| (i.reply, why)));
+            let old = q.held_up.len().saturating_sub(LEDGER_MAX);
+            q.held_up.drain(..old);
+        }
         for item in waiting {
             self.finish(terminal, item, ReplyState::Returned { reason }, now, drop);
         }
@@ -1005,6 +1036,14 @@ impl Replies {
         st.terms
             .get_mut(&terminal)
             .and_then(|q| q.state_of(reply, Instant::now()))
+    }
+
+    /// What held up `reply` when it was returned as not ready, for its sender.
+    pub fn held_up(&self, terminal: Uuid, reply: Uuid) -> Option<&'static str> {
+        let st = lock(&self.inner.state);
+        let held = &st.terms.get(&terminal)?.held_up;
+        let (_, why) = held.iter().rev().find(|(r, _)| *r == reply)?;
+        Some(why.told())
     }
 
     /// Whether a reply is being typed into `terminal`: what its input shows may be that.
@@ -2592,9 +2631,13 @@ mod tests {
             "relaunching is not idle"
         );
         f.set(|l| l.relaunching = false);
+        f.set(|l| l.wait = Some(WaitReason::Draft));
         r.kick(T);
         until("idle", || r.known(T, id(1)).is_some_and(|s| s.is_final()));
         assert_eq!(r.known(T, id(1)), Some(returned(ReturnReason::NotReady)));
+        // The sender hears what was in the way.
+        let told = r.held_up(T, id(1)).unwrap();
+        assert!(told.contains("unsent text"), "{told}");
         assert_eq!(f.started(), 0);
     }
 

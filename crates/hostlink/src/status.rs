@@ -31,6 +31,9 @@ pub struct HostStatus {
     pub(crate) raw_action_target: Option<crate::handle::InputTarget>,
     pub host: String,
     pub status: StatusKind,
+    /// Still connected, but the Host has not answered for some seconds.
+    #[serde(default)]
+    pub interrupted: bool,
     pub last_error: Option<String>,
     pub error_hint: Option<HostErrorHint>,
     pub daemon_version: Option<String>,
@@ -61,6 +64,7 @@ impl HostStatus {
             raw_action_target: None,
             host: host.into(),
             status: StatusKind::Reconnecting,
+            interrupted: false,
             last_error: None,
             error_hint: None,
             daemon_version: None,
@@ -81,6 +85,7 @@ impl HostStatus {
     pub fn set_kind(&mut self, k: StatusKind) {
         if self.status != k {
             self.status = k;
+            self.interrupted = false;
             self.since_ms = now_ms();
         }
     }
@@ -129,7 +134,7 @@ mod tests {
                 "daemonBuild": {"commit": "85ee920a1b2c", "dirty": null, "time": 1},
                 "protocol": null, "daemonCapabilities": [],
                 "incompatibleReason": "daemon-older", "nextRetryAt": null, "sinceMs": 1,
-                "configGeneration": 7, "linkGeneration": 0, "identityAlias": false
+                "configGeneration": 7, "linkGeneration": 0, "identityAlias": false, "interrupted": false
             })
         );
         assert_eq!(serde_json::from_value::<HostStatus>(v).unwrap(), s);

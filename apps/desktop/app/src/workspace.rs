@@ -11,14 +11,15 @@ use crate::{
     ring::{self, Doing, Ring, Standing},
     saved::{Look, Saved},
     sessions::{
-        AGENTS, Options, Past, Project as KnownProject, Start, ago, can_skip, millis, now,
-        parameters, reason,
+        AGENTS, Options, Past, Project as KnownProject, Start, ago, can_skip, millis, not_done,
+        now, parameters, reason, unanswered,
     },
     user_shell_env,
 };
 use anyhow::{Context, Result};
 use ottiri_hostlink::{
-    HostError, HostErrorCode, HostSnapshot, HostStatus, LOCAL_HOST_ID, StatusKind,
+    HostError, HostErrorCode, HostSnapshot, HostStatus, IncompatibleReason, LOCAL_HOST_ID,
+    StatusKind,
 };
 use ottiri_pair::startup;
 use ottiri_terminal::{
@@ -160,6 +161,7 @@ struct App {
     attention: RefCell<Attention>,
     notices: Notices,
     surroundings: RefCell<Surroundings>,
+    away: RefCell<Away>,
     pasting: RefCell<Option<Pasting>>,
     /// The open session, when its program does not take its input: said once each time.
     input_refused: RefCell<Option<Key>>,
@@ -338,10 +340,76 @@ pub fn state_line(info: &TerminalInfo, online: bool, unseen: bool) -> (String, T
 
 fn connection(status: &HostStatus) -> (&'static str, Tone) {
     match status.status {
+        StatusKind::Connected if status.interrupted => ("Connecting…", Tone::Amber),
         StatusKind::Connected => ("Online", Tone::Mint),
         StatusKind::Reconnecting => ("Connecting…", Tone::Amber),
         StatusKind::Offline => ("Offline", Tone::Amber),
         StatusKind::Incompatible => ("Incompatible", Tone::Amber),
+    }
+}
+
+/// Since when the Host of the open session is away, and whether the terminal says so.
+#[derive(Default)]
+struct Away {
+    host: String,
+    since: Option<Instant>,
+    shown: bool,
+    /// The Host was last told so then that a person looks at it.
+    watched: Option<Instant>,
+}
+
+impl Away {
+    fn watch(&mut self, host: &str, now: Instant) -> bool {
+        const EVERY: Duration = Duration::from_secs(4);
+        let due = self.host != host || self.watched.is_none_or(|at| now - at >= EVERY);
+        if due {
+            self.watched = Some(now);
+        }
+        due
+    }
+
+    /// A gap this short shows nothing.
+    const GAP: Duration = Duration::from_secs(3);
+
+    /// Whether the terminal says now that `host` is away. Once it does, it does until the Host
+    /// answers.
+    fn look(&mut self, host: &str, status: Option<&HostStatus>, now: Instant) -> bool {
+        if self.host != host || status.is_some_and(|it| it.usable() && !it.interrupted) {
+            *self = Self {
+                host: host.to_owned(),
+                watched: self.watched,
+                ..Self::default()
+            };
+        }
+        let Some(status) = status.filter(|it| !it.usable() || it.interrupted) else {
+            return self.shown;
+        };
+        let since = *self.since.get_or_insert(now);
+        self.shown |= status.status != StatusKind::Reconnecting || now - since >= Self::GAP;
+        self.shown
+    }
+}
+
+/// What the terminal says about a Host that is away, and when it is tried again.
+fn away_words(name: &str, local: bool, status: &HostStatus, now_ms: u64) -> (String, String) {
+    let next = status
+        .next_retry_at
+        .map_or(0, |at| at.saturating_sub(now_ms));
+    let next = match next.div_ceil(1000) {
+        0 => String::new(),
+        secs => format!("Next try in {secs} s"),
+    };
+    match status.status {
+        StatusKind::Offline if local => ("The Host of this computer does not run".into(), next),
+        StatusKind::Offline => (format!("{name} is offline"), next),
+        StatusKind::Incompatible => (
+            match status.incompatible_reason {
+                Some(IncompatibleReason::DaemonNewer) => "This window needs an update".into(),
+                _ => format!("{name} needs an update"),
+            },
+            next,
+        ),
+        _ => (format!("Reconnecting to {name}…"), String::new()),
     }
 }
 
@@ -664,6 +732,7 @@ impl App {
         self.converse(&hosts);
         self.overview(entries, &hosts);
         self.heading(&hosts);
+        self.show_away();
         self.show_thread(false);
         self.learn_titles(&hosts);
         self.attend(&hosts);
@@ -1172,9 +1241,12 @@ impl App {
         }
         let online = host.is_some_and(|host| host.status.usable());
         ui.set_offline(!online);
+        let offline = host.is_some_and(|host| host.status.status == StatusKind::Offline);
+        let interrupted = host.is_some_and(|host| host.status.interrupted);
         let session = state.open.get(key).map(|open| &open.session);
         let (text, tone) = match (info, session.and_then(Session::closed)) {
-            _ if !online => ("Offline · last output".to_owned(), Tone::Amber),
+            _ if offline => ("Offline · last output".to_owned(), Tone::Amber),
+            _ if !online || interrupted => ("Reconnecting…".to_owned(), Tone::Amber),
             (_, Some(reason)) => (reason.to_owned(), Tone::Amber),
             // Input that did not arrive matters more than what the agent does.
             (_, None) if session.is_some_and(|session| session.status() != CONNECTED) => {
@@ -1867,6 +1939,7 @@ impl App {
             Ok(remote) => self.keep(&key, Session::new(Box::new(remote)), link),
             Err(error) => self.created(&key, Err(error)),
         }
+        self.remember();
         self.ui.invoke_clear_selection();
         self.refresh();
         self.render();
@@ -1878,15 +1951,13 @@ impl App {
             Err(error) => {
                 self.state.borrow_mut().opening.remove(key);
                 let text = &error.message;
-                let unsure = matches!(
-                    error.code,
-                    HostErrorCode::Indeterminate | HostErrorCode::Timeout
-                );
-                if unsure {
-                    self.notice(&format!(
-                        "New session {}: {text}. Not retried; if it started, it appears in the list.",
-                        &key.1.to_string()[..8]
-                    ));
+                if unanswered(&error) {
+                    self.not_done(
+                        &error,
+                        &key.0,
+                        "Not started",
+                        "The session may have started: look in the list before you start it again.",
+                    );
                 } else {
                     // Everything typed is still in the dialog.
                     let why = match Refusal::parse(text) {
@@ -1933,10 +2004,12 @@ impl App {
         let Some(key) = self.about() else {
             return;
         };
-        self.hosts.rename(&key.0, key.1, name, |result| {
+        let host = key.0.clone();
+        self.hosts.rename(&key.0, key.1, name, move |result| {
             if let Err(error) = result {
                 post(move |app| {
-                    app.notice(&format!("Name not saved: {}", error.message));
+                    let doubt = "The new name may be saved: the list shows it then.";
+                    app.not_done(&error, &host, "Name not saved", doubt);
                 });
             }
         });
@@ -1946,16 +2019,58 @@ impl App {
         let Some(key) = self.about() else {
             return;
         };
+        let host = key.0.clone();
         self.hosts.end(&key.0, key.1, move |result| {
             if let Err(error) = result {
                 post(move |app| {
-                    app.notice(&format!(
-                        "Cannot confirm the end of this session: {}. Not retried.",
-                        error.message
-                    ));
+                    let doubt =
+                        "The session may still run: look in the list before you end it again.";
+                    app.not_done(&error, &host, "Not ended", doubt);
                 });
             }
         });
+    }
+
+    fn not_done(&self, error: &HostError, host: &str, refused: &str, doubt: &str) {
+        self.notice(&not_done(error, &self.in_a_sentence(host), refused, doubt));
+    }
+
+    fn in_a_sentence(&self, host: &str) -> String {
+        match host {
+            LOCAL_HOST_ID => "this computer".into(),
+            _ => label(&self.hosts.name(host)).to_string(),
+        }
+    }
+
+    /// Say in the terminal that its Host is away, or stop saying it.
+    fn show_away(&self) {
+        let hosts = self.hosts.snapshot();
+        let active = self.state.borrow().active.clone();
+        let Some((id, _)) = active else {
+            self.ui.set_away_soon(false);
+            return self.ui.set_away(Default::default());
+        };
+        let window = self.ui.window();
+        let minimized = window.with_winit_window(|it| it.is_minimized()).flatten();
+        let looking = self.ui.get_view() == TERMINALS && minimized != Some(true);
+        if looking && self.away.borrow_mut().watch(&id, Instant::now()) {
+            self.hosts.watch(&id);
+        }
+        let status = hosts.iter().find(|it| it.status.host == id);
+        let status = status.map(|it| &it.status);
+        let shown = self.away.borrow_mut().look(&id, status, Instant::now());
+        let (text, next) = match status.filter(|_| shown) {
+            Some(status) => {
+                let local = id == LOCAL_HOST_ID;
+                away_words(&self.in_a_sentence(&id), local, status, now())
+            }
+            None => Default::default(),
+        };
+        self.ui.set_away_moves(text.ends_with('…'));
+        self.ui.set_away(text.into());
+        self.ui.set_away_next(next.into());
+        self.ui
+            .set_away_soon(!shown && self.away.borrow().since.is_some());
     }
 
     fn notice(&self, text: &str) {
@@ -2478,6 +2593,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         attention: RefCell::new(Attention::new(root)),
         notices: Notices::new(Arc::new(|key| post(move |app| app.come_to(key)))),
         surroundings: RefCell::new(Surroundings::new()),
+        away: RefCell::default(),
         pasting: RefCell::default(),
         input_refused: RefCell::default(),
         sizing: slint::Timer::default(),
@@ -2576,7 +2692,9 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         if app.surroundings.borrow_mut().changed() {
             app.hosts.retry();
         }
+        app.show_away();
     });
+    on!(on_away_tick, |app| app.show_away());
     on!(on_revive, |app, host| app.revive(&host));
     on!(on_fold, |app, host| app.fold(&host));
     on!(on_drag_past, |app, lines| app
@@ -2722,10 +2840,18 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         session.follow();
         true
     }));
-    on!(on_wheel, |app, delta, col, row, shift, control, alt| {
+    on!(on_wheel, |app,
+                   distance,
+                   height,
+                   col,
+                   row,
+                   shift,
+                   control,
+                   alt| {
         app.activity();
         app.with_active(|session| {
-            session.wheel(delta, (col as u16, row as u16), (shift, control, alt))
+            let at = (col as u16, row as u16);
+            session.scrolled(distance, height, at, (shift, control, alt))
         });
     });
     on!(on_key, |app, event| {

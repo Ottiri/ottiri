@@ -260,6 +260,9 @@ impl HostAccess {
             Box::new(move |r| w(r.map_err(RightsError::from_host).map(|_| ())));
         delegate!(self, term_control_sent, terminal, host, generation, w)
     }
+    pub fn watch(&self, ttl: std::time::Duration) {
+        delegate!(self, watch, ttl)
+    }
     pub fn kick(&self) {
         delegate!(self, kick)
     }

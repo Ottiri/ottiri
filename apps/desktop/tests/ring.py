@@ -27,7 +27,7 @@ from pair import state_of, stop, wait_for
 from endpoint import WINDOWS
 from settings import build, go_back, offer, runs, update
 from workspace import (fake_ssh, cell, ACCESS, ARTIFACTS, HERE, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
-                       second_host)
+                       second_host, silent)
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -320,6 +320,9 @@ def hosts(tmp, viewer, daemon, shots):
         two.shot('h1-same')
         assert answers(two, 'answers-2') == 1
         print('PASS: both windows show the same shell; still one answer')
+
+        silent(one, relay.front.pid, work)
+        silent(one, two.host_pid(), work, typing=True)
 
         relay.stop()
         time.sleep(2)

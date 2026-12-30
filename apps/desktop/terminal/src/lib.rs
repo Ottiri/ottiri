@@ -209,6 +209,18 @@ pub fn ctrl_and_system(event: &KeyEvent) -> (bool, bool) {
     }
 }
 
+/// How many lines a distance in px is. A notch of a wheel is always 60 px (Slint's window
+/// backend) and moves three lines; the text follows a finger, a row for a row.
+fn lines_of(distance: f32, row: f32) -> f32 {
+    const NOTCH: f32 = 60.;
+    let notches = distance / NOTCH;
+    if notches != 0. && notches.fract() == 0. {
+        notches * 3.
+    } else {
+        distance / row.max(1.)
+    }
+}
+
 fn key_bytes(event: &KeyEvent, application_cursor: bool) -> Vec<u8> {
     let text = event.text.as_str();
     let m = &event.modifiers;
@@ -617,6 +629,17 @@ impl Session {
         drags
     }
 
+    /// Scroll by a distance as the window tells it, in px, where a row has the height `row`.
+    pub fn scrolled(
+        &mut self,
+        distance: f32,
+        row: f32,
+        at: (u16, u16),
+        keys: (bool, bool, bool),
+    ) -> bool {
+        self.wheel(lines_of(distance, row), at, keys)
+    }
+
     /// Scroll by fractional lines. `false`: less than one line so far.
     pub fn wheel(
         &mut self,
@@ -1020,9 +1043,10 @@ pub fn run(
     ui.on_wheel({
         let session = session.clone();
         let weak = ui.as_weak();
-        move |delta, col, row, shift, control, alt| {
+        move |distance, height, col, row, shift, control, alt| {
             let mut session = session.borrow_mut();
-            if session.wheel(delta, (col as u16, row as u16), (shift, control, alt)) {
+            let at = (col as u16, row as u16);
+            if session.scrolled(distance, height, at, (shift, control, alt)) {
                 session.render(&weak.unwrap());
             }
         }

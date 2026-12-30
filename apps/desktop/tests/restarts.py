@@ -23,7 +23,8 @@ def restarts(desk):
     desk.submit('exit 3')
     talks.until(lambda: talks.info(ended).get('exitCode') == 3, 'the end of the shell')
     shell = talks.begin(4, beacon)
-    desk.submit('set -m; nohup sleep 5000 >/dev/null 2>&1 & ' + ('cat /proc/$!/winpid > job' if WINDOWS else 'echo $! > job'))
+    # Under Windows a program gets another process than the shell that starts it, a moment later.
+    desk.submit('set -m; nohup sleep 5000 >/dev/null 2>&1 & ' + ('sleep 1; cat /proc/$!/winpid > job' if WINDOWS else 'echo $! > job'))
     talks.until(lambda: (beacon/'job').exists() and (beacon/'job').read_text().strip(), 'the job')
     job = int((beacon/'job').read_text())
     assert not gone(job)
@@ -57,7 +58,8 @@ def restarts(desk):
         try:
             win, = wait_for(lambda: [win for win in desk.windows() if win not in old], 'the second window', second)
             desk.xd('windowsize', '--sync', win, 1440, 900)
-            desk.xd('windowfocus', '--sync', win, 'sleep', 2, 'key', 'ctrl+Page_Down', 'sleep', 1)
+            # It opens the session that was started last in the first one.
+            desk.xd('windowfocus', '--sync', win, 'sleep', 2)
             # The last keys come less than a second before the end, when nothing is saved yet.
             desk.xd('type', '--delay', 8, '--', ' and more')
             desk.shot('two-windows')

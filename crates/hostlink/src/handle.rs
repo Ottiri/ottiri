@@ -205,6 +205,8 @@ struct Endpoint {
     completion_attention: bool,
     /// The Daemon of this link takes `term.attended`.
     attended: bool,
+    /// What is typed now would go into a connection that may be dead.
+    interrupted: bool,
     link: Option<Arc<Link>>,
     down: HostError,
 }
@@ -216,6 +218,10 @@ pub(crate) struct Shared {
     pub cv: Condvar,
     /// Set by `kick`; the supervisor polls it (no `State` lock needed to kick).
     pub kick: AtomicBool,
+    /// The network changed: the connection is asked at once ([`crate::pulse`]).
+    pub check: AtomicBool,
+    /// Until when a person has a terminal of this Host in view.
+    watched: Mutex<Option<Instant>>,
     /// The current transport process (0: none), for tests.
     child_pid: AtomicU32,
     ep: Mutex<Endpoint>,
@@ -348,6 +354,8 @@ impl Shared {
             }),
             cv: Condvar::new(),
             kick: AtomicBool::new(false),
+            check: AtomicBool::new(false),
+            watched: Mutex::new(None),
             child_pid: AtomicU32::new(0),
             ep: Mutex::new(Endpoint {
                 identity: None,
@@ -355,6 +363,7 @@ impl Shared {
                 down,
                 completion_attention: false,
                 attended: false,
+                interrupted: false,
                 input_target: InputTarget {
                     config_generation,
                     link_generation: 0,
@@ -388,6 +397,7 @@ impl Shared {
             .daemon_capabilities
             .iter()
             .any(|c| c == ottiri_protocol::cap::TERM_ATTENDED);
+        ep.interrupted = st.status.interrupted;
         ep.down = unusable(st);
     }
 
@@ -405,6 +415,13 @@ impl Shared {
             self.sync_ep(st);
             self.mc.observer.status(&st.status);
         }
+    }
+
+    /// Whether a person looks at it now. The Host of this computer is not watched: its socket
+    /// cannot go silent.
+    pub(crate) fn is_watched(&self) -> bool {
+        let until = *self.watched.lock().unwrap();
+        !self.local_host.load(Ordering::SeqCst) && until.is_some_and(|until| Instant::now() < until)
     }
 
     pub(crate) fn snapshot(&self) -> HostSnapshot {
@@ -1137,6 +1154,15 @@ impl HostHandle {
         Shared::usable_link(st)
     }
 
+    /// The link for what a person types. It takes nothing while the Host does not answer: that
+    /// would arrive later, on a screen nobody has seen.
+    fn typing_endpoint(&self, ep: &Endpoint) -> Result<Arc<Link>, HostError> {
+        if ep.interrupted {
+            return Err(HostError::offline("the Host does not answer"));
+        }
+        self.usable_endpoint(ep)
+    }
+
     fn usable_endpoint(&self, ep: &Endpoint) -> Result<Arc<Link>, HostError> {
         if self
             .generation_access
@@ -1653,7 +1679,7 @@ impl HostHandle {
             {
                 return Err(HostError::offline("the input connection changed"));
             }
-            let link = self.usable_endpoint(&ep)?;
+            let link = self.typing_endpoint(&ep)?;
             if let Some((cols, rows)) = size {
                 link.notify(ClientMsg::TermResize {
                     terminal,
@@ -1905,7 +1931,7 @@ impl HostHandle {
         if target.is_some_and(|target| target != ep.input_target) {
             return Err(HostError::offline("the input connection changed"));
         }
-        self.usable_endpoint(&ep)?.notify(ClientMsg::TermInput {
+        self.typing_endpoint(&ep)?.notify(ClientMsg::TermInput {
             terminal: t,
             data,
             handled_completion_id: observed.filter(|_| ep.completion_attention),
@@ -2116,6 +2142,10 @@ impl HostHandle {
         handled: Option<Uuid>,
         w: Waiter,
     ) {
+        // As in `typing_endpoint`. The text stays with the person.
+        if self.sh.lock().status.interrupted {
+            return w(Err(HostError::offline("the Host does not answer")));
+        }
         self.gated_mapped(
             ClientMsg::TermSubmit {
                 terminal,
@@ -2561,7 +2591,14 @@ impl HostHandle {
     }
 
     /// Retry now instead of waiting out the backoff. Never waits on `State`.
+    /// A person has a terminal of this Host in view for the next `ttl`: a connection that goes
+    /// silent is noticed within seconds.
+    pub fn watch(&self, ttl: Duration) {
+        *self.sh.watched.lock().unwrap() = Some(Instant::now() + ttl);
+    }
+
     pub fn kick(&self) {
+        self.sh.check.store(true, Ordering::SeqCst);
         self.sh.kick.store(true, Ordering::SeqCst);
         if let Ok(_st) = self.sh.st.try_lock() {
             self.sh.cv.notify_all();
@@ -3570,6 +3607,39 @@ pub(crate) mod tests {
         rx.recv_timeout(T5).unwrap().unwrap();
         sink.wait_text("done");
         assert!(sink.sizes.lock().unwrap().is_empty());
+    }
+
+    /// What a person sends while the Host does not answer stays with them: it would arrive later,
+    /// for a screen they have not seen.
+    #[test]
+    fn nothing_a_person_sends_goes_to_a_host_that_does_not_answer() {
+        let sh = shared();
+        let caps = [ottiri_protocol::cap::TERM_SUBMIT];
+        let (mut peer, ..) = connect_full(&sh, vec![], crate::link::LinkLimits::default(), &caps);
+        let h = handle(&sh);
+        let t = Uuid::from_u128(1);
+        let interrupt = |on| {
+            let mut st = sh.lock();
+            st.status.interrupted = on;
+            sh.publish(&mut st);
+        };
+        interrupt(true);
+        let typed = h.term_input(t, "typed late".into(), None, None);
+        assert_eq!(typed.unwrap_err().code, HostErrorCode::Offline);
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.reply_submit(
+            t,
+            t,
+            "sent late".into(),
+            None,
+            Box::new(move |r| tx.send(r).unwrap()),
+        );
+        interrupt(false);
+        h.term_input(t, "now".into(), None, None).unwrap();
+        // The first that comes is what was typed after the Host answered.
+        assert_eq!(peer.read_json()["data"], "now");
+        let sent = rx.try_recv().expect("told at once");
+        assert_eq!(sent.unwrap_err().code, HostErrorCode::Offline);
     }
 
     #[test]

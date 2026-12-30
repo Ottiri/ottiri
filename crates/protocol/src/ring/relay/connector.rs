@@ -106,6 +106,9 @@ pub(super) struct Stop {
     pub(super) reason: Option<ByeReason>,
 }
 
+/// A Relay that owes an answer for this long does not answer.
+const SILENT: Duration = Duration::from_secs(2);
+
 pub(super) struct St {
     pub(super) chain: RosterChain,
     /// The current attempt's generation. Bumped for every attempt and when an attempt is
@@ -118,6 +121,8 @@ pub(super) struct St {
     /// `set_chain` since the worker last looked.
     dirty: bool,
     kick: bool,
+    /// The wait for the next dial is one for quota.
+    quota_wait: bool,
     /// Limited state changed (entitlement); the worker re-reports `Connected`.
     refresh: bool,
     pub(super) stop: Option<Stop>,
@@ -572,11 +577,12 @@ impl Inner {
                     }
                 }
                 Err(e) => {
-                    if quota_error(&e) {
+                    let quota = quota_error(&e);
+                    if quota {
                         self.report_quota(gen, &dialed);
                     }
                     let retry_in = backoff.failed(self.backoff_unit);
-                    if self.backoff_wait(retry_in, e.to_string()) {
+                    if self.backoff_wait(retry_in, e.to_string(), quota) {
                         break;
                     }
                     continue;
@@ -626,7 +632,9 @@ impl Inner {
                         }
                         let up_for = up_at.elapsed();
                         let retry_in = self.retry_after(&mut backoff, &why, up_for);
-                        if !retry_in.is_zero() && self.backoff_wait(retry_in, why.to_string()) {
+                        if !retry_in.is_zero()
+                            && self.backoff_wait(retry_in, why.to_string(), quota)
+                        {
                             break 'attempt;
                         }
                         continue 'attempt;
@@ -665,7 +673,8 @@ impl Inner {
     }
 
     /// Reports `Waiting` and waits out `retry_in`. `true`: stopped.
-    fn backoff_wait(&self, retry_in: Duration, error: String) -> bool {
+    fn backoff_wait(&self, retry_in: Duration, error: String, quota: bool) -> bool {
+        lock(&self.st).quota_wait = quota;
         self.set_link(LinkState::Waiting { retry_in, error });
         match self.wait(Some(Instant::now() + retry_in), false) {
             Woke::Stop => {
@@ -706,6 +715,7 @@ impl Connector {
                 link: LinkState::Connecting { attempt: 0 },
                 dirty: false,
                 kick: false,
+                quota_wait: false,
                 refresh: false,
                 stop: None,
                 foreground: None,
@@ -1095,6 +1105,44 @@ impl Connector {
         drop(st);
         c.give_up();
         Check::Gone
+    }
+
+    /// Ask the Relay every second for the next few seconds whether it answers, or once `now`.
+    /// The Relay's runtime answers without waking its store.
+    pub fn watch(&self, now: bool) {
+        if let Some(c) = lock(&self.inner.st).client.clone() {
+            c.watch(now);
+        }
+    }
+
+    /// Whether an answer from another device may wait behind what else goes over this connection.
+    pub fn is_full(&self) -> bool {
+        let c = lock(&self.inner.st).client.clone();
+        c.is_some_and(|c| c.is_full())
+    }
+
+    /// How long an answer of the Relay is overdue.
+    pub fn unanswered(&self) -> Option<Duration> {
+        let c = lock(&self.inner.st).client.clone();
+        c.and_then(|c| c.unanswered())
+    }
+
+    /// Dial again now: a connection that does not answer is ended first, one that does is left
+    /// alone, and so is a Connector that stopped or waits because the Ring is over its quota.
+    pub fn redial(&self) {
+        let mut st = lock(&self.inner.st);
+        // A ping that is only on its way says nothing.
+        let silent = st.client.clone();
+        let silent = silent.filter(|c| c.unanswered().is_some_and(|it| it >= SILENT));
+        let waits = matches!(st.link, LinkState::Waiting { .. }) && !st.quota_wait;
+        if silent.is_some() || waits {
+            st.kick = true;
+            self.inner.cv.notify_all();
+        }
+        drop(st);
+        if let Some(c) = silent {
+            c.give_up();
+        }
     }
 
     /// Whether so much is on the line now that an answer may only be late.

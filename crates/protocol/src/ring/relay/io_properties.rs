@@ -43,3 +43,71 @@ proptest! {
         }
     }
 }
+
+/// The loop looks this often while someone watches.
+const LOOK: Duration = Duration::from_millis(250);
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// While someone watches, a Relay that stops answering is noticed within seconds, whatever
+    /// came or went before, and one that answers never is, on a slow line and after a sleep too.
+    #[test]
+    fn a_silent_relay_is_noticed_and_a_slow_one_is_not(
+        moves in prop::collection::vec((0..40u32, 0..3_000_000usize, any::<bool>()), 0..6),
+        faster in 1..2000usize,
+        sleep in prop::option::of((0..200u32, 3..10_000u64)),
+    ) {
+        let mut now = Instant::now();
+        let (mut watch, mut heard, mut free) = (Watch::default(), now, [now; 2]);
+        let mut pongs = std::collections::VecDeque::new();
+        let speed = (Traffic::SLOW * faster) as u64;
+        let mut moves = moves.into_iter();
+        let (mut next, mut n) = (moves.next(), 0u32);
+        let mut quiet = 0;
+        // Until all of it is through, and then for a while.
+        while quiet < 40 {
+            now += LOOK;
+            n += 1;
+            if let Some((_, still)) = sleep.filter(|(at, _)| *at == n) {
+                now += Duration::from_secs(still);
+            }
+            if let Some((wait, bytes, ours)) = next {
+                next = Some((wait.saturating_sub(1), bytes, ours));
+                if wait == 0 {
+                    // What we get is counted as it comes; both ways are slow.
+                    let way = &mut free[usize::from(ours)];
+                    *way = (*way).max(now) + Duration::from_millis(bytes as u64 * 1000 / speed);
+                    watch.moved(bytes, ours, now);
+                    next = moves.next();
+                }
+            }
+            if free[0] > now {
+                heard = now;
+            }
+            while pongs.front().is_some_and(|at| *at <= now) {
+                pongs.pop_front();
+                heard = now;
+                watch.ponged(now);
+            }
+            watch.until = Some(now + WATCH);
+            if watch.look(now, heard) {
+                watch.pinged();
+                pongs.push_back(free[1].max(now).max(free[0]) + Duration::from_millis(300));
+            }
+            let owed = watch.unanswered(now).unwrap_or_default();
+            prop_assert!(owed < Duration::from_millis(1100), "{:?}", owed);
+            let idle = next.is_none() && free.iter().all(|at| *at < now);
+            quiet = if idle { quiet + 1 } else { 0 };
+        }
+        // Now it is dead. A burst that came just before hides nothing.
+        watch.moved(3_000_000, false, now);
+        let from = now;
+        while watch.unanswered(now).unwrap_or_default() < Duration::from_secs(2) {
+            now += LOOK;
+            watch.until = Some(now + WATCH);
+            watch.look(now, heard);
+            prop_assert!(now - from < Duration::from_secs(4));
+        }
+    }
+}

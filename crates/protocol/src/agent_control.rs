@@ -1302,7 +1302,8 @@ pub struct Waited {
     /// `unconfirmed`: the text waits unsent in the target's input box.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_in_input: bool,
-    /// Why the agent did not carry out a command that it was given ([`AgentOp::Command`]).
+    /// Why the agent did not carry out a command that it was given ([`AgentOp::Command`]), or
+    /// what held up a message that was returned as not ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

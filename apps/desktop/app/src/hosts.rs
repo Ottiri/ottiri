@@ -573,6 +573,13 @@ impl Hosts {
         hosts
     }
 
+    /// A person has a session of this Host in view for the next while.
+    pub fn watch(&self, id: &str) {
+        if let Ok(host) = self.host(id) {
+            host.watch(Duration::from_secs(12));
+        }
+    }
+
     /// Connect now to every Host that is away, instead of after the usual wait.
     pub fn retry(&self) {
         self.manager.kick_all();

@@ -18,6 +18,8 @@ use uuid::Uuid;
 const VERSION: u32 = 1;
 /// A welcome feature: the owner forwards [`BrokerOperation::Attended`].
 const FEATURE_ATTENDED: &str = "attended";
+/// A welcome feature: the owner takes [`BrokerOperation::Watch`].
+const FEATURE_WATCH: &str = "watch";
 /// A client hello feature: the client takes [`Event::Size`]. An older
 /// client never lists it and is never sent one (it could not decode it).
 const FEATURE_SIZE: &str = "size";
@@ -132,6 +134,11 @@ pub(crate) enum BrokerOperation {
         startup_parameters: Option<Vec<String>>,
     },
     Kick,
+    /// A person has a Terminal of this Host in view ([`HostHandle::watch`]). Sent only to an
+    /// owner whose welcome lists [`FEATURE_WATCH`].
+    Watch {
+        ttl_ms: u64,
+    },
     /// `term.rights`: a person's change of a Terminal's rights. Sent only to an owner whose
     /// welcome lists [`FEATURE_RIGHTS`].
     Rights {
@@ -221,6 +228,11 @@ pub(crate) enum BrokerOperation {
     },
 }
 impl BrokerOperation {
+    /// Whether it is about the connection itself: it carries no input, names no connection, and
+    /// is for a Host that is away too.
+    fn about_the_connection(&self) -> bool {
+        matches!(self, Self::Kick | Self::Watch { .. })
+    }
     fn conversation(&self) -> bool {
         matches!(
             self,
@@ -239,6 +251,7 @@ impl BrokerOperation {
             Self::Attach { .. }
                 | Self::Detach { .. }
                 | Self::Kick
+                | Self::Watch { .. }
                 | Self::Attended { .. }
                 | Self::RightsRead { .. }
                 | Self::Follow { .. }
@@ -1050,6 +1063,7 @@ impl Session {
                         client_id: self.id,
                         features: vec![
                             FEATURE_ATTENDED.into(),
+                            FEATURE_WATCH.into(),
                             FEATURE_REPLY.into(),
                             FEATURE_RIGHTS.into(),
                             FEATURE_RING_CONTROL.into(),
@@ -1210,10 +1224,10 @@ impl Session {
             } else {
                 HostHandle::for_identity(raw, request.canonical)
             };
-            // A Kick carries no input and names no connection, so an attempt that reached
+            // A Kick or Watch carries no input and names no connection, so an attempt that reached
             // the Host after the follower's snapshot (the owner's presence kick) must
             // not refuse it: only the configuration generation fences it.
-            let expected = if matches!(request.operation, BrokerOperation::Kick) {
+            let expected = if request.operation.about_the_connection() {
                 // ...but never a currently proven foreign Daemon behind the same endpoint.
                 raw.kick_admitted()?;
                 InputTarget {
@@ -1562,6 +1576,11 @@ impl Session {
                 };
                 self.person_gate(broker, id, true, Box::new(forward));
             }
+            BrokerOperation::Watch { ttl_ms } => {
+                // Not longer than any window asks for.
+                raw.watch(Duration::from_millis(ttl_ms.min(60_000)));
+                done(Ok(Value::Null));
+            }
             BrokerOperation::Kick => match raw.kick_admitted() {
                 Ok(()) => {
                     raw.kick();
@@ -1743,6 +1762,8 @@ struct ClientState {
     epoch: Option<Uuid>,
     /// The current owner forwards `term.attended`.
     attended: bool,
+    /// The current owner takes [`BrokerOperation::Watch`].
+    watch: bool,
     /// The current owner takes [`BrokerOperation::Reply`].
     reply: bool,
     /// The current owner takes [`BrokerOperation::Rights`].
@@ -1793,6 +1814,7 @@ impl BrokerClient {
             state: Mutex::new(ClientState {
                 epoch: None,
                 attended: false,
+                watch: false,
                 reply: false,
                 rights: false,
                 ring_control: false,
@@ -1986,7 +2008,7 @@ impl BrokerClient {
                     .iter()
                     .find(|s| s.status.host == row.id)
                     .ok_or_else(|| HostError::offline("Host snapshot not yet available"))?;
-                if !snapshot.status.usable() && !matches!(operation, BrokerOperation::Kick) {
+                if !snapshot.status.usable() && !operation.about_the_connection() {
                     return Err(HostError::offline("Host broker connection is not usable"));
                 }
                 InputTarget {
@@ -2165,6 +2187,7 @@ impl BrokerClient {
             }
             st.client = None;
             st.attended = false;
+            st.watch = false;
             st.reply = false;
             st.rights = false;
             st.ring_control = false;
@@ -2224,6 +2247,7 @@ impl BrokerClient {
                 }
                 st.epoch = Some(owner_epoch);
                 st.attended = features.iter().any(|f| f == FEATURE_ATTENDED);
+                st.watch = features.iter().any(|f| f == FEATURE_WATCH);
                 st.reply = features.iter().any(|f| f == FEATURE_REPLY);
                 st.rights = features.iter().any(|f| f == FEATURE_RIGHTS);
                 st.ring_control = features.iter().any(|f| f == FEATURE_RING_CONTROL);
@@ -2915,6 +2939,13 @@ impl BrokerHostProxy {
             None,
             w,
         );
+    }
+    /// See [`HostHandle::watch`]. An older owner notices a silent connection as late as before.
+    pub fn watch(&self, ttl: Duration) {
+        if self.client.state.lock().unwrap().watch {
+            let ttl_ms = ttl.as_millis() as u64;
+            let _ = self.enqueue(BrokerOperation::Watch { ttl_ms }, None);
+        }
     }
     pub fn kick(&self) {
         self.kick_with_reply(Box::new(|_| {}));

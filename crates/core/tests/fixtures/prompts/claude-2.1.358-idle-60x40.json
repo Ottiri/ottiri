@@ -1,0 +1,13 @@
+{
+  "agent": "claude",
+  "version": "2.1.358",
+  "cols": 60,
+  "rows": 40,
+  "synthetic": false,
+  "source": "recorded 2026-12-30 from a Terminal of this size with a temporary home, a status line of two rows and a model server on loopback; two turns, then a minute without input",
+  "expect": null,
+  "composer": true,
+  "says": null,
+  "images": 0,
+  "input": ""
+}

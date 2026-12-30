@@ -710,7 +710,10 @@ def mouse(desk):
     desk.xd('mousemove', *cell(5, 5), 'click', 4)
     wait_for((project/'wheel').exists, 'the wheel', desk.window)
     keys = (project/'wheel').read_bytes()
-    assert keys and not keys.replace(b'\x1b[A', b''), keys
+    # Three lines for a notch. A simulated one counts twice under X11, a real one does not, and a
+    # Mac makes it longer by itself.
+    notches = len(keys) / 9
+    assert keys == b'\x1b[A' * (len(keys) // 3) and (notches >= 1 if MAC else notches == (1 if WINDOWS else 2)), keys
     assert clip() == b'from-a-program', clip()
     print('PASS: the wheel moves a full-screen program, and a program can copy')
 
@@ -970,6 +973,58 @@ def daemons_of(home):
     return found
 
 
+# Where the terminal shows its first line.
+FIRST_LINE = 360, 115, 200, 14
+
+
+def silent(desk, still, work, links=None, typing=False):
+    """The connection to the Host in view stays open, but nothing comes any more, because the process
+    `still` stands still. `typing`: it is noticed once a person types. `links`: a file that grows with each connection."""
+    count = lambda: links and links.read_text()
+    for name in ('before', 'after'):
+        (work/name).unlink(missing_ok=True)
+    size = lambda name: (desk.submit(f'stty size > {name}'), wait_for((work/name).exists, name, desk.window), time.sleep(.3), (work/name).read_text())[-1]
+    desk.submit('clear; echo ' + 'M' * 24)
+    before, connected = size('before'), count()
+    desk.submit('clear; echo ' + 'M' * 24)
+    time.sleep(1)
+    bright = desk.ink(*FIRST_LINE)
+    assert bright > 40
+    dark = lambda: desk.ink(*FIRST_LINE) < bright / 4
+    # An idle shell is no lost connection.
+    for _ in range(20):
+        time.sleep(.5)
+        assert not dark(), 'a connection that works is shown as lost'
+
+    def stand_still(seconds):
+        pause(still)
+        start = time.monotonic()
+        if typing:
+            desk.submit('true')
+        try:
+            wait_for(dark, 'the terminal says that the connection is lost', desk.window, seconds=8)
+            shown = time.monotonic() - start
+            desk.submit('touch late')
+            time.sleep(max(0, seconds - shown))
+            desk.shot(f'silent-{seconds}')
+        finally:
+            pause(still, False)
+        start = time.monotonic()
+        wait_for(lambda: not dark(), 'the terminal is back', desk.window, seconds=20)
+        print(f'shown after {shown:.1f} s, back {time.monotonic() - start:.1f} s after the Host')
+        assert shown < 4.5, shown
+        time.sleep(1.5)
+
+    stand_still(5)
+    assert count() == connected, 'a short gap costs a new connection'
+    stand_still(12)
+    assert not links or count() != connected, 'the dead connection was kept'
+    desk.shot('silent-back')
+    assert size('after') == before, 'the terminal changed its size'
+    assert not (work/'late').exists(), 'typed into a lost connection, and it came later'
+    print('PASS: a connection that goes silent shows in the terminal, comes back by itself, and nothing typed arrives late')
+
+
 def remote(desk):
     tower, barn = folders(desk.tmp, 'tower', 'barn')
     tools, = folders(desk.tmp, 'tools')
@@ -1054,8 +1109,8 @@ def remote(desk):
             time.sleep(1)
             desk.submit('echo lost >> writes')
             desk.shot(f'cut-{name}')
-            # The first line of the last output is still there: its letters are on the screen.
-            assert desk.ink(360, 167, 200, 14) > 40, f'the last output of {name} is gone'
+            # The start of the last output is still there: its letters are on the screen. Git Bash begins with an empty line.
+            assert desk.ink(*FIRST_LINE[:3], 50) > 40, f'the last output of {name} is gone'
             time.sleep(4)
             (desk.tmp/f'cut-{name}').unlink()
             links = (desk.tmp/f'links-{name}').read_text()
@@ -1069,12 +1124,16 @@ def remote(desk):
             desk.shot(f'back-{name}')
         print('PASS: both links lost during output; same shells back, nothing typed twice or late')
 
+        silent(desk, hosts['barn'].pid, desk.tmp/'barn/work', desk.tmp/'links-barn')
+
         stop(hosts['barn'])
         before = len((desk.tmp/'links-barn').read_text().split())
         wait_for(lambda: len((desk.tmp/'links-barn').read_text().split()) > before, 'a retry', desk.window)
         time.sleep(1)
         assert daemons_of(barn) == [], 'the window started a Host'
         desk.shot('barn-stopped')
+        time.sleep(12)
+        desk.shot('barn-offline')
         print('PASS: a stopped Host stays stopped')
     finally:
         for process in hosts.values():

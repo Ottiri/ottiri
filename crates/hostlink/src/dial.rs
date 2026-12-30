@@ -51,6 +51,23 @@ pub trait Dialer: Send + Sync {
     fn authorized(&self) -> bool {
         true
     }
+
+    /// Whether the way there leads through the Relay, where a question to the Host costs.
+    fn far(&self) -> bool {
+        false
+    }
+    /// Look closely for the next seconds whether the Relay answers, or ask it `now`.
+    fn watch(&self, _now: bool) {}
+    /// Whether an answer may wait behind what other Hosts get and send on the same connection.
+    fn full(&self) -> bool {
+        false
+    }
+    /// How long an answer of the Relay is overdue.
+    fn unanswered(&self) -> Option<Duration> {
+        None
+    }
+    /// End a connection to the Relay that does not answer, or do not wait for the next try.
+    fn redial(&self) {}
 }
 
 /// What carries a link: the transport child, or a socket. Dropping it ends it too.

@@ -3,7 +3,8 @@
 //! fails requests past their deadline. Completion is callback-based ([`Waiter`]); waiters are
 //! never called while a link lock is held.
 
-use crate::errors::HostError;
+use crate::errors::{HostError, HostErrorCode};
+use crate::pulse::Traffic;
 use ottiri_protocol::correlate::Correlator;
 use ottiri_protocol::frame::{read_frame, Frame, FrameDecoder};
 use ottiri_protocol::msg::{
@@ -149,6 +150,7 @@ pub struct Link {
     closed: AtomicBool,
     /// The text of an `error` message from the Daemon, the reason it will close.
     remote_error: Mutex<Option<String>>,
+    traffic: Arc<Mutex<Traffic>>,
     /// Interrupts the stream under the reader ([`Link::establish_bare`]): called once, on
     /// the first shutdown, so a closed link's reader ends at once.
     cut: Mutex<Option<Cut>>,
@@ -311,6 +313,7 @@ impl Link {
             limits,
             closed: AtomicBool::new(false),
             remote_error: Mutex::new(None),
+            traffic: Arc::new(Mutex::new(Traffic::new(Instant::now()))),
             cut: Mutex::new(cut),
         });
         // Every failure from here on closes the link, which runs the cut.
@@ -369,6 +372,9 @@ impl Link {
             return Err(HostError::busy());
         }
         q.bytes += frame.len();
+        let mut traffic = self.traffic.lock().unwrap();
+        traffic.sent(frame.len(), Instant::now());
+        drop(traffic);
         q.frames.push_back((id, frame));
         drop(q);
         self.q_cv.notify_one();
@@ -449,7 +455,33 @@ impl Link {
     /// Send `msg` without an id: the Daemon does not answer.
     pub fn notify(&self, msg: ClientMsg) -> Result<(), HostError> {
         let f = encode_msg(&msg, None).map_err(|e| HostError::invalid(e.to_string()))?;
-        self.enqueue(f)
+        self.enqueue(f)?;
+        if matches!(msg, ClientMsg::TermInput { .. }) {
+            self.traffic.lock().unwrap().typed(Instant::now());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn traffic(&self) -> Traffic {
+        *self.traffic.lock().unwrap()
+    }
+
+    /// Ask for a sign of life ([`crate::pulse`]): something that every Host answers at once,
+    /// be it with a refusal, and that changes nothing there.
+    pub(crate) fn ask(&self) {
+        let question = ClientMsg::TermSubmitStatus {
+            terminal: Uuid::nil(),
+            replies: Vec::new(),
+        };
+        let traffic = self.traffic.clone();
+        let before = traffic.lock().unwrap().total;
+        let answered: Waiter = Box::new(move |answer| {
+            // A refusal is an answer; an end of the connection or of the time is none.
+            if answer.is_ok() || answer.is_err_and(|e| e.code == HostErrorCode::Remote) {
+                traffic.lock().unwrap().answered(before, Instant::now());
+            }
+        });
+        let _ = self.request(question, Duration::from_secs(60), answered);
     }
 
     /// Stop writing and fail every pending request. The reader ends when the stream does
@@ -588,6 +620,7 @@ impl Link {
         handshake: mpsc::Sender<Handshake>,
     ) {
         let mut handshake = Some(handshake);
+        let r = &mut Heard(r, &self.traffic);
         let read = if bare {
             self.read_bare(r, ours, &mut handshake)
         } else {
@@ -848,6 +881,19 @@ fn decode_wiping(mut j: Vec<u8>) -> Result<ServerMsg, DecodeError> {
         ottiri_protocol::ring_admin::wipe(&mut j);
     }
     m
+}
+
+/// Notes when something arrives, also while a large frame is still on its way.
+struct Heard<'a>(&'a mut dyn Read, &'a Mutex<Traffic>);
+
+impl Read for Heard<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n > 0 {
+            self.1.lock().unwrap().heard = Instant::now();
+        }
+        Ok(n)
+    }
 }
 
 fn read_some(r: &mut dyn Read, buf: &mut [u8]) -> Result<usize, String> {

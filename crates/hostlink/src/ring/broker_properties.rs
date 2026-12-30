@@ -291,16 +291,19 @@ proptest! {
         let mut expected = *seen.get(&known);
         expected.config_generation += u64::from(edited);
         host.sh.kick.store(false, Ordering::Release);
-        session.receive(ClientMessage::Request(Box::new(BrokerRequest {
-            owner_epoch: broker.epoch,
-            request_id: 1,
-            host: "h_abcdefgh".into(),
-            canonical: key(1),
-            expected,
-            operation: BrokerOperation::Kick,
-        }))).unwrap();
-        let kicked = host.sh.kick.load(Ordering::Acquire);
-        prop_assert_eq!(kicked, !edited && proven != Some(false));
+        for (request_id, operation) in [(1, BrokerOperation::Kick), (2, BrokerOperation::Watch { ttl_ms: 9000 })] {
+            session.receive(ClientMessage::Request(Box::new(BrokerRequest {
+                owner_epoch: broker.epoch,
+                request_id,
+                host: "h_abcdefgh".into(),
+                canonical: key(1),
+                expected,
+                operation,
+            }))).unwrap();
+        }
+        let done = !edited && proven != Some(false);
+        prop_assert_eq!(host.sh.kick.load(Ordering::Acquire), done);
+        prop_assert_eq!(host.sh.is_watched(), done);
         broker.stop();
     }
 }

@@ -259,6 +259,7 @@ pub(crate) fn wait(
                 (ReplyState::Returned { reason }, _) => {
                     let mut w = done(WaitOutcome::Returned, Some(&cur), reply, resume(floor));
                     w.reason = Some(reason);
+                    w.error = d.replies.held_up(id, r).map(String::from);
                     return Ok(w);
                 }
                 (ReplyState::Unconfirmed, _) => {

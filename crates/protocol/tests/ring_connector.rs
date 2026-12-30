@@ -1386,3 +1386,38 @@ fn a_check_ends_a_silent_connection_but_never_a_busy_one() {
     assert!(rec.connected(), "dialed again at once");
     c.stop(ByeReason::quit());
 }
+
+/// All Hosts share the connection to the Relay. One that is silent asks for a new connection
+/// again and again: that ends only one on which the Relay itself does not answer.
+#[test]
+fn a_redial_ends_only_a_connection_on_which_the_relay_is_silent() {
+    let r = relay();
+    let ring = TestRing::new(&r.url());
+    let mut cc = cfg(&r, &ring.chain, ring.desktop.clone());
+    cc.stable_after = Duration::ZERO;
+    cc.client.timeouts.dead_after = Duration::from_secs(60);
+    let (c, rec) = start(cc);
+    assert!(rec.connected());
+    rec.clear();
+    // Nothing is owed yet.
+    c.redial();
+    assert!(r.fault(
+        &ring.ring_id(),
+        &ring.desktop.sign_key(),
+        Fault::StopReading
+    ));
+    let owed = || {
+        c.watch(false);
+        c.unanswered().unwrap_or_default()
+    };
+    wait_until("a ping is on its way", || owed() > Duration::ZERO);
+    c.redial();
+    // A new connection would owe nothing.
+    wait_until("it is overdue on the same connection", || {
+        owed() > Duration::from_millis(2100)
+    });
+    assert!(!rec.all().iter().any(|e| matches!(e, Ev::State(_))));
+    c.redial();
+    assert!(rec.connected(), "dialed again at once");
+    c.stop(ByeReason::quit());
+}

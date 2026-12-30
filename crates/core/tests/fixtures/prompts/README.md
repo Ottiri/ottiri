@@ -388,6 +388,12 @@ Recorded 2026-12-27 in the same way, with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=
 empty input shows a faint suggestion with the caret on its first letter. Nobody typed it. Where
 Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is not faint.
 
+## Left alone for a while (`claude-2.1.358-idle-*`)
+
+Recorded 2026-12-30 in the same way, with `CLAUDE_CODE_IDLE_THRESHOLD_MINUTES=1` and
+`CLAUDE_CODE_IDLE_TOKEN_THRESHOLD=5`. Above the empty input it says `new task? /clear to save 18
+tokens` until the next message. It used to be taken for a menu, and messages came back.
+
 ## Screens of an agent's own (`*-own-screen-*`)
 
 Recorded 2026-12-27: commands that show a screen in place of the input. It is no question that the

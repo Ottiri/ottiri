@@ -1,6 +1,6 @@
 //! What can be started or resumed on a Host: its projects and their past agent sessions.
 use crate::hosts::Hosts;
-use ottiri_hostlink::HostError;
+use ottiri_hostlink::{HostError, HostErrorCode};
 use ottiri_protocol::{launch::LaunchSpec, startup_params::Refusal};
 use ottiri_terminal::place;
 use serde::Deserialize;
@@ -69,6 +69,25 @@ pub fn reason(error: &str) -> String {
             refusal.entry, refusal.reason
         ),
         None => error.into(),
+    }
+}
+
+/// Whether nobody knows if the Host did what it was asked: no answer came.
+pub fn unanswered(error: &HostError) -> bool {
+    matches!(
+        error.code,
+        HostErrorCode::Indeterminate | HostErrorCode::Timeout
+    )
+}
+
+/// Why something was not done, or that `host` gave no answer and what may be then. `refused`
+/// begins the first, `doubt` is a sentence for the second; the technical reason is in the log.
+pub fn not_done(error: &HostError, host: &str, refused: &str, doubt: &str) -> String {
+    if unanswered(error) {
+        eprintln!("ottiri: no answer from {host}: {error}");
+        format!("No answer from {host}. {doubt}")
+    } else {
+        format!("{refused}: {}", reason(&error.message))
     }
 }
 

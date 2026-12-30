@@ -33,6 +33,19 @@ proptest! {
         prop_assert_eq!(spec.startup_parameters.is_some(), !options.parameters.is_empty());
     }
 
+    /// Bug: a Host that did not answer was told in the words of the program. The person hears which
+    /// Host it is and what may have happened; a refusal says why.
+    #[test]
+    fn no_answer_is_told_in_plain_words(code in 0usize..4, why in "[a-z]{8,20}") {
+        let codes = [HostErrorCode::Timeout, HostErrorCode::Indeterminate, HostErrorCode::Offline, HostErrorCode::Remote];
+        let error = HostError::new(codes[code], why.clone());
+        let told = not_done(&error, "BARN", "Not started", "It may have started.");
+        let silent = code < 2;
+        prop_assert_eq!(told.contains(&why), !silent, "{}", told);
+        prop_assert_eq!(told.contains("BARN") && told.contains("may have"), silent);
+        prop_assert_eq!(told.starts_with("Not started"), !silent);
+    }
+
     /// Bug: a project with a dot or an underscore in its path showed no past sessions: its
     /// folder in the agent's storage was looked for under another name.
     #[test]

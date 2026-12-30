@@ -4,8 +4,9 @@
 use crate::cancel::CancelToken;
 use crate::dial::{Connection, DialError, Dialer};
 use crate::errors::HostErrorHint;
-use crate::handle::Shared;
+use crate::handle::{Shared, State};
 use crate::link::{Link, LinkError};
+use crate::pulse::{Pulse, Sign, Watch};
 use crate::status::{now_ms, IncompatibleReason, StatusKind};
 use crate::version::{classify, Classified};
 use ottiri_protocol::build::BuildId;
@@ -15,6 +16,10 @@ use std::time::{Duration, Instant};
 
 const FIRST_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const OFFLINE_AFTER: u32 = 3;
+/// The longest wait for a Host that a person looks at, in units of the schedule, and for how
+/// many tries.
+const WATCHED_WAIT: u32 = 5;
+const WATCHED_TRIES: u32 = 30;
 /// How often waits re-check the cancel token and the kick flag.
 const POLL: Duration = Duration::from_millis(50);
 const REATTACH_RETRIES: u32 = 30;
@@ -157,8 +162,22 @@ impl Sup {
         }
     }
 
+    /// A person looks at this Host: it is there again soon after the network is.
+    fn hurried(&self, delay: Duration) -> Duration {
+        if self.sh.is_watched() && self.backoff.failures <= WATCHED_TRIES {
+            delay.min(self.unit() * WATCHED_WAIT)
+        } else {
+            delay
+        }
+    }
+
     fn failed(&mut self, f: Failure) -> Duration {
-        let mut delay = self.backoff.failed(self.unit());
+        let delay = self.backoff.failed(self.unit());
+        let mut delay = self.hurried(delay);
+        if self.sh.is_watched() {
+            // The way to the Relay has waits of its own.
+            self.dialer.redial();
+        }
         let mut st = self.sh.lock();
         match f.incompatible {
             Some((reason, version, build)) => {
@@ -196,6 +215,7 @@ impl Sup {
         let delay = self
             .backoff
             .ended(up_for, self.sh.mc.stable_after, self.unit());
+        let delay = self.hurried(delay);
         self.sh.set_link(&mut st, None);
         st.status
             .set_kind(if self.backoff.failures < OFFLINE_AFTER {
@@ -216,6 +236,8 @@ impl Sup {
         let mut retry_delay = Duration::from_millis(10);
         let mut retries = 0u32;
         let mut retry_at = Instant::now() + retry_delay;
+        let mut pulse = Pulse::default();
+        self.sh.check.store(false, Ordering::SeqCst);
         let mut st = self.sh.lock();
         loop {
             if self.cancel.is_cancelled() || st.gen != c.gen {
@@ -227,6 +249,12 @@ impl Sup {
                         .clone()
                         .unwrap_or_else(|| "connection lost".into()),
                 );
+            }
+            if self.sign(&mut pulse, &c.link, &mut st) == Sign::Gone {
+                drop(st);
+                self.dialer.redial();
+                c.link.close();
+                return Parked::Closed("the Host stopped answering".into());
             }
             // Fresh identity proof may make previously gated attachments eligible.
             // Preserve the same bounded backpressure retries as ordinary adoption.
@@ -256,6 +284,39 @@ impl Sup {
             }
             st = self.sh.cv.wait_timeout(st, wait).unwrap().0;
         }
+    }
+
+    /// Asks the Host for a sign of life when it is time to, and shows when none comes.
+    fn sign(&self, pulse: &mut Pulse, link: &Link, st: &mut State) -> Sign {
+        if self.sh.local_host.load(Ordering::SeqCst) {
+            return Sign::Alive;
+        }
+        let watch = match (self.sh.is_watched(), self.dialer.far()) {
+            (false, _) => Watch::No,
+            (true, false) => Watch::Near,
+            (true, true) => Watch::Far,
+        };
+        let changed = self.sh.check.swap(false, Ordering::SeqCst);
+        if changed {
+            pulse.check();
+        }
+        if changed || watch == Watch::Far {
+            self.dialer.watch(changed);
+        }
+        let relay = self.dialer.unanswered();
+        let (ask, sign) = pulse.look(
+            Instant::now(),
+            link.traffic(),
+            watch,
+            relay,
+            self.dialer.full(),
+        );
+        if ask {
+            link.ask();
+        }
+        st.status.interrupted = sign != Sign::Alive;
+        self.sh.publish(st);
+        sign
     }
 
     fn attempt(&mut self) -> Attempt {
