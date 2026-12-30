@@ -9,7 +9,7 @@ The Host keeps the Artifact with the agent's session. When the user opens it, th
 - **The browser and not a view in the window.** The desktop is built with Slint, which has no web view. An embedded browser would add a large part to every download that we would have to keep safe. The user's browser is already there and up to date.
 - **No copies.** A device keeps what it fetched in memory while Ottiri runs. When the Host is offline, a page that was not open yet cannot open.
 - **Two layers.** Ottiri's bar is the page of that address. The agent's page is in an iframe with `sandbox="allow-scripts"` and the same `sandbox` in its Content-Security-Policy, so it has an origin of its own: no cookies, no storage, no way to the bar, to other Artifacts or to other local servers. The two have different secrets in their paths. The address given to the browser works once.
-- **Only the user sends.** The page can propose a text with `ottiri.send(text)`. The bar shows the whole of it and never exchanges it while it is open. The user can change it, send it or drop it. The text arrives as the user's message, with the Artifact and its version in front.
+- **Only the user sends.** The page can propose a text with `ottiri.send(text)`. The bar shows the whole of it and never exchanges it while it is open. The user can change it, send it or drop it. The text arrives as the user's message, with the Artifact and its version in front. A page with several questions gives each answer with `ottiri.answer(question, answer, total)`. The bar only collects and counts them; they become a text when the user asks to review it, and then the same rules apply. Answers to one version never mix with those to another.
 
 ## Consequences
 

@@ -216,6 +216,17 @@ impl Reach {
             Reach::Ring => "Relay",
         }
     }
+
+    /// The same in a sentence. A phone reaches only what is in the Ring.
+    pub fn note(self, in_ring: bool) -> &'static str {
+        match (self, in_ring) {
+            (Reach::Local, true) => "This computer. Also in your Ring.",
+            (Reach::Local, false) => "This computer.",
+            (Reach::Ssh, true) => "Reached over SSH. Also in your Ring.",
+            (Reach::Ssh, false) => "Reached over SSH. Not in your Ring.",
+            (Reach::Ring, _) => "In your Ring, reached through its Relay.",
+        }
+    }
 }
 
 /// How often a window looks whether another one changed the Host list.
@@ -439,7 +450,8 @@ impl ottiri_artifact_view::Source for Artifact {
     fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
         let answer = Reader(self.host()?).command(method, params);
         answer.map_err(|error| match error.code {
-            HostErrorCode::Offline | HostErrorCode::Timeout => "its Host is offline".into(),
+            HostErrorCode::Offline => "its Host is offline".into(),
+            HostErrorCode::Timeout => "its Host does not answer".into(),
             _ => error.message,
         })
     }

@@ -6,7 +6,7 @@
 import nativeModule from "./ottiri_ffi-ffi";
 import { type UniffiRustFutureContinuationCallback, type UniffiForeignFutureDroppedCallback, type UniffiForeignFutureDroppedCallbackStruct, type UniffiVTableCallbackInterfaceOttiriFfiChatListener, type UniffiVTableCallbackInterfaceOttiriFfiLiveListener, type UniffiVTableCallbackInterfaceOttiriFfiReplyListener, type UniffiVTableCallbackInterfaceOttiriFfiRingListener,
 } from "./ottiri_ffi-ffi";
-import { type FfiConverter, type UniffiByteArray, type UniffiGcObject, type UniffiHandle, type UniffiObjectFactory, type UniffiReferenceHolder, type UniffiRustCallStatus, AbstractFfiConverterByteArray, Cursor, FfiConverterArray, FfiConverterBool, FfiConverterInt32, FfiConverterObject, FfiConverterObjectWithCallbacks, FfiConverterOptional, FfiConverterUInt16, FfiConverterUInt32, FfiConverterUInt64, FfiConverterUInt8, RustBuffer, UniffiAbstractObject, UniffiEnum, UniffiError, UniffiInternalError, UniffiResult, UniffiRustCaller, destructorGuardSymbol, pointerLiteralSymbol, uniffiCreateFfiConverterString, uniffiCreateRecord, uniffiRustCallAsync, uniffiTraitInterfaceCallWithError, uniffiTypeNameSymbol, variantOrdinalSymbol,
+import { type FfiConverter, type UniffiByteArray, type UniffiGcObject, type UniffiHandle, type UniffiObjectFactory, type UniffiReferenceHolder, type UniffiRustCallStatus, AbstractFfiConverterByteArray, Cursor, FfiConverterArray, FfiConverterBool, FfiConverterFloat32, FfiConverterInt32, FfiConverterObject, FfiConverterObjectWithCallbacks, FfiConverterOptional, FfiConverterUInt16, FfiConverterUInt32, FfiConverterUInt64, FfiConverterUInt8, RustBuffer, UniffiAbstractObject, UniffiEnum, UniffiError, UniffiInternalError, UniffiResult, UniffiRustCaller, destructorGuardSymbol, pointerLiteralSymbol, uniffiCreateFfiConverterString, uniffiCreateRecord, uniffiRustCallAsync, uniffiTraitInterfaceCallWithError, uniffiTypeNameSymbol, variantOrdinalSymbol,
 } from "@ubjs/core";
 const uniffiCaller = new UniffiRustCaller(() => ({ code: 0 }));
 
@@ -782,6 +782,58 @@ const FfiConverterTypeApprovedView = (() => {
              FfiConverterTypeMachineKind.allocationSize(value.kind) +
              FfiConverterSequenceString.allocationSize(value.names) +
              FfiConverterBool.allocationSize(value.replacedStandalone);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
+ * An Artifact on its way to this phone.
+ */
+export type ArtifactProgressView = {
+    /**
+     * For the user, for example "1.2 of 4.8 MB" or "Waiting for desk…".
+     */
+    words: string,
+    /**
+     * Part of the whole, from 0 to 1. `None`: its size is not known yet.
+     */
+    part?: number
+}
+
+/**
+ * Generated factory for {@link ArtifactProgressView} record objects.
+ */
+export const ArtifactProgressView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ArtifactProgressView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ArtifactProgressView>,
+    });
+})();
+
+const FfiConverterTypeArtifactProgressView = (() => {
+    type TypeName = ArtifactProgressView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                words: FfiConverterString.readFromCursor(c), 
+                part: FfiConverterOptionalFloat32.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.words, c);
+            FfiConverterOptionalFloat32.writeIntoCursor(value.part, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.words) +
+             FfiConverterOptionalFloat32.allocationSize(value.part);
             
         }
     };
@@ -10650,6 +10702,11 @@ export interface RingHandleLike {
  */
     approveDeviceCode(code: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<ApprovedView>;
 /**
+ * How far Artifact `id` is while [`RingHandle::open_artifact`] or its page gets it. `None`:
+ * it is not on its way. `host_name` is used in the words.
+ */
+    artifactProgress(hostSignKey: string, id: string, hostName: string): ArtifactProgressView | undefined;
+/**
  * A confirmation token for one [`RingHandle::change_rights`] call of exactly `change`
  * to `holder_id` on `host_sign_key`, minted by the app's confirmation step after the
  * person confirmed that change; the call consumes it (single use) and refuses any
@@ -10989,6 +11046,11 @@ export interface RingHandleLike {
  */
     stopAgent(hostSignKey: string, terminalId: string, statusAtMs: bigint, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<StopOutcome>;
 /**
+ * Get no more of Artifact `id`: its [`RingHandle::open_artifact`] fails. It can be opened
+ * again at once.
+ */
+    stopArtifact(hostSignKey: string, id: string): void;
+/**
  * What the notification with tap handle `handle` opens, once, and only while its
  * enrollment is current. `None` for a handle this phone did not make.
  */
@@ -11303,6 +11365,29 @@ private constructor(pointer: UniffiHandle) {
             __error.stack = __stack;
         }
         throw __error;
+    }
+    }
+    
+/**
+ * How far Artifact `id` is while [`RingHandle::open_artifact`] or its page gets it. `None`:
+ * it is not on its way. `host_name` is used in the words.
+ */
+    artifactProgress(hostSignKey: string, id: string, hostName: string): ArtifactProgressView | undefined {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_artifact_progress(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(id, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(hostName, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    try {
+        return FfiConverterOptionalTypeArtifactProgressView.lift(__rb);
+    } finally {
+        nativeModule().rustbuffer_free(__rb);
     }
     }
     
@@ -12868,6 +12953,21 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * Get no more of Artifact `id`: its [`RingHandle::open_artifact`] fails. It can be opened
+ * again at once.
+ */
+    stopArtifact(hostSignKey: string, id: string): void {uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_artifact(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(id, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
+/**
  * What the notification with tap handle `handle` opens, once, and only while its
  * enrollment is current. `None` for a handle this phone did not make.
  */
@@ -13128,6 +13228,9 @@ const FfiConverterOptionalTypeOutcomeView = new FfiConverterOptional(FfiConverte
 // FfiConverter for Array<string>
 const FfiConverterSequenceString = new FfiConverterArray(FfiConverterString);
 
+// FfiConverter for number | undefined
+const FfiConverterOptionalFloat32 = new FfiConverterOptional(FfiConverterFloat32);
+
 // FfiConverter for bigint | undefined
 const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
 
@@ -13239,6 +13342,9 @@ const FfiConverterOptionalTypeRingSummary = new FfiConverterOptional(FfiConverte
 // FfiConverter for Array<AgentCommandView>
 const FfiConverterSequenceTypeAgentCommandView = new FfiConverterArray(FfiConverterTypeAgentCommandView);
 
+// FfiConverter for ArtifactProgressView | undefined
+const FfiConverterOptionalTypeArtifactProgressView = new FfiConverterOptional(FfiConverterTypeArtifactProgressView);
+
 // FfiConverter for Array<FavouriteView>
 const FfiConverterSequenceTypeFavouriteView = new FfiConverterArray(FfiConverterTypeFavouriteView);
 
@@ -13335,6 +13441,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_approve_device_code() !== 5119) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_approve_device_code");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_artifact_progress() !== 3449) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_artifact_progress");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_begin_rights_change() !== 13154) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_begin_rights_change");
@@ -13489,6 +13598,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent() !== 28829) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_artifact() !== 6452) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_stop_artifact");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap() !== 51154) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap");
     }
@@ -13511,6 +13623,7 @@ export default Object.freeze({
     FfiConverterTypeAnsweredView,
     FfiConverterTypeApnsEnvironment,
     FfiConverterTypeApprovedView,
+    FfiConverterTypeArtifactProgressView,
     FfiConverterTypeArtifactView,
     FfiConverterTypeAsideNotice,
     FfiConverterTypeAsideReason,

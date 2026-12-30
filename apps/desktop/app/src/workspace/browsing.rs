@@ -27,7 +27,7 @@ const COPIES: &str = "xdg/cache/opened";
 
 pub(super) const CHANGES: i32 = 0;
 const FILES: i32 = 1;
-const ARTIFACTS: i32 = 2;
+pub(super) const ARTIFACTS: i32 = 2;
 
 /// What one page shows.
 #[derive(Clone, PartialEq)]
@@ -48,7 +48,7 @@ struct Shown {
 
 #[derive(Default)]
 pub(super) struct Panel {
-    key: Option<Key>,
+    pub(super) key: Option<Key>,
     host: Option<String>,
     cwd: String,
     status: Option<Result<Status, String>>,
@@ -59,7 +59,7 @@ pub(super) struct Panel {
     query: String,
     found: Option<Result<Vec<project::Entry>, String>>,
     page: Option<Shown>,
-    artifacts: Vec<ArtifactInfo>,
+    pub(super) artifacts: Vec<ArtifactInfo>,
     /// The latest look. An older one stops.
     turn: Arc<AtomicU64>,
 }
@@ -519,6 +519,9 @@ impl App {
         }
         ui.set_files_empty(label(empty).into());
         sync(&self.file_rows, rows);
+        if ui.get_files_tab() == ARTIFACTS {
+            self.mark_loads();
+        }
         ui.set_files_page(panel.page.is_some());
         let Some(page) = &panel.page else {
             sync(&self.file_lines, Vec::new());

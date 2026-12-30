@@ -187,6 +187,10 @@ struct App {
     pasted: RefCell<Option<(Key, String)>>,
     /// What the bar over the session names: its Host, the Artifact and the version.
     made: RefCell<Option<(String, Uuid, u32)>>,
+    /// Artifacts that were pressed and are not open yet, the last one last.
+    loads: RefCell<Vec<presenting::Loading>>,
+    /// The one that the bar over the terminal shows: its buttons mean that one.
+    load_shown: std::cell::Cell<Option<Uuid>>,
     access: RefCell<Option<granting::Dialog>>,
     access_rows: Rc<VecModel<AccessRow>>,
     finder: RefCell<finding::Finder>,
@@ -2616,6 +2620,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         pages: RefCell::default(),
         pasted: RefCell::default(),
         made: RefCell::default(),
+        loads: RefCell::default(),
+        load_shown: Default::default(),
         access: RefCell::default(),
         access_rows: Rc::default(),
         finder: RefCell::default(),
@@ -2777,6 +2783,10 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_remove_file, |app, id| app.delete_artifact(&id));
     on!(on_open_new_artifact, |app| app.open_new_artifact());
     on!(on_dismiss_new_artifact, |app| app.dismiss_new_artifact());
+    on!(on_load_tick, |app| app.show_loads());
+    on!(on_load_stop, |app| app.stop_shown_load());
+    on!(on_load_again, |app| app.load_again());
+    on!(on_stop_file, |app, id| app.stop_row_load(&id));
     on!(on_press_file, |app, id| app.press_file(&id));
     on!(on_files_back, |app| app.files_back());
     on!(on_step_change, |app, by| app.step_change(by));

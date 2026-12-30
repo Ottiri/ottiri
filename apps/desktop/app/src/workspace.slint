@@ -167,10 +167,22 @@ export component Workspace inherits Window {
     callback search-files(string);
     callback press-file(string);
     callback remove-file(string);
+    callback stop-file(string);
     // The last Artifact of this session that the user has not seen, and how many more.
     in property <string> new-artifact;
     in property <int> new-artifacts-more;
-    private property <bool> shows-new-artifact: root.new-artifact != "" && root.has-session && root.view == 2;
+    private property <bool> shows-new-artifact: root.new-artifact != "" && root.has-session && root.view == 2 && !root.load-is-new;
+    // An Artifact on its way, or why it did not open. `load-part` is below 0 while its size is unknown.
+    in property <string> load-title;
+    in property <string> load-text;
+    in property <float> load-part;
+    in property <bool> load-failed;
+    in property <bool> load-is-new;
+    in property <bool> loads-run;
+    callback load-tick();
+    callback load-stop();
+    callback load-again();
+    Timer { interval: 200ms; running: root.loads-run; triggered => { root.load-tick(); } }
     callback open-new-artifact();
     callback dismiss-new-artifact();
     callback files-back();
@@ -883,11 +895,38 @@ export component Workspace inherits Window {
                     Action { icon: "M18 6 6 18M6 6l12 12"; name: "Dismiss " + root.new-artifact; about: root.new-artifact; clicked => { root.dismiss-new-artifact(); root.focus-terminal(); } }
                 }
             }
+            if root.load-title != "": Rectangle {
+                property <length> room: pane.width - (side.beside ? side.width : 0px);
+                width: min(self.room - 36px, max(360px, load-row.preferred-width)); height: 48px; border-radius: 11px; clip: true;
+                x: (self.room - self.width) / 2; y: alert.y + alert.height + 10px + (root.shows-new-artifact ? 56px : 0px);
+                background: Theme.raised; border-width: 1px; border-color: root.load-failed ? Theme.amber : Theme.mint;
+                accessible-role: groupbox; accessible-label: root.load-title + ": " + root.load-text;
+                TouchArea { }
+                load-row := HorizontalLayout {
+                    padding: 6px; padding-left: 16px; spacing: 10px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.artifact; tint: root.load-failed ? Theme.amber : Theme.mint; } }
+                    Text { text: root.load-title; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 40px; }
+                    Text { text: root.load-text; color: root.load-failed ? Theme.amber : Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; min-width: min(self.preferred-width, 210px); }
+                    if root.load-part < 0 && !root.load-failed: VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            private property <int> at;
+                            Timer { interval: 350ms; running: true; triggered => { at = mod(at + 1, 3); } }
+                            for dot in 3: Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: dot == at ? Theme.mint : Theme.line; }
+                        }
+                    }
+                    if root.load-failed: Action { text: "Try again"; about: root.load-title; primary: true; clicked => { root.load-again(); root.focus-terminal(); } }
+                    if root.load-failed: Action { icon: "M18 6 6 18M6 6l12 12"; name: "Dismiss " + root.load-title; about: root.load-title; clicked => { root.load-stop(); root.focus-terminal(); } }
+                    if !root.load-failed: Action { text: "Cancel"; name: "Cancel loading " + root.load-title; about: root.load-title; clicked => { root.load-stop(); root.focus-terminal(); } }
+                }
+                if root.load-part >= 0 && !root.load-failed: Rectangle { x: 0; y: parent.height - 3px; width: parent.width * root.load-part; height: 3px; background: Theme.mint; }
+            }
             // It lies over the text, which stays where it is for the next click.
             if root.remark != "": Rectangle {
                 property <length> room: pane.width - (side.beside ? side.width : 0px);
                 width: min(self.room - 36px, said.preferred-width + 32px); height: 36px; border-radius: 9px;
-                x: (self.room - self.width) / 2; y: alert.y + alert.height + (root.shows-new-artifact ? 66px : 10px);
+                x: (self.room - self.width) / 2; y: alert.y + alert.height + (root.shows-new-artifact ? 66px : 10px) + (root.load-title != "" ? 56px : 0px);
                 background: Theme.raised; border-width: 1px; border-color: Theme.line;
                 accessible-role: text; accessible-label: root.remark;
                 said := Text { x: 16px; width: parent.width - 32px; height: parent.height; text: root.remark; color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; }
@@ -913,6 +952,7 @@ export component Workspace inherits Window {
                 searched(text) => { root.search-files(text); }
                 press(id) => { root.press-file(id); }
                 remove(id) => { root.remove-file(id); }
+                stop(id) => { root.stop-file(id); }
                 back => { root.files-back(); }
                 step(by) => { root.step-change(by); }
                 open => { root.open-file(); }

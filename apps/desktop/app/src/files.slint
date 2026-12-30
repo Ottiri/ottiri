@@ -16,6 +16,9 @@ export struct FileRow {
     folder: bool,
     open: bool,
     removable: bool,
+    // It is on its way: how far, or below 0 while that is not known. `detail` says it in words.
+    loading: bool,
+    part: float,
 }
 
 // 0 the same, 1 added, 2 removed, 3 a remark between the lines.
@@ -88,6 +91,7 @@ export component FilesPanel inherits Rectangle {
     callback searched(string);
     callback press(string);
     callback remove(string);
+    callback stop(string);
     callback back();
     callback step(int);
     callback open();
@@ -184,16 +188,21 @@ export component FilesPanel inherits Rectangle {
                     accessible-action-default => { root.press-row(row.id); }
                     if row.folder: Icon { x: 8px + row.depth * 16px; y: (parent.height - self.height) / 2; commands: row.open ? Icons.chevron : Icons.right; size: 13px; }
                     HorizontalLayout {
-                        x: root.tab != 1 || root.query != "" ? 10px : 27px + row.depth * 16px; width: parent.width - self.x - (row.removable ? 38px : 10px); spacing: 8px;
+                        x: root.tab != 1 || root.query != "" ? 10px : 27px + row.depth * 16px; width: parent.width - self.x - (row.removable || row.loading ? 38px : 10px); spacing: 8px;
                         if row.letter != "": Text { width: 13px; text: row.letter; color: Theme.tone(row.tone); font-size: 12px; font-weight: 700; vertical-alignment: center; }
                         Text { text: row.name; color: row.id == "" ? Theme.amber : Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; min-width: min(self.preferred-width, parent.width * 0.55); }
-                        Text { text: row.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: row.removable ? min(self.preferred-width, 150px) : 0; }
+                        Text { text: row.detail; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: row.removable || row.loading ? min(self.preferred-width, 150px) : 0; }
                     }
                     touch := TouchArea {
                         // Rows can move under a held button.
                         private property <string> pressed-row;
                         pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.id; } }
                         clicked => { if self.pressed-row == row.id { root.at = i; root.press-row(row.id); } }
+                    }
+                    if row.loading && row.part >= 0: Rectangle { x: 10px; y: parent.height - 3px; width: (parent.width - 20px) * row.part; height: 2px; border-radius: 1px; background: Theme.mint; }
+                    if row.loading: Small {
+                        x: parent.width - self.width; name: "Stop loading " + row.name; icon: "M18 6 6 18M6 6l12 12";
+                        clicked => { root.stop(row.id); keys.focus(); }
                     }
                     if row.removable: Small {
                         x: parent.width - self.width; name: "Delete " + row.name; icon: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14";

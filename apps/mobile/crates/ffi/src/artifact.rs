@@ -21,6 +21,15 @@ use uuid::Uuid;
 const PART_TIMEOUT: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// An Artifact on its way to this phone.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactProgressView {
+    /// For the user, for example "1.2 of 4.8 MB" or "Waiting for desk…".
+    pub words: String,
+    /// Part of the whole, from 0 to 1. `None`: its size is not known yet.
+    pub part: Option<f32>,
+}
+
 /// The server of this app: from the first Artifact until the app ends.
 #[derive(Default)]
 pub(crate) struct Artifacts(Mutex<Option<Server>>);
@@ -32,6 +41,10 @@ impl Artifacts {
             *server = Some(Server::start()?);
         }
         Ok(server.clone().expect("it was started"))
+    }
+
+    fn running(&self) -> Option<Server> {
+        self.0.lock().unwrap().clone()
     }
 
     /// The Ring is gone: so is everything that came from it.
@@ -71,9 +84,12 @@ fn words(error: FfiError) -> String {
     match error {
         FfiError::Daemon { message } => message,
         FfiError::Unsupported { .. } => "its Host runs an older Ottiri".into(),
-        FfiError::HostOffline | FfiError::Timeout | FfiError::Indeterminate { .. } => {
-            "its Host is offline".into()
+        // Slow is not offline.
+        FfiError::Timeout => "its Host does not answer".into(),
+        FfiError::Indeterminate { reason } if reason == "timeout" => {
+            "its Host does not answer".into()
         }
+        FfiError::HostOffline | FfiError::Indeterminate { .. } => "its Host is offline".into(),
         error => error.to_string(),
     }
 }
@@ -196,6 +212,27 @@ pub(crate) async fn open(core: Arc<Core>, host: String, id: String) -> Result<St
         let _ = done.send(opened.map_err(|message| FfiError::Daemon { message }));
     });
     opened.await.map_err(FfiError::internal)?
+}
+
+/// How far Artifact `id` is while [`open`] or its page gets it. `name`: what to call its Host.
+pub(crate) fn progress(
+    core: &Core,
+    host: &str,
+    id: &str,
+    name: &str,
+) -> Option<ArtifactProgressView> {
+    let now = core.artifacts.running()?.progress(host, id.parse().ok()?)?;
+    Some(ArtifactProgressView {
+        words: now.words(name),
+        part: now.part(),
+    })
+}
+
+/// Get no more of it: its [`open`] fails.
+pub(crate) fn stop(core: &Core, host: &str, id: &str) {
+    if let (Some(server), Ok(id)) = (core.artifacts.running(), id.parse()) {
+        server.stop(host, id);
+    }
 }
 
 pub(crate) async fn delete(core: Arc<Core>, host: String, id: String) -> Result<(), FfiError> {

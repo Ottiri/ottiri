@@ -184,3 +184,20 @@ it('the list of Artifacts refreshes when it is pulled down', async () => {
   await act(async () => { screen.getByTestId('artifacts').props.refreshControl.props.onRefresh(); });
   expect(fake.calls).toContain('refresh');
 });
+
+test('a page on its way shows how far it is, and leaving stops it', async () => {
+  jest.useFakeTimers();
+  try {
+    const fake = start(artifactRoute('key-h', 't1', A), (it) => { it.artifactOnItsWay = { words: 'Loading…', part: null }; });
+    await act(async () => { jest.advanceTimersByTime(400); });
+    expect(screen.queryByTestId('artifact-progress')).toBeNull();
+    fake.artifactOnItsWay = { words: '1.2 of 4.8 MB', part: 0.25 };
+    await act(async () => { jest.advanceTimersByTime(400); });
+    expect(screen.getByText('1.2 of 4.8 MB')).toBeTruthy();
+    expect(screen.getByTestId('artifact-progress').props.accessibilityValue.now).toBe(25);
+    screen.unmount();
+    expect(fake.calls).toContain(`stopArtifact:key-h:${A}`);
+  } finally {
+    jest.useRealTimers();
+  }
+});

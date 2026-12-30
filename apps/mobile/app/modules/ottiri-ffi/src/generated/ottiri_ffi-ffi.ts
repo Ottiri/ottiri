@@ -107,6 +107,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_app_lock_after_s(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): number;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_apply_startup_parameters(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, parameters: Uint8Array, agentSession: Uint8Array, sessionEpoch: bigint, op: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_approve_device_code(uniffiSelf: bigint, code: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_artifact_progress(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array, hostName: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_begin_rights_change(uniffiSelf: bigint, hostSignKey: Uint8Array, holderId: Uint8Array, change: Uint8Array, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_begin_startup_parameters(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_cancel_approval(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
@@ -158,6 +159,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(uniffiSelf: bigint, hostSignKey: Uint8Array, cwd: Uint8Array, agent: Uint8Array, firstMessage: Uint8Array, projectName: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_status(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, statusAtMs: bigint, sessionEpoch: bigint): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_take_push_tap(uniffiSelf: bigint, handle: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringlistener_on_snapshot(uniffiSelf: bigint, snapshot: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_ffi_ottiri_ffi_uniffi_contract_version(): number;
@@ -183,6 +185,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_app_lock_after_s(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_apply_startup_parameters(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_approve_device_code(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_artifact_progress(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_begin_rights_change(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_begin_startup_parameters(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_cancel_approval(): number;
@@ -234,6 +237,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_status(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_agent(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_stop_artifact(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_take_push_tap(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringlistener_on_snapshot(): number;
     ubrn_uniffi_internal_fn_method_chathandle_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;

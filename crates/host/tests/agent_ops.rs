@@ -2564,6 +2564,11 @@ fn an_artifact_goes_from_the_agent_to_every_device() {
     let mut phone = Client::in_process(&e.srv, Role::Mobile);
     call(&mut phone, "artifact_open", json!({"artifact": id})).unwrap();
     assert!(e.info(&a).artifacts[0].unseen);
+    // Nor is a part of it, which is as long as the device wants.
+    let part = json!({"artifact": id, "version": 1, "offset": 0, "len": 3});
+    let part = call(&mut phone, "artifact_read", part).unwrap();
+    assert_eq!(part["bytesBase64"].as_str().unwrap().len(), 4);
+    assert!(e.info(&a).artifacts[0].unseen);
     assert_eq!(fetched(&mut phone, id).unwrap(), "<h1>one</h1>");
     assert!(!e.info(&a).artifacts[0].unseen);
     assert_eq!(fetched(&mut e.desk, id).unwrap(), "<h1>one</h1>");

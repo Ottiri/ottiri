@@ -13,9 +13,18 @@ struct Fake {
     refuses: Mutex<Option<String>>,
     unseen: std::sync::atomic::AtomicBool,
     ends: Mutex<Option<ReplyState>>,
+    /// How many parts it still gives. Without a number, all of them.
+    gives: Mutex<Option<u32>>,
+    more: Condvar,
+    /// The next part gets lost.
+    loses: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
+    fn give(&self, parts: Option<u32>) {
+        *self.gives.lock().unwrap() = parts;
+        self.more.notify_all();
+    }
     fn info(&self) -> ArtifactInfo {
         ArtifactInfo {
             id: ID,
@@ -37,6 +46,13 @@ impl Source for Fake {
             assert_eq!(params["version"], self.info().version);
             self.unseen.store(false, Ordering::SeqCst);
             return Ok(Value::Null);
+        }
+        let gives = self.gives.lock().unwrap();
+        let mut gives = self.more.wait_while(gives, |n| *n == Some(0)).unwrap();
+        *gives = gives.map(|parts| parts - 1);
+        drop(gives);
+        if self.loses.swap(false, Ordering::SeqCst) {
+            return Err("the connection ended".into());
         }
         self.reads.fetch_add(1, Ordering::SeqCst);
         let version = params["version"].as_u64().unwrap();
@@ -273,4 +289,71 @@ fn memory_has_a_limit() {
         state.views.last().unwrap().key.0,
         (VIEWS_MAX + 2).to_string()
     );
+}
+
+/// Who presses Open again on a slow line gets no second download, and who cancels gets no page,
+/// but can open it again at once.
+#[test]
+fn a_page_on_its_way_is_fetched_once_and_can_be_stopped() {
+    let server = Server::start().unwrap();
+    let fake = Arc::new(Fake::default());
+    let show = || {
+        let (server, fake) = (server.clone(), fake.clone());
+        std::thread::spawn(move || server.show("here", ID, fake))
+    };
+    let arrived = |want: u64| loop {
+        match server.progress("here", ID) {
+            Some(now) if now.got >= want => break now,
+            _ => std::thread::yield_now(),
+        }
+    };
+    assert_eq!(server.progress("here", ID), None);
+    fake.give(Some(1));
+    let shown = [show(), show(), show()];
+    let now = arrived(50);
+    assert!(now.got == 50 && now.size > 50 && !now.again, "{now:?}");
+    // A part that gets lost is asked for again, and only that one.
+    fake.loses.store(true, Ordering::SeqCst);
+    fake.give(None);
+    let mut addresses = shown.map(|one| one.join().unwrap().unwrap()).to_vec();
+    addresses.dedup();
+    assert_eq!(addresses.len(), 3);
+    let parts = now.size.div_ceil(50) as u32;
+    assert_eq!(fake.reads.load(Ordering::SeqCst), parts);
+    assert_eq!(server.progress("here", ID), None);
+
+    // Also when only the last part is missing and still comes.
+    fake.version.store(1, Ordering::SeqCst);
+    fake.give(Some(parts - 1));
+    let stopped = show();
+    arrived(u64::from(parts - 1) * 50);
+    server.stop("here", ID);
+    assert_eq!(server.progress("here", ID), None);
+    let again = show();
+    fake.give(None);
+    assert_eq!(stopped.join().unwrap(), Err(STOPPED.into()));
+    assert!(again.join().unwrap().is_ok());
+}
+
+#[test]
+fn a_page_on_its_way_says_how_far_it_is() {
+    let words = |got, size, again, quiet| {
+        let quiet = Duration::from_secs(quiet);
+        let now = Progress {
+            got,
+            size,
+            again,
+            quiet,
+        };
+        now.words("desk")
+    };
+    assert_eq!(words(0, 0, false, 0), "Loading…");
+    assert_eq!(words(0, 0, false, 5), "Waiting for desk…");
+    assert_eq!(words(65_536, 200_100, false, 1), "65 of 201 KB");
+    assert_eq!(words(1_230_000, 4_800_000, false, 1), "1.2 of 4.8 MB");
+    assert_eq!(
+        words(1_230_000, 4_800_000, false, 9),
+        "Waiting for desk… 1.2 of 4.8 MB"
+    );
+    assert!(words(0, 0, true, 0).starts_with("The page changed"));
 }

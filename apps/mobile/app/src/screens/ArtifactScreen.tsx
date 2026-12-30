@@ -1,7 +1,7 @@
 // One page an agent made. The core gets it from the computer and serves it on this phone, with
 // Ottiri's own bar around the sandboxed page (crates/artifact-view, ADR-0016). This view only
 // shows that address: it hears no messages from the page.
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -24,6 +24,8 @@ export function ArtifactScreen({ hostKey, artifact }: { hostKey: string; artifac
   const host = snapshot.hosts.find((h) => h.member.signKey === hostKey);
   const [page, setPage] = useState<{ url: string } | { error: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [far, setFar] = useState<{ words: string; part: number | null } | null>(null);
+  const router = useRouter();
   const attempt = useRef(0);
   const place = useRef(host);
   place.current = host;
@@ -49,7 +51,20 @@ export function ArtifactScreen({ hostKey, artifact }: { hostKey: string; artifac
     opening.current = true;
     void open().finally(() => { opening.current = false; });
   }, [waits, open]);
-  useEffect(() => () => { attempt.current++; }, []);
+  // Leaving the screen, also with Cancel, stops what is still on its way: the page itself, or a
+  // new version that its Reload gets.
+  useEffect(() => () => {
+    attempt.current++;
+    client.stopArtifact(hostKey, artifact);
+  }, [client, hostKey, artifact]);
+  const loading = page === null;
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setInterval(() => {
+      setFar(client.artifactProgress(hostKey, artifact, place.current?.member.name ?? ''));
+    }, 300);
+    return () => { clearInterval(timer); setFar(null); };
+  }, [loading, client, hostKey, artifact]);
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg, paddingBottom: insets.bottom }]}>
@@ -57,8 +72,19 @@ export function ArtifactScreen({ hostKey, artifact }: { hostKey: string; artifac
       {note ? <Text testID="artifact-note" accessibilityLiveRegion="polite" style={{ padding: 12, color: palette.danger }}>{note}</Text> : null}
       {page === null ? (
         <View style={styles.middle}>
-          <ActivityIndicator color={palette.accent} />
+          {far?.part == null ? <ActivityIndicator color={palette.accent} /> : (
+            <View
+              testID="artifact-progress"
+              accessibilityRole="progressbar"
+              accessibilityValue={{ min: 0, max: 100, now: Math.round(far.part * 100) }}
+              style={[styles.track, { backgroundColor: palette.border }]}
+            >
+              <View style={{ height: 6, width: `${far.part * 100}%`, backgroundColor: palette.accent }} />
+            </View>
+          )}
           <Text style={{ color: palette.text2 }}>{a.loading}</Text>
+          <Text testID="artifact-far" style={{ color: palette.text2, fontVariant: ['tabular-nums'] }}>{far?.words ?? ' '}</Text>
+          <ThemedButton testID="artifact-cancel" title={a.cancel} onPress={() => router.back()} />
         </View>
       ) : 'error' in page ? (
         <View style={styles.middle}>
@@ -99,5 +125,6 @@ export function ArtifactScreen({ hostKey, artifact }: { hostKey: string; artifac
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   middle: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
+  track: { width: '80%', maxWidth: 320, height: 6, borderRadius: 3, overflow: 'hidden' },
   text: { textAlign: 'center', fontSize: 16 },
 });

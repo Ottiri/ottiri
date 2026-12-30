@@ -93,6 +93,10 @@ class Relay:
     def stop(self):
         stop(self.process)
 
+    def slow(self, bits):
+        """The line of every device carries so many bits per second. 0: as fast as it can."""
+        (self.tmp/'rate').write_text(str(bits))
+
     def count(self):
         time.sleep(1)
         return int((self.tmp/'count').read_text())
@@ -441,6 +445,8 @@ def aliases(tmp, viewer, daemon, shots):
         one.click(1210, 34)
         time.sleep(1)
         one.shot('l5-before-remove')
+        one.xd('mousemove', 607, 299, 'sleep', 1)
+        one.shot('l5-label')
         device_menu(one, 1, 1, danger=True)
         one.shot('l6-asked')
         one.xd('key', 'Tab', 'Return', 'sleep', 1, 'key', 'Escape', 'sleep', 5)
@@ -576,6 +582,12 @@ def agents(tmp, viewer, daemon, shots):
         relay.close()
 
 
+# The first row of the panel with the Artifacts.
+ROW = 1100, 174
+# In the bar over the terminal, while a page is on its way.
+CANCEL = 760, 142
+
+
 def artifacts(tmp, viewer, daemon, shots):
     """A page that an agent makes on the other computer, opened and answered on this one."""
     # They import this module.
@@ -632,9 +644,40 @@ def artifacts(tmp, viewer, daemon, shots):
         wait_for(lambda: any('take B, over the Ring' in prompt for prompt in Model.prompts), 'the answer', one.window)
         wait_for(lambda: now() == 'sent', 'the page knows', one.window)
         print('PASS: what the page sends reaches the agent on the other computer')
+
+        # A slow line. The new page is the first row of the panel, which is still open.
+        def another(count):
+            relay.slow(0)
+            page.write_text('<h1>Another</h1><!--' + base64.b64encode(os.urandom(500_000)).decode() + '-->')
+            one.click(400, 700)
+            one.submit('make a page')
+            wait_for(lambda: len(info().get('artifacts', [])) == count, 'another Artifact', one.window)
+            wait_for(lambda: info().get('agentStatus') == 'finished', 'finished', one.window)
+            time.sleep(1.5)
+            relay.slow(1_000_000)
+        another(2)
+        one.click(*ROW)
+        time.sleep(1.5)
+        one.shot('p2-on-its-way')
+        one.click(*CANCEL)
+        opened.nothing('a page that was cancelled')
+        one.shot('p2-cancelled')
+        for _ in range(3):
+            one.click(*ROW)
+            time.sleep(.2)
+        wait_for(lambda: len(opened.read()) > opened.seen, 'one page for three clicks', one.window, seconds=45)
+        opened.next('one page for three clicks')
+        opened.nothing('a second page for three clicks')
+        one.shot('p2-arrived')
+        print('PASS: a slow page shows that it comes, can be cancelled, and comes once')
+        another(3)
+        one.click(*ROW)
+        time.sleep(1.5)
         two.halt()
         wait_for(lambda: 'offline' in (shown.ask('state')['away'] or ''), 'the page says that its Host is offline', one.window, seconds=60)
         print('PASS: with its Host offline the page stays and says so')
+        opened.nothing('a page that did not arrive')
+        one.shot('p3-lost')
     finally:
         for machine in machines:
             if machine.showing():

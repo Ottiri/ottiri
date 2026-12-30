@@ -566,7 +566,12 @@ opens it from any device, also a phone: make it work at 360 px width and in ligh
 forms, cookies, localStorage, popups, alert, confirm and prompt do not work. To let the user answer, call \
 `ottiri.send(text)` in the page, for example from a button: Ottiri shows the user the text, and \
 only when the user confirms does it arrive here as the user's message. Keep it under 8000 \
-characters and make it readable. To change a page, publish again with `artifact`: the link stays. \
+characters and make it readable. With more than one question, do not call `ottiri.send` for each: \
+call `ottiri.answer(question, answer, total)` at every choice, with the question in words and how \
+many questions there are, and mark the chosen button. Ottiri collects the answers and the user \
+sends them all in one message; the same question again replaces its answer, an empty one removes \
+it. Add no send button for them, except where `ottiri.answer` does not exist (an older Ottiri): \
+there collect the answers yourself and pass them to one `ottiri.send`. To change a page, publish again with `artifact`: the link stays. \
 Ottiri then shows the user the title with a button that opens it. Also give the user the returned \
 `link` on a line of its own, exactly as it is.",
         schema: || {

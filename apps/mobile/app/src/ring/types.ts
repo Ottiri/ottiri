@@ -1133,6 +1133,10 @@ export interface RingClient {
    * The address works once. Throws a RingError (`daemon` when it is gone, `host-offline`, …).
    */
   openArtifact(hostKey: string, artifact: string): Promise<string>;
+  /** How far it is while openArtifact gets it, in words and from 0 to 1 (null: size unknown). */
+  artifactProgress(hostKey: string, artifact: string, hostName: string): { words: string; part: number | null } | null;
+  /** Gets no more of it. It can be opened again at once. */
+  stopArtifact(hostKey: string, artifact: string): void;
   /** Takes the notice of this version away, on every device. Throws a RingError. */
   dismissArtifact(hostKey: string, artifact: string, version: number): Promise<void>;
   /** Deletes an Artifact, for every device. Throws a RingError. */

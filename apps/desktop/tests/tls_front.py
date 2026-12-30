@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """TLS in front of a local Relay, with the delay of a real connection:
 tls_front.py LISTENER_FD (on Windows: PORT) CERTIFICATE KEY RELAY_PORT DELAY_MS COUNT. The file COUNT holds how many messages
-came from devices, counted like the hosted Relay's daily limit."""
+came from devices, counted like the hosted Relay's daily limit. A file `rate` beside it slows the line down to that
+many bits per second in each direction."""
 import asyncio
 import contextlib
 from pathlib import Path
@@ -40,6 +41,13 @@ class Counter:
             del self.data[:end]
 
 
+def rate():
+    try:
+        return int(Path(sys.argv[-1]).with_name('rate').read_text())
+    except (OSError, ValueError):
+        return 0
+
+
 async def carry(reader, writer, delay, counter=None):
     """Everything arrives in order and `delay` seconds late. On the way is at most 256 KB, as on a real line."""
     loop, queue = asyncio.get_running_loop(), asyncio.Queue(16)
@@ -60,6 +68,8 @@ async def carry(reader, writer, delay, counter=None):
                 return
             writer.write(data)
             await writer.drain()
+            if slow := rate():
+                await asyncio.sleep(len(data) * 8 / slow)
     except OSError:
         pass
     finally:

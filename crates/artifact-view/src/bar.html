@@ -26,25 +26,35 @@
   .row p:empty { display: none; }
   @media (max-width: 560px) { .row p { flex-basis: 100%; } }
   .row p.bad { color: #f0c987; }
+  #answers { padding-top: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  #answers .row { margin-top: 0; }
+  #answers .row p { flex: 1 1 60px; font-weight: 600; color: inherit; }
+  @media (max-width: 560px) { #answers .row { gap: 7px; } #answers button { padding: 6px 10px; } }
+  #sheet:focus { outline: none; }
   [hidden] { display: none !important; }
 </style>
 <header>
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8de6ca" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 9h18"/></svg>
   <span id="title">Artifact</span><span id="version"></span>
   <span id="news" role="status"></span>
-  <button id="reload" hidden>Reload</button>
+  <button id="reload" hidden>Reload</button><button id="stop" hidden>Cancel</button>
 </header>
 <iframe id="page" title="The Artifact" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
 <section id="leave" hidden><div class="row">
   <p id="address"></p>
   <button id="stay">Close</button><button id="go" class="main">Open link</button>
 </div></section>
-<section id="sheet" hidden aria-labelledby="what"><div>
+<section id="answers" hidden aria-label="Your answers"><div class="row">
+  <p id="count" role="status"></p>
+  <button id="discard">Discard</button><button id="review" class="main">Review and send</button>
+</div></section>
+<section id="sheet" hidden tabindex="-1" aria-labelledby="what"><div>
   <label id="what" for="text">Send to the agent</label>
   <textarea id="text" maxlength="8000"></textarea>
   <div class="row">
     <p id="note" role="status"></p>
     <p id="more" hidden>Scroll to the end of the text to send it.</p>
+    <button id="add" hidden>Add to the text</button>
     <button id="other" hidden>Use the page's new text</button>
     <button id="close">Close</button><button id="send" class="main">Send</button>
   </div>
@@ -57,7 +67,9 @@ let shown = 0;          // the version in the frame
 let reply = null;       // the message on its way
 let busy = false;       // a request to send runs
 let from = 0;           // the version that offered the text in the box
-let later = null;       // what the page offered since: { value, from }
+let later = null;       // what the page offered since: { value, from }, or { set }
+const sets = [];        // answers that were not sent: { version, answers, of }, one per version
+let box = null;         // the answers in the box: { set, taken }
 let settled = 0;        // Send works from then on
 let seen = false;       // the end of the text was on the screen
 
@@ -73,12 +85,68 @@ const clean = value => value.replace(/\r\n?|[\u2028\u2029]/g, "\n")
   .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Co}\p{Cn}\u2800]|(?![\n\t])\p{Cc}/gu, "")
   .replace(/[ \t]{40,}/g, " ").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n")
   .slice(0, 8000);
+// Answers. They stay until they are sent or discarded, and never mix with another version's.
+const TEXT_MAX = 8000, QUESTIONS_MAX = 100;
+const LOOK_MAX = 40000;   // a page may send anything: more is not even looked at
+const written = answers => [...answers].map(([question, answer]) => question + "\n" + answer).join("\n\n");
+// Those that are not on their way to the agent.
+const unsent = set => [...set.answers].filter(([question, answer]) =>
+  !((busy || reply) && box && box.set === set && box.taken.get(question) === answer));
+let full = false;       // the last answer did not fit
+const count = () => {
+  const waiting = sets.filter(set => unsent(set).length);
+  $("answers").hidden = !(waiting.length || full) || !sheet.hidden;
+  $("review").hidden = $("discard").hidden = !waiting.length;
+  if (!waiting.length) {
+    $("count").textContent = full ? "This answer is too long to add." : "";
+    return;
+  }
+  const words = waiting.map(set => {
+    const has = unsent(set).length;
+    const some = set.of >= has && set.of > 1 ? has + " of " + set.of + " answers" : has === 1 ? "1 answer" : has + " answers";
+    return set.version === shown ? some : some + " to version " + set.version;
+  });
+  $("count").textContent = words.join(", ") + (full ? ". The last one is too long to add." : "");
+  $("review").disabled = $("discard").disabled = busy || !!reply;
+};
+const collect = (said, version) => {
+  const question = clean(said.question.slice(0, 2000)).replace(/\s+/g, " ").trim();
+  const answer = clean(said.answer.slice(0, LOOK_MAX)).trim();
+  if (!question) return;
+  let set = sets.find(set => set.version === version);
+  if (!set) {
+    if (!answer) return;
+    sets.push(set = { version, answers: new Map(), of: 0 });
+  }
+  const next = new Map(set.answers);
+  if (answer) next.set(question, answer); else next.delete(question);
+  full = !!answer && (said.answer.length > TEXT_MAX || said.question.length > 2000
+    || next.size > QUESTIONS_MAX || written(next).length > TEXT_MAX);
+  if (!full) {
+    const same = set.answers.get(question) === next.get(question);
+    set.answers = next;
+    if (Number.isInteger(said.of) && said.of > 0 && said.of <= QUESTIONS_MAX) set.of = said.of;
+    // The open box keeps its text until the user asks for the new answers.
+    const waits = !later || later.set === set;
+    if (!same && !sheet.hidden && box && box.set === set && waits) later = next.size ? { set } : null;
+  } else if (!sheet.hidden && !busy && !reply) say("The last answer is too long to add.", true);
+  tidy();
+  ready();
+};
+const tidy = () => {
+  // The one in the box stays: its next answer belongs there.
+  for (let at = sets.length; at--;) if (!sets[at].answers.size && !(box && box.set === sets[at])) sets.splice(at, 1);
+};
+const review = set => fill({ value: written(set.answers), from: set.version, set });
 const ready = () => {
   const wait = settled - Date.now();
   if (text.scrollTop + text.clientHeight >= text.scrollHeight - 4) seen = true;
   sendButton.disabled = busy || !!reply || wait > 0 || !seen || !text.value.trim();
   $("more").hidden = seen || busy || !!reply;
   $("other").hidden = busy || !!reply || !later;
+  $("other").textContent = later && later.set ? "Use the new answers" : "Use the page's new text";
+  $("add").hidden = busy || !!reply || !later || !!later.set || later.from !== from || !text.value.trim();
+  count();
   if (wait > 0) setTimeout(ready, wait + 5);
 };
 // As high as its text, within the limits of the style.
@@ -86,6 +154,7 @@ const grow = () => { text.style.height = "auto"; text.style.height = text.scroll
 const fill = offer => {
   text.value = offer.value;
   from = offer.from;
+  box = offer.set ? { set: offer.set, taken: new Map(offer.set.answers) } : null;
   later = null;
   // The text must not appear under the finger that is about to send it.
   settled = Date.now() + 600;
@@ -101,10 +170,13 @@ const fill = offer => {
 addEventListener("message", event => {
   const said = event.data;
   if (event.source !== page.contentWindow || !said || said.ottiri !== 1) return;
-  if (typeof said.send === "string") {
-    const value = clean(said.send);
+  // A page that is being replaced still speaks for its own version.
+  const version = Number.isInteger(said.version) && said.version > 0 && said.version < shown ? said.version : shown;
+  if (typeof said.question === "string" && typeof said.answer === "string") collect(said, version);
+  else if (typeof said.send === "string") {
+    const value = clean(said.send.slice(0, LOOK_MAX));
     if (!value.trim()) return;
-    const offer = { value, from: shown };
+    const offer = { value, from: version };
     // What is in the open box changes only when the user asks for it.
     if (sheet.hidden && !busy && !reply) fill(offer);
     else if (value !== text.value || reply) { later = offer; sheet.hidden = false; ready(); }
@@ -125,8 +197,38 @@ $("go").onclick = () => {
   $("leave").hidden = true;
   open($("address").textContent, "_blank", "noopener,noreferrer");
 };
-$("other").onclick = () => fill(later);
-$("close").onclick = () => { sheet.hidden = true; if (!reply && !busy) { text.value = ""; later = null; } };
+$("other").onclick = () => later.set ? review(later.set) : fill(later);
+$("add").onclick = () => {
+  const both = text.value.trimEnd() + "\n\n" + later.value;
+  if (both.length > TEXT_MAX) return say("Both together are too long for one message.", true);
+  text.value = both;
+  later = null;
+  // As in `fill`: not under the finger, and the end must be seen again.
+  settled = Date.now() + 600;
+  seen = false;
+  say("");
+  grow();
+  ready();
+};
+$("review").onclick = () => {
+  review(sets.find(set => unsent(set).length));
+  // Not the text itself: on a phone that opens the keyboard.
+  sheet.focus();
+};
+$("discard").onclick = () => {
+  const set = sets.find(set => unsent(set).length);
+  sets.splice(sets.indexOf(set), 1);
+  full = false;
+  ready();
+  if ($("answers").hidden) page.focus();
+};
+addEventListener("beforeunload", event => { if (sets.some(set => unsent(set).length)) event.preventDefault(); });
+$("close").onclick = () => {
+  sheet.hidden = true;
+  if (!reply && !busy) { text.value = ""; later = box = null; }
+  tidy();
+  ready();
+};
 text.oninput = () => { grow(); ready(); };
 text.onscroll = ready;
 addEventListener("resize", () => { if (!sheet.hidden) { grow(); ready(); } });
@@ -136,8 +238,18 @@ const follow = answer => {
     reply = null;
     text.value = "";
     text.readOnly = false;
+    if (box) {
+      // An answer that was changed meanwhile was not sent, and stays.
+      for (const [question, answer] of box.taken) {
+        if (box.set.answers.get(question) === answer) box.set.answers.delete(question);
+      }
+      if (later && later.set === box.set) later = null;
+      box = null;
+      full = false;
+      tidy();
+    }
     say("Sent.");
-    setTimeout(() => { if (!reply && !text.value && !later) sheet.hidden = true; }, 1500);
+    setTimeout(() => { if (!reply && !text.value && !later) { sheet.hidden = true; ready(); } }, 1500);
   } else if (answer.state === "back") {
     reply = null;
     text.readOnly = false;
@@ -171,20 +283,38 @@ sendButton.onclick = async () => {
 const show = state => {
   document.title = $("title").textContent = state.title;
   $("version").textContent = "Version " + state.version;
-  if (shown !== state.version) { shown = state.version; page.src = state.page; }
+  if (shown !== state.version) { shown = state.version; page.src = state.page; ready(); }
 };
 let loading = false;
+let halt = null;
+let failed = "";        // why the last Reload failed; it stays until the next one
 $("reload").onclick = async () => {
   loading = true;
-  $("reload").disabled = true;
-  $("news").textContent = "Loading…";
-  let error;
-  try { error = (await ask("reload", {})).error; } catch { error = "Ottiri does not answer."; }
+  failed = "";
+  $("reload").hidden = true;
+  // A small page is here before anybody could read this.
+  const slow = setTimeout(async () => {
+    $("stop").hidden = false;
+    $("news").textContent = "Loading…";
+    while (loading) {
+      try {
+        const now = await ask("progress");
+        if (loading && now) $("news").textContent = now.words;
+      } catch { /* The end of the loading says what is wrong. */ }
+      await new Promise(done => setTimeout(done, 300));
+    }
+  }, 400);
+  try {
+    // Cancel does not wait for what is still on the line.
+    const answer = await Promise.race([ask("reload", {}), new Promise(done => { halt = done; })]);
+    if (answer.error) failed = "Not loaded: " + answer.error + ".";
+  } catch { failed = "Not loaded: Ottiri does not answer."; }
+  clearTimeout(slow);
   loading = false;
-  $("reload").disabled = false;
+  $("stop").hidden = true;
   await look();
-  if (error) $("news").textContent = "Not loaded: " + error;
 };
+$("stop").onclick = () => { ask("stop", {}).catch(() => {}); halt({ stopped: true }); };
 const look = async () => {
   if (loading) return;
   try {
@@ -193,7 +323,8 @@ const look = async () => {
     if (loading) return;
     show(state);
     $("reload").hidden = state.newest <= state.version;
-    $("news").textContent = state.away ? state.away : state.newest > state.version ? "New version" : "";
+    if ($("reload").hidden) failed = "";
+    $("news").textContent = failed || (state.away ? state.away : state.newest > state.version ? "New version" : "");
     if (reply && reply === about && state.reply) follow(state.reply);
   } catch {
     $("reload").hidden = true;

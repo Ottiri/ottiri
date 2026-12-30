@@ -766,6 +766,7 @@ export const strings = {
     delete: 'Delete',
     deleteOne: (title: string) => `Delete ${title}`,
     loading: 'Getting the page from your computer…',
+    cancel: 'Cancel',
     retry: 'Try again',
     old: (host: string) => `Update Ottiri on ${host} to open Artifacts.`,
     offline: (host: string) => `${host} is offline. Artifacts are only on that computer.`,

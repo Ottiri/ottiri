@@ -123,12 +123,19 @@ struct Args {
     version: u32,
     #[serde(default)]
     offset: u64,
+    #[serde(default = "most")]
+    len: u64,
+}
+
+fn most() -> u64 {
+    MAX_CHUNK
 }
 
 /// A device's call:
 /// - `artifact_open {artifact}`: its [`ArtifactInfo`] now. Counts as a use.
-/// - `artifact_read {artifact, version, offset}`: the next part of its bundle. After the last
-///   one the user has seen this version.
+/// - `artifact_read {artifact, version, offset, len}`: the next part of its bundle, at most `len`
+///   bytes. Without `len`, and always from a Host before 0.3.20, as much as one answer holds.
+///   After the last part the user has seen this version.
 /// - `artifact_seen {artifact, version}`: the user dismissed the notice of this version, or the
 ///   device shows it without reading it again.
 ///   For a device that got `unseen`, so no older Host is asked.
@@ -146,7 +153,8 @@ pub(crate) fn call(d: &Daemon, role: Role, method: &str, params: Value) -> Resul
         }
         "artifact_read" => {
             let (id, version) = (args.artifact, args.version);
-            let (bytes, size) = store.read(id, version, args.offset, MAX_CHUNK, now_ms())?;
+            let len = args.len.clamp(1, MAX_CHUNK);
+            let (bytes, size) = store.read(id, version, args.offset, len, now_ms())?;
             // The device has the whole page now, and shows it.
             if args.offset + bytes.len() as u64 >= size && store.seen(id, version)? {
                 changed(d);

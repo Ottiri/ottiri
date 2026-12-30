@@ -739,6 +739,23 @@ impl RingHandle {
         artifact::open(self.core.clone(), host_sign_key, id).await
     }
 
+    /// How far Artifact `id` is while [`RingHandle::open_artifact`] or its page gets it. `None`:
+    /// it is not on its way. `host_name` is used in the words.
+    pub fn artifact_progress(
+        &self,
+        host_sign_key: String,
+        id: String,
+        host_name: String,
+    ) -> Option<artifact::ArtifactProgressView> {
+        artifact::progress(&self.core, &host_sign_key, &id, &host_name)
+    }
+
+    /// Get no more of Artifact `id`: its [`RingHandle::open_artifact`] fails. It can be opened
+    /// again at once.
+    pub fn stop_artifact(&self, host_sign_key: String, id: String) {
+        artifact::stop(&self.core, &host_sign_key, &id);
+    }
+
     /// Takes the notice of version `version` of Artifact `id` away, on every device. Only for
     /// one that is `unseen`.
     pub async fn dismiss_artifact(

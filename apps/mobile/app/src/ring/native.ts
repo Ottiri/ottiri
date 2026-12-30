@@ -1191,6 +1191,12 @@ export function createNativeRingClient(): RingClient {
         return { terminal: r.terminal, existing: r.existing };
       }),
     openArtifact: (hostKey, artifact) => guarded(() => h().openArtifact(hostKey, artifact)),
+    artifactProgress: (hostKey, artifact, hostName) =>
+      guardedSync(() => {
+        const now = h().artifactProgress(hostKey, artifact, hostName);
+        return now ? { words: now.words, part: now.part ?? null } : null;
+      }),
+    stopArtifact: (hostKey, artifact) => guardedSync(() => h().stopArtifact(hostKey, artifact)),
     dismissArtifact: (hostKey, artifact, version) => guarded(() => h().dismissArtifact(hostKey, artifact, version)),
     deleteArtifact: (hostKey, artifact) => guarded(() => h().deleteArtifact(hostKey, artifact)),
     readUsage: (hostKey, read, signal) =>

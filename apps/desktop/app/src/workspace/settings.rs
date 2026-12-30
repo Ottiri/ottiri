@@ -144,15 +144,13 @@ impl App {
             };
             let (state, tone) = connection(status);
             let saved = matches!(self.hosts.reach(id), Reach::Ssh);
-            let reach = match (self.hosts.reach(id), &device) {
-                (Reach::Ring, _) | (_, None) => self.hosts.reach(id).word().into(),
-                (reach, Some(_)) => format!("{}, Ring", reach.word()),
-            };
+            let reach = self.hosts.reach(id);
             rows.push(ComputerRow {
                 id: id.into(),
+                reach: reach.word().into(),
+                reach_note: reach.note(device.is_some()).into(),
                 key: device.map(|device| device.key).unwrap_or_default().into(),
                 name: label(&self.hosts.name(id)).into(),
-                reach: reach.into(),
                 state: state.into(),
                 tone,
                 line: label(&line).into(),
@@ -166,10 +164,12 @@ impl App {
             });
         }
         // A phone, or a computer that was not reached yet.
+        let reach = |this| if this { Reach::Local } else { Reach::Ring };
         rows.extend(devices.into_iter().map(|device| ComputerRow {
+            reach: reach(device.this).word().into(),
+            reach_note: reach(device.this).note(true).into(),
             key: device.key.into(),
             name: device.name.into(),
-            reach: "Ring".into(),
             state: device.state.into(),
             tone: if device.online {
                 Tone::Mint

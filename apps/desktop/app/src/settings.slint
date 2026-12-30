@@ -11,8 +11,9 @@ export struct ComputerRow {
     // Of the device in the Ring. Empty when it is not there.
     key: string,
     name: string,
-    // How this window reaches it, in a word or two.
+    // How this window reaches it, in one word, and what that means for this one.
     reach: string,
+    reach-note: string,
     state: string,
     tone: Tone,
     // Its version and the one it can have, or what is going on.
@@ -282,24 +283,36 @@ export component SettingsDialog inherits Dialog {
                     function reveal(i: int) { self.content-y = clamp(self.content-y, self.visible-height - (i + 1) * 58px, -i * 58px); }
                     for row[i] in root.computers: Rectangle {
                         y: i * 58px; width: list.visible-width; height: 58px;
-                        accessible-role: list-item; accessible-label: row.name + ", " + row.reach + ", " + row.state + (row.line == "" ? "" : ", " + row.line);
+                        accessible-role: list-item; accessible-label: row.name + ", " + row.reach + ", " + row.state + (row.line == "" ? "" : ", " + row.line); accessible-description: row.reach-note;
                         TouchArea {
                             pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.open-menu(row, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
                         }
                         if i > 0: Rectangle { x: 0; y: 0; width: parent.width - 14px; height: 1px; background: #243031; }
                         Icon { x: 3px; y: 20px; size: 18px; commands: row.phone ? Icons.phone : Icons.laptop; tint: row.away ? Theme.muted : Theme.fg; }
-                        HorizontalLayout {
+                        naming := HorizontalLayout {
                             x: 34px; y: 10px; width: parent.width - self.x - buttons.width - 26px; height: 18px; spacing: 8px;
                             Text { text: row.name; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; min-width: min(40px, self.preferred-width); horizontal-stretch: 0; }
-                            Rectangle {
+                            badge := Rectangle {
                                 width: reach.preferred-width + 10px; horizontal-stretch: 0; border-radius: 5px; border-width: 1px; border-color: Theme.line;
                                 reach := Text { text: row.reach; color: Theme.muted; font-size: 10.5px; }
+                                over-badge := TouchArea {
+                                    pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.open-menu(row, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                                }
                             }
                             VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
                             Text { text: row.state; color: row.tone == Tone.amber ? Theme.amber : Theme.muted; font-size: 11.5px; vertical-alignment: center; overflow: elide; min-width: min(30px, self.preferred-width); }
                             Rectangle { horizontal-stretch: 1; }
                         }
                         Text { x: 34px; y: 31px; width: parent.width - self.x - buttons.width - 26px; text: row.line; color: Theme.tone(row.line-tone); font-size: 12px; overflow: elide; }
+                        private property <bool> told;
+                        private property <bool> over-reach: over-badge.has-hover;
+                        changed over-reach => { if !self.over-reach { self.told = false; } }
+                        Timer { interval: 350ms; running: over-reach && !told; triggered => { told = true; } }
+                        if told: Rectangle {
+                            x: naming.x + badge.x + badge.width + 6px; y: 5px; width: min(note.preferred-width + 18px, parent.width - self.x - 14px); height: 28px; border-radius: 7px;
+                            background: Theme.raised; border-width: 1px; border-color: #45575a;
+                            note := Text { x: 9px; width: parent.width - 18px; text: row.reach-note; color: Theme.fg; font-size: 12px; overflow: elide; }
+                        }
                         buttons := HorizontalLayout {
                             x: parent.width - self.width - 14px; y: 11px; width: self.min-width; height: 36px; spacing: 6px;
                             if row.offer || row.hand: Action {

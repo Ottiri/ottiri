@@ -19,7 +19,7 @@ use ottiri_protocol::msg::{ReplyState, ReturnReason, SUBMIT_NEEDS_YOU, SUBMIT_QU
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, TcpListener};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -31,6 +31,15 @@ const MEMORY_MAX: usize = 150 * 1024 * 1024;
 const TICKET: Duration = Duration::from_secs(120);
 /// What a page may offer to send.
 const TEXT_MAX_CHARS: usize = 8000;
+/// How much of a page one call asks for: small on a slow line, so that its progress moves and no
+/// part takes long; large on a fast one, for fewer messages. An older Host always sends 1 MiB.
+const PART_MIN: u64 = 16 * 1024;
+const PART_FIRST: u64 = 64 * 1024;
+const PART_MAX: u64 = 1024 * 1024;
+/// Nothing arrived for so long that the user is told.
+const QUIET: Duration = Duration::from_secs(4);
+/// Why a page did not arrive that somebody stopped with [`Server::stop`].
+pub const STOPPED: &str = "it was stopped";
 const BAR: &str = include_str!("bar.html");
 const PAGE_API: &str = concat!("<script>", include_str!("page.js"), "</script>");
 
@@ -82,8 +91,65 @@ impl View {
     }
 }
 
+/// How far a page is that is on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// Bytes that arrived, of `size`. Both are 0 until the first part is here.
+    pub got: u64,
+    pub size: u64,
+    /// The agent changed the page meanwhile, and it started again.
+    pub again: bool,
+    /// How long nothing has arrived.
+    pub quiet: Duration,
+}
+
+impl Progress {
+    /// Part of the whole, once its size is known.
+    pub fn part(&self) -> Option<f32> {
+        (self.size > 0).then(|| self.got as f32 / self.size as f32)
+    }
+
+    /// For the user. `host`: what to call the computer it comes from.
+    pub fn words(&self, host: &str) -> String {
+        let amount = match self.size {
+            0 => None,
+            size if size < 1_000_000 => {
+                Some(format!("{} of {} KB", self.got / 1000, size.div_ceil(1000)))
+            }
+            size => Some(format!(
+                "{:.1} of {:.1} MB",
+                self.got as f64 / 1e6,
+                size as f64 / 1e6
+            )),
+        };
+        let quiet = self.quiet >= QUIET;
+        match amount {
+            Some(amount) if quiet => format!("Waiting for {host}… {amount}"),
+            None if quiet => format!("Waiting for {host}…"),
+            Some(amount) if self.again => format!("The page changed, loading it again: {amount}"),
+            None if self.again => "The page changed, loading it again…".into(),
+            Some(amount) => amount,
+            None => "Loading…".into(),
+        }
+    }
+}
+
+/// One page on its way.
+struct Load {
+    key: (String, Uuid),
+    got: u64,
+    size: u64,
+    again: bool,
+    heard: Instant,
+    stopped: bool,
+}
+
+type Way = Arc<Mutex<Load>>;
+
 #[derive(Default)]
 struct State {
+    /// At most one for each Artifact that was not stopped.
+    loads: Vec<Way>,
     views: Vec<View>,
     tickets: Vec<Ticket>,
 }
@@ -91,6 +157,8 @@ struct State {
 struct Shared {
     port: u16,
     state: Mutex<State>,
+    /// A load ended or was stopped.
+    ended: Condvar,
 }
 
 #[derive(Clone)]
@@ -107,6 +175,7 @@ impl Server {
         let shared = Arc::new(Shared {
             port,
             state: Mutex::default(),
+            ended: Condvar::new(),
         });
         let serve = shared.clone();
         http::listen(listener, port, move |request| serve.answer(request));
@@ -115,39 +184,53 @@ impl Server {
 
     /// Let go of every Artifact. The pages that are open say so.
     pub fn clear(&self) {
-        *self.0.state.lock().unwrap() = State::default();
+        let mut state = self.0.state.lock().unwrap();
+        for load in &state.loads {
+            load.lock().unwrap().stopped = true;
+        }
+        *state = State::default();
+        self.0.ended.notify_all();
+    }
+
+    /// How far the Artifact is, while [`Server::show`] or a page's Reload gets it.
+    pub fn progress(&self, host: &str, id: Uuid) -> Option<Progress> {
+        self.0.progress(&(host.to_owned(), id))
+    }
+
+    /// Get no more of the Artifact. Whoever waits for it hears [`STOPPED`], at the latest when
+    /// the part on its way is here; it can be opened again at once.
+    pub fn stop(&self, host: &str, id: Uuid) {
+        self.0.stop(&(host.to_owned(), id));
     }
 
     /// Fetch the Artifact, unless this version is here already, and give the address that shows
-    /// it. The address works once.
+    /// it. The address works once. If it is on its way already, this waits for that.
     pub fn show(&self, host: &str, id: Uuid, source: Arc<dyn Source>) -> Result<String, String> {
         let key = (host.to_owned(), id);
-        let known = {
-            let state = self.0.state.lock().unwrap();
-            let view = state.views.iter().find(|view| view.key == key);
-            view.map(|view| (view.info.version, view.files.clone()))
-        };
-        let (info, files) = fetch(&*source, id, known)?;
-        let mut state = self.0.state.lock().unwrap();
-        let at = state.views.iter().position(|view| view.key == key);
-        let mut doors = at.map_or_else(Vec::new, |at| state.views.remove(at).doors);
-        if doors.len() == DOORS_MAX {
-            doors.remove(0);
-        }
         let bar = secret();
-        doors.push(Door {
+        let door = Door {
             bar: bar.clone(),
             files: secret(),
-        });
-        state.views.push(View {
-            key,
-            source,
-            doors,
-            info,
-            files,
-            used: Instant::now(),
-        });
-        state.trim();
+        };
+        let view = |state: &mut State, info: ArtifactInfo, files: Files| {
+            let at = state.views.iter().position(|view| view.key == key);
+            let mut doors = at.map_or_else(Vec::new, |at| state.views.remove(at).doors);
+            if doors.len() == DOORS_MAX {
+                doors.remove(0);
+            }
+            doors.push(door);
+            state.views.push(View {
+                key: key.clone(),
+                source: source.clone(),
+                doors,
+                info,
+                files,
+                used: Instant::now(),
+            });
+            state.trim();
+        };
+        self.0.bring(&key, &*source, view)?;
+        let mut state = self.0.state.lock().unwrap();
         let ticket = secret();
         state.tickets.retain(|one| one.at.elapsed() < TICKET);
         state.tickets.push(Ticket {
@@ -181,12 +264,20 @@ fn fetch(
     source: &dyn Source,
     id: Uuid,
     known: Option<(u32, Files)>,
+    load: &Mutex<Load>,
 ) -> Result<(ArtifactInfo, Files), String> {
     const ODD: &str = "the Host sent something else";
     let mut why = String::new();
+    // What arrived of a version, so that a try after a lost connection goes on from there.
+    let mut here: Option<(u32, Vec<u8>)> = None;
     // The agent can change it while it is on its way.
     for _ in 0..3 {
+        if load.lock().unwrap().stopped {
+            return Err(STOPPED.into());
+        }
+        let asked = Instant::now();
         let info = source.call("artifact_open", json!({ "artifact": id }))?;
+        let there_and_back = asked.elapsed();
         let info: ArtifactInfo = serde_json::from_value(info).map_err(|_| ODD)?;
         if let Some((_, files)) = known.as_ref().filter(|known| known.0 == info.version) {
             if info.unseen {
@@ -196,9 +287,15 @@ fn fetch(
             }
             return Ok((info, files.clone()));
         }
-        match download(source, id, info.version) {
-            Ok(bytes) => {
-                let bundle = Bundle::unpack(&bytes).map_err(|_| ODD)?;
+        if here.as_ref().is_some_and(|here| here.0 != info.version) {
+            here = None;
+            let mut load = load.lock().unwrap();
+            (load.got, load.size, load.again) = (0, 0, true);
+        }
+        let (_, bytes) = here.get_or_insert_with(|| (info.version, Vec::new()));
+        match download(source, id, info.version, there_and_back, load, bytes) {
+            Ok(()) => {
+                let bundle = Bundle::unpack(bytes).map_err(|_| ODD)?;
                 return Ok((info, Arc::new(bundle.files.into_iter().collect())));
             }
             Err(error) => why = error,
@@ -207,13 +304,35 @@ fn fetch(
     Err(why)
 }
 
-fn download(source: &dyn Source, id: Uuid, version: u32) -> Result<Vec<u8>, String> {
+/// The next part's length, after one of `len` bytes that was on the line for `took`. Between two
+/// parts the line waits, so they are as long as steady progress allows.
+fn next_part(len: u64, took: Duration) -> u64 {
+    match took.as_millis() {
+        0..=500 => (len * 2).min(PART_MAX),
+        501..=2500 => len,
+        _ => (len / 2).max(PART_MIN),
+    }
+}
+
+/// Add to `bytes` what is missing of the version.
+fn download(
+    source: &dyn Source,
+    id: Uuid,
+    version: u32,
+    there_and_back: Duration,
+    load: &Mutex<Load>,
+    bytes: &mut Vec<u8>,
+) -> Result<(), String> {
     const ODD: &str = "the Host sent something else";
     // Compressed, so hardly ever as large as its files; never much larger.
     const MOST: usize = ottiri_protocol::artifact::BYTES_MAX * 2;
-    let mut bytes = Vec::new();
+    let mut len = PART_FIRST;
     loop {
-        let part = json!({ "artifact": id, "version": version, "offset": bytes.len() });
+        if load.lock().unwrap().stopped {
+            return Err(STOPPED.into());
+        }
+        let asked = Instant::now();
+        let part = json!({ "artifact": id, "version": version, "offset": bytes.len(), "len": len });
         let part = source.call("artifact_read", part)?;
         let size = part["size"].as_u64().ok_or(ODD)? as usize;
         let more = part["bytesBase64"].as_str().ok_or(ODD)?;
@@ -223,9 +342,27 @@ fn download(source: &dyn Source, id: Uuid, version: u32) -> Result<Vec<u8>, Stri
             return Err(ODD.into());
         }
         bytes.extend_from_slice(&more);
-        if bytes.len() >= size {
-            return Ok(bytes);
+        len = next_part(len, asked.elapsed().saturating_sub(there_and_back));
+        {
+            let mut load = load.lock().unwrap();
+            (load.got, load.size) = (bytes.len() as u64, size as u64);
+            load.heard = Instant::now();
         }
+        if bytes.len() >= size {
+            return Ok(());
+        }
+    }
+}
+
+/// Takes the load away however its fetching ends.
+struct OnItsWay<'a>(&'a Shared, &'a Way);
+
+impl Drop for OnItsWay<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.loads.retain(|one| !Arc::ptr_eq(one, self.1));
+        }
+        self.0.ended.notify_all();
     }
 }
 
@@ -234,6 +371,81 @@ fn origin(port: u16) -> String {
 }
 
 impl Shared {
+    fn progress(&self, key: &(String, Uuid)) -> Option<Progress> {
+        let state = self.state.lock().unwrap();
+        let mut loads = state.loads.iter().map(|load| load.lock().unwrap());
+        let load = loads.find(|load| load.key == *key && !load.stopped)?;
+        Some(Progress {
+            got: load.got,
+            size: load.size,
+            again: load.again,
+            quiet: load.heard.elapsed(),
+        })
+    }
+
+    fn stop(&self, key: &(String, Uuid)) {
+        let state = self.state.lock().unwrap();
+        for load in &state.loads {
+            let mut load = load.lock().unwrap();
+            load.stopped |= load.key == *key;
+        }
+        self.ended.notify_all();
+    }
+
+    /// Get the newest version of an Artifact and `keep` it. Two never get the same one at once:
+    /// the second waits, and then finds it here.
+    fn bring(
+        &self,
+        key: &(String, Uuid),
+        source: &dyn Source,
+        keep: impl FnOnce(&mut State, ArtifactInfo, Files),
+    ) -> Result<(), String> {
+        let load = Arc::new(Mutex::new(Load {
+            key: key.clone(),
+            got: 0,
+            size: 0,
+            again: false,
+            heard: Instant::now(),
+            stopped: false,
+        }));
+        let known = {
+            let mut state = self.state.lock().unwrap();
+            loop {
+                let mut loads = state.loads.iter();
+                let other = loads.find(|other| {
+                    let other = other.lock().unwrap();
+                    other.key == *key && !other.stopped
+                });
+                let Some(other) = other.cloned() else { break };
+                state = self.ended.wait(state).unwrap();
+                if other.lock().unwrap().stopped {
+                    return Err(STOPPED.into());
+                }
+            }
+            state.loads.push(load.clone());
+            let view = state.views.iter().find(|view| view.key == *key);
+            view.map(|view| (view.info.version, view.files.clone()))
+        };
+        let on_its_way = OnItsWay(self, &load);
+        load.lock().unwrap().heard = Instant::now();
+        let got = fetch(source, key.1, known, &load);
+        let mut state = self.state.lock().unwrap();
+        let stopped = load.lock().unwrap().stopped;
+        let done = match got {
+            _ if stopped => Err(STOPPED.into()),
+            Ok((info, files)) => {
+                keep(&mut state, info, files);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        // Together with `keep`: who waits must find one or the other.
+        state.loads.retain(|one| !Arc::ptr_eq(one, &load));
+        drop(state);
+        drop(on_its_way);
+        done
+    }
+
     fn answer(&self, request: Request) -> Answer {
         let path = request.path.clone();
         let mut parts = path.trim_start_matches('/').splitn(3, '/');
@@ -249,12 +461,26 @@ impl Shared {
                 None => Answer::gone(),
             },
             ("a", Some("state")) if get => self.state(secret, &request),
+            ("a", Some("progress")) if get => match self.view(secret, |view| view.key.clone()) {
+                Some(key) => Answer::json(match self.progress(&key) {
+                    Some(now) => json!({ "words": now.words("its computer") }),
+                    None => Value::Null,
+                }),
+                None => Answer::gone(),
+            },
             // Only the bar: a page has another origin, and no other site knows the secret.
-            ("a", Some(deed @ ("reload" | "send")))
+            ("a", Some(deed @ ("reload" | "stop" | "send")))
                 if request.method == "POST" && request.origin == Some(origin(self.port)) =>
             {
                 match deed {
                     "reload" => self.reload(secret),
+                    "stop" => match self.view(secret, |view| view.key.clone()) {
+                        Some(key) => {
+                            self.stop(&key);
+                            Answer::json(json!({}))
+                        }
+                        None => Answer::gone(),
+                    },
                     _ => self.send(secret, &request.body),
                 }
             }
@@ -371,23 +597,18 @@ impl Shared {
     }
 
     fn reload(&self, secret: &str) -> Answer {
-        let seen = self.view(secret, |view| {
-            let known = (view.info.version, view.files.clone());
-            (view.source.clone(), view.key.1, known)
-        });
-        let Some((source, id, known)) = seen else {
+        let seen = self.view(secret, |view| (view.source.clone(), view.key.clone()));
+        let Some((source, key)) = seen else {
             return Answer::gone();
         };
-        match fetch(&*source, id, Some(known)) {
-            Ok((info, files)) => {
-                self.view(secret, |view| {
-                    // Two reloads at once: the newer version stays.
-                    if info.version >= view.info.version {
-                        (view.info, view.files) = (info, files);
-                    }
-                });
-                Answer::json(json!({}))
+        let view = |state: &mut State, info: ArtifactInfo, files: Files| {
+            if let Some(view) = state.views.iter_mut().find(|view| view.key == key) {
+                (view.info, view.files) = (info, files);
             }
+        };
+        match self.bring(&key, &*source, view) {
+            Ok(()) => Answer::json(json!({})),
+            Err(error) if error == STOPPED => Answer::json(json!({ "stopped": true })),
             Err(error) => Answer::json(json!({ "error": error })),
         }
     }

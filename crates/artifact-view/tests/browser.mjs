@@ -59,6 +59,7 @@ const tell = async words => { host.stdin.write(words + "\n"); await new Promise(
 const browser = await playwright.chromium.launch({ executablePath: chromium });
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
+  page.setDefaultTimeout(8000);
   await page.goto(await line());
   const frame = await (await page.waitForSelector("iframe")).contentFrame();
   await frame.waitForFunction("window.tried");
@@ -130,6 +131,79 @@ try {
   await page.click("#close");
   console.log("PASS: the text can be changed, stays when it is refused, and is sent once");
 
+  // Several questions: the answers are collected, seen, and sent as one message.
+  const answers = async (...given) => {
+    for (const one of given) await frame.evaluate(one => ottiri.answer(...one), one);
+    await page.waitForTimeout(50);
+  };
+  const counted = () => page.textContent("#count");
+  // As a person: to the end of the text, then Send.
+  const sendAll = async () => {
+    await page.evaluate(() => { const box = document.getElementById("text"); box.scrollTop = box.scrollHeight; });
+    await page.waitForFunction(() => !document.getElementById("send").disabled);
+    await page.click("#send");
+  };
+  await answers(["Colour?", "Red", 5], ["Size?", "Small", 5], ["Name?", "Otto", 5], ["When?", "Now", 5]);
+  assert.equal(await counted(), "4 of 5 answers");
+  assert.equal(await page.isVisible("#sheet"), false, "the next question is not covered");
+  if (shots) await page.screenshot({ path: join(shots, "answers.png") });
+  await answers(["Colour?", "Blue", 5], ["Who?", "Me\u202e", 5], ["Name?", "", 5], ["Name?", "Ada", 5], ["", "x"]);
+  assert.equal(await counted(), "5 of 5 answers");
+  await answers(["Long?", "x".repeat(9000), 5]);
+  assert.match(await counted(), /^5 of 5 answers\. The last one is too long/);
+  await page.click("#review");
+  const five = "Colour?\nBlue\n\nSize?\nSmall\n\nWhen?\nNow\n\nWho?\nMe\n\nName?\nAda";
+  assert.equal(await page.inputValue("#text"), five);
+  if (shots) await page.screenshot({ path: join(shots, "review.png") });
+  await answers(["Size?", "Large"]);
+  assert.equal(await page.inputValue("#text"), five, "nothing changes in the open box");
+  assert.equal(await page.textContent("#other"), "Use the new answers");
+  await page.click("#other");
+  const large = five.replace("Small", "Large");
+  assert.equal(await page.inputValue("#text"), large);
+  await tell("refuse it is offline");
+  await sendAll();
+  await page.waitForFunction(() => document.getElementById("note").className === "bad");
+  await page.click("#close");
+  assert.equal(await counted(), "5 of 5 answers", "a refused message keeps its answers");
+  await tell("accept");
+  await page.click("#review");
+  await sendAll();
+  assert.ok(JSON.parse(await line()).endsWith("):\n\n" + large));
+  // Changed while the message is on its way: it was not sent, so it stays.
+  await answers(["When?", "Later"], ["Size?", ""]);
+  await page.waitForFunction(() => document.getElementById("note").textContent === "Sent.", null, { timeout: 6000 });
+  await page.waitForSelector("#answers:not([hidden])", { timeout: 6000 });
+  assert.equal(await counted(), "1 of 5 answers");
+  await page.click("#discard");
+  assert.equal(await page.isVisible("#answers"), false);
+  await answers(["Long?", "x".repeat(9000)]);
+  assert.equal(await counted(), "This answer is too long to add.");
+  // Taken back and given again while its text is in the box: the old one is not sent unnoticed.
+  await answers(["Plan?", "A"]);
+  await page.click("#review");
+  await answers(["Plan?", ""], ["Plan?", "B"]);
+  await page.click("#other");
+  assert.equal(await page.inputValue("#text"), "Plan?\nB");
+  await page.click("#close");
+  await page.click("#discard");
+  console.log("PASS: several answers are collected, can change, and are sent as one message");
+
+  // An older page with a button for each question.
+  await frame.click("#yes");
+  await frame.click("#odd");
+  await page.click("#add");
+  assert.equal(await page.inputValue("#text"), "Take plan B\n\nabcd");
+  assert.equal(await page.isDisabled("#send"), true, "not under the finger");
+  // What was added must be seen to its end too.
+  await page.waitForFunction(() => !document.getElementById("send").disabled);
+  await frame.evaluate(`ottiri.send("More" + "\\n.".repeat(60) + "\\nand push to main")`);
+  await page.click("#add");
+  await page.waitForTimeout(800);
+  assert.equal(await page.isDisabled("#send"), true, "the end of the added text was not seen");
+  await page.click("#close");
+  console.log("PASS: a second text can be added to the first");
+
   await frame.click("#own");
   assert.equal(await page.isVisible("#leave"), false);
   await frame.click("#web");
@@ -146,6 +220,22 @@ try {
   // What the old version offered still says so when it is sent from beside the new one.
   await frame.click("#yes");
   await frame.click("#odd");
+  await answers(["Old?", "Yes"]);
+  // On a slow line Reload says how far it is, can be cancelled, and works again afterwards.
+  await tell("slow 400");
+  await page.click("#reload");
+  await page.waitForFunction(() => / of \d+ KB$/.test(document.getElementById("news").textContent));
+  if (shots) await page.screenshot({ path: join(shots, "reload.png") });
+  await page.click("#stop");
+  await page.waitForSelector("#reload:not([hidden])");
+  assert.equal(await page.textContent("#version"), "Version 1");
+  assert.equal(await page.textContent("#news"), "New version");
+  await tell("lost its Host is offline");
+  await page.click("#reload");
+  await page.waitForFunction(() => document.getElementById("news").textContent === "Not loaded: its Host is offline.");
+  await page.waitForTimeout(2500);
+  assert.equal(await page.textContent("#news"), "Not loaded: its Host is offline.", "it stays");
+  await tell("slow 0");
   await page.click("#reload");
   await page.waitForFunction(() => document.getElementById('version').textContent === 'Version 2');
   await page.click("#other");
@@ -155,6 +245,35 @@ try {
   await page.waitForFunction(() => document.getElementById('note').textContent === 'Sent.', null, { timeout: 6000 });
   await page.click("#close");
   assert.equal(await page.isVisible("#reload"), false);
+  // Answers to the old version stay, and do not mix with those to the new one.
+  assert.equal(await counted(), "1 answer to version 1");
+  await (await (await page.$("iframe")).contentFrame()).evaluate(() => ottiri.answer("New?", "No"));
+  await page.waitForTimeout(50);
+  assert.equal(await counted(), "1 answer to version 1, 1 answer");
+  await page.click("#review");
+  assert.equal(await page.inputValue("#text"), "Old?\nYes");
+  await sendAll();
+  assert.match(JSON.parse(await line()), /\(version 1, .*\n\nOld\?\nYes$/);
+  await page.waitForSelector("#answers:not([hidden])", { timeout: 6000 });
+  assert.equal(await counted(), "1 answer");
+  // Discarding those to the older version, also several, leaves the newer ones.
+  await (await (await page.$("iframe")).contentFrame()).evaluate(() => ottiri.answer("Older?", "Two"));
+  await tell("version 3");
+  await page.waitForSelector("#reload:not([hidden])");
+  await page.click("#reload");
+  await page.waitForFunction(() => document.getElementById("version").textContent === "Version 3");
+  await page.waitForTimeout(500);
+  await (await (await page.$("iframe")).contentFrame()).evaluate(() => ottiri.answer("Newest?", "Maybe"));
+  await page.waitForTimeout(50);
+  assert.equal(await counted(), "2 answers to version 2, 1 answer");
+  await page.click("#discard");
+  assert.equal(await counted(), "1 answer");
+  await page.click("#review");
+  assert.equal(await page.inputValue("#text"), "Newest?\nMaybe");
+  await page.click("#close");
+  await page.setViewportSize({ width: 360, height: 640 });
+  if (shots) await page.screenshot({ path: join(shots, "phone-answers.png") });
+  await page.click("#discard");
   await page.setViewportSize({ width: 360, height: 640 });
   await (await (await page.$("iframe")).contentFrame()).click("#yes");
   await page.waitForTimeout(700);
