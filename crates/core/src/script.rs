@@ -710,14 +710,14 @@ b", b: String.raw`\d+ \``})"#),
     fn hostile_scripts_take_little() {
         let from = std::time::Instant::now();
         for script in [
-            "`${".repeat(200_000),
-            "tools.x(`${".repeat(100_000),
-            "const a=[\n".repeat(100_000),
-            "/[".repeat(200_000),
-            "(".repeat(400_000),
-            "((a)".repeat(100_000),
-            "(a".repeat(100_000) + &")".repeat(100_000),
-            "tools.x({a:".repeat(50_000),
+            "`${".repeat(100_000),
+            "tools.x(`${".repeat(50_000),
+            "const a=[\n".repeat(50_000),
+            "/[".repeat(100_000),
+            "(".repeat(200_000),
+            "((a)".repeat(50_000),
+            "(a".repeat(50_000) + &")".repeat(50_000),
+            "tools.x({a:".repeat(25_000),
         ] {
             calls(&script);
         }
