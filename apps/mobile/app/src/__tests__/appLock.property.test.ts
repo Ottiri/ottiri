@@ -148,6 +148,7 @@ const FREE = [
   'appLockAfterS', 'openLive', 'beginStartupParameters', 'cancelStartupParameters', 'checkStartupParameter', 'checkTerminalName', 'beginRightsChange',
   'cancelRightsChange', 'newReplyId', 'putEntitlement', 'gatewayRequest', 'noteOwnEntitlement', 'refreshRoster', 'setGatewayKeys', 'setHostedRelayUrl',
   'setForeground', 'pushState', 'checkDeviceCode', 'cancelApproval', 'checkPending', 'dismissOutcome', 'takePushTap', 'subscribe', 'dispose',
+  'artifactProgress', 'stopArtifact',
 ];
 
 // Bug: what a screen had started before the lock closed was still sent under its cover.
