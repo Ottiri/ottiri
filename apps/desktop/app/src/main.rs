@@ -39,12 +39,22 @@ use std::{
 };
 use uuid::Uuid;
 
-const USAGE: &str = "ottiri [--user-shell-env] --profile /absolute/path [list | new PROJECT [SHELL] | attach UUID | end UUID | dismiss UUID | back]";
+const USAGE: &str = "ottiri [--host]\n\
+    ottiri [--user-shell-env] --profile /absolute/path [list | new PROJECT [SHELL] | attach UUID | end UUID | dismiss UUID | back]";
+
+/// The folder of the profile in the home folder, for a person who just opens Ottiri.
+const OWN: &str = ".ottiri-local";
+
+/// Opened without words, as an app is, or with `--host` when the user signs in.
+fn own_profile() -> bool {
+    env::args_os().nth(1).is_none_or(|arg| arg == "--host") && env::args_os().nth(2).is_none()
+}
 
 fn user_shell_env() -> bool {
-    env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--user-shell-env")
+    own_profile()
+        || env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--user-shell-env")
 }
 
 fn open_intent(root: &Path, id: Uuid) -> Result<PathBuf> {
@@ -95,16 +105,61 @@ fn shell() -> Result<PathBuf> {
     )
 }
 
+/// The window of the profile at `root`.
+fn open(root: &Path) -> Result<()> {
+    signals::take()?;
+    if let Some(window) = change::rightful(root, user_shell_env())? {
+        return Err(change::reopen(root, user_shell_env(), &window));
+    }
+    startup::ensure_host(root, user_shell_env())?;
+    startup::adopt(root, user_shell_env());
+    match workspace::run(root)? {
+        // The Host runs the new build already. This one ends here.
+        Some(window) => Err(change::reopen(root, user_shell_env(), &window)),
+        None => Ok(()),
+    }
+}
+
+/// Start the Host of the profile at `root` without a window, so that other computers and phones
+/// reach this one. Before the first window there is nothing to start.
+fn start_host(root: &Path) -> Result<()> {
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    match change::rightful(root, true)? {
+        Some(window) => {
+            startup::ensure_host_of(root, true, window.with_file_name(ottiri_pair::HOST))
+        }
+        None => startup::ensure_host(root, true),
+    }
+}
+
 fn main() -> Result<()> {
     let done = run();
+    // Nobody asked for the Host that starts by itself: the next window says what is wrong.
     #[cfg(windows)]
-    if let Err(error) = &done {
+    if let Err(error) = &done
+        && env::args_os().nth(1).is_none_or(|arg| arg != "--host")
+    {
         ottiri_platform::process::tell("Ottiri", &format!("{error:#}"));
     }
     done
 }
 
 fn run() -> Result<()> {
+    if own_profile() {
+        ottiri_platform::process::take_user_environment();
+        let home = env::var_os(ottiri_platform::HOME).context("The home folder is not known")?;
+        let root = ottiri_platform::files::canonical(home)?.join(OWN);
+        if env::args_os().nth(1).is_some() {
+            return start_host(&root);
+        }
+        #[cfg(target_os = "macos")]
+        if let Err(error) = ottiri_pair::app::start_at_login() {
+            eprintln!("ottiri: the Host will not start at login: {error:#}");
+        }
+        return open(&root);
+    }
     let args: Vec<_> = env::args_os()
         .skip(if user_shell_env() { 2 } else { 1 })
         .map(|arg| {
@@ -115,17 +170,7 @@ fn run() -> Result<()> {
     if let [flag, profile] = args.as_slice() {
         let root = PathBuf::from(profile);
         ensure!(flag == "--profile" && root.is_absolute(), USAGE);
-        signals::take()?;
-        if let Some(window) = change::rightful(&root, user_shell_env())? {
-            return Err(change::reopen(&root, user_shell_env(), &window));
-        }
-        startup::ensure_host(&root, user_shell_env())?;
-        startup::adopt(&root, user_shell_env());
-        return match workspace::run(&root)? {
-            // The Host runs the new build already. This one ends here.
-            Some(window) => Err(change::reopen(&root, user_shell_env(), &window)),
-            None => Ok(()),
-        };
+        return open(&root);
     }
     if matches!(args.as_slice(), [flag] if flag=="--help" || flag=="-h") {
         println!("{USAGE}");

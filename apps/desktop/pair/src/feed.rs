@@ -268,7 +268,7 @@ mod tests {
             commit: "0123456789ab".into(),
             time: 1_700_000_000,
             version: None,
-            programs: vec![program("ottirid"), program("ottiri")],
+            programs: PROGRAMS.iter().map(|name| program(name)).collect(),
         };
         let sent = |release: &Release, signer: &ottiri_release::test_sign::SecretKey| {
             let release = serde_json::to_string(release).unwrap();

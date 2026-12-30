@@ -18,7 +18,7 @@ use ottiri_pair::{
     change,
     feed::{Feed, Program},
     place::{room, Place},
-    PLATFORM, PROGRAMS,
+    PLATFORM, WINDOW,
 };
 use ottiri_protocol::build::BuildId;
 use serde::Deserialize;
@@ -153,7 +153,7 @@ fn newer(build: &BuildId) -> Result<(), String> {
 }
 
 fn info() -> Value {
-    let window = own_folder().is_ok_and(|own| own.join(PROGRAMS[1]).is_file());
+    let window = own_folder().is_ok_and(|own| own.join(WINDOW).is_file());
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = match &*state {
         State::Idle => json!({ "is": "idle" }),

@@ -1,3 +1,6 @@
+//! On Windows the window tests cover this: they drive the same client with a real Host.
+#![cfg(unix)]
+
 use ottiri_client::{Client, Event, Reader};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

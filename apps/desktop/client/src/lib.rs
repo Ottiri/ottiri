@@ -686,20 +686,24 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
     use std::sync::atomic::AtomicUsize;
     use std::thread;
     use tempfile::TempDir;
 
     const TEST_TIMEOUT: Duration = Duration::from_millis(150);
 
-    fn fake_endpoint() -> (TempDir, PathBuf, UnixListener) {
+    fn fake_endpoint() -> (TempDir, PathBuf, local::Listener) {
         let root = tempfile::Builder::new()
             .prefix("ottiri-client-deadline-")
-            .tempdir_in("/tmp")
+            // That of a Mac is too long for a socket.
+            .tempdir_in(if cfg!(windows) {
+                std::env::temp_dir()
+            } else {
+                "/tmp".into()
+            })
             .unwrap();
         let socket = root.path().join("host.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = local::bind(&socket).unwrap();
         (root, socket, listener)
     }
 
@@ -725,7 +729,7 @@ mod tests {
         let accepts = Arc::new(AtomicUsize::new(0));
         let server_accepts = accepts.clone();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = local::accept(&listener).unwrap();
             server_accepts.fetch_add(1, Ordering::SeqCst);
             stream.write_all(&greeting(true)).unwrap();
             let mut received = Vec::new();
@@ -761,7 +765,7 @@ mod tests {
         let accepts = Arc::new(AtomicUsize::new(0));
         let server_accepts = accepts.clone();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = local::accept(&listener).unwrap();
             server_accepts.fetch_add(1, Ordering::SeqCst);
             let mut received = Vec::new();
             stream.read_to_end(&mut received).unwrap();
@@ -781,7 +785,11 @@ mod tests {
         let (mut open_client, open_root, open_accepts, open_server) = stalling_client();
         let terminal = Uuid::new_v4();
         let error = open_client
-            .open_shell(terminal, open_root.path(), Path::new("/bin/sh"))
+            .open_shell(
+                terminal,
+                open_root.path(),
+                &std::env::current_exe().unwrap(),
+            )
             .unwrap_err();
         assert_timed_out(&error, "term.open");
         drop(open_client);
@@ -808,10 +816,10 @@ mod tests {
         let accepts = Arc::new(AtomicUsize::new(0));
         let server_accepts = accepts.clone();
         let server = thread::spawn(move || {
-            let (mut control, _) = listener.accept().unwrap();
+            let mut control = local::accept(&listener).unwrap();
             server_accepts.fetch_add(1, Ordering::SeqCst);
             control.write_all(&greeting(true)).unwrap();
-            let (mut refresh, _) = listener.accept().unwrap();
+            let mut refresh = local::accept(&listener).unwrap();
             server_accepts.fetch_add(1, Ordering::SeqCst);
             let mut received = Vec::new();
             refresh.read_to_end(&mut received).unwrap();

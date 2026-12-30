@@ -4,7 +4,7 @@
 //! size, SHA-256, the build they say they are, and whether the Host runs here. Only then does
 //! the folder get its name. Nothing is started or changed by this.
 use crate::{
-    PROGRAMS,
+    HOST, PROGRAMS, WINDOW, app,
     change::{build_of, digest, pair},
     feed::{PROGRAM_MAX, Program},
 };
@@ -33,7 +33,10 @@ struct Written {
 
 pub struct Place {
     part: PathBuf,
+    /// The folder that gets its name at the end, and the one of its programs: the same but in
+    /// an app.
     target: PathBuf,
+    app: bool,
     build: BuildId,
     programs: Vec<Written>,
 }
@@ -49,13 +52,12 @@ pub fn check(build: &BuildId, programs: &[Program]) -> Result<(), String> {
             && (1..=PROGRAM_MAX).contains(&program.size)
             && hex(&program.sha256, 64)
     };
-    let twice = programs.len() == 2 && programs[0].name == programs[1].name;
+    let twice = |at: usize| programs[..at].iter().any(|it| it.name == programs[at].name);
     if !hex(&build.commit, 12)
         || build.dirty.as_ref().is_some_and(|dirty| !hex(dirty, 12))
-        || programs.len() > PROGRAMS.len()
-        || twice
         || !programs.iter().all(known)
-        || !programs.iter().any(|program| program.name == PROGRAMS[0])
+        || (0..programs.len()).any(twice)
+        || !programs.iter().any(|program| program.name == HOST)
     {
         return Err("the new build is not described correctly".into());
     }
@@ -66,12 +68,16 @@ pub fn check(build: &BuildId, programs: &[Program]) -> Result<(), String> {
 /// neighbour of the same form.
 fn beside(own: &Path, build: &BuildId) -> Result<PathBuf, String> {
     let nowhere = || "the folder of the running build has no folder above it".to_owned();
-    let above = own.parent().ok_or_else(nowhere)?;
     let name = match &build.dirty {
         Some(dirty) => format!("{}-{dirty}", build.commit),
         None => build.commit.clone(),
     };
-    let commit = build_of(&own.join(PROGRAMS[0])).map(|build| build.commit);
+    if app::around(own).is_some() {
+        let builds = app::builds().ok_or("there is no home folder for the new build")?;
+        return Ok(builds.join(name));
+    }
+    let above = own.parent().ok_or_else(nowhere)?;
+    let commit = build_of(&own.join(HOST)).map(|build| build.commit);
     let nested = above
         .file_name()
         .and_then(|name| name.to_str())
@@ -84,10 +90,14 @@ fn beside(own: &Path, build: &BuildId) -> Result<PathBuf, String> {
 
 /// What a build consists of, to describe it to another computer.
 pub fn describe(folder: &Path, window: bool) -> io::Result<Vec<Program>> {
-    let names = PROGRAMS.iter().take(if window { 2 } else { 1 });
+    // A build made by hand can lack the console on Windows, and on a Mac the app.
+    let there =
+        |name: &&&str| [HOST, WINDOW].contains(*name) || folder.join(app::place(name)).is_file();
+    let names = PROGRAMS.iter().filter(|name| window || **name != WINDOW);
     names
+        .filter(there)
         .map(|name| {
-            let path = folder.join(name);
+            let path = folder.join(app::place(name));
             Ok(Program {
                 name: (*name).into(),
                 size: fs::metadata(&path)?.len(),
@@ -126,8 +136,8 @@ fn sweep(folder: &Path) {
 }
 
 impl Place {
-    /// Begin to put `build` beside the one in the folder `own`. Of `programs` only those that
-    /// `own` has too are wanted: a computer without a window needs none.
+    /// Begin to put `build` beside the one in the folder `own`. A window is wanted only when
+    /// `own` has one too: a computer without a screen needs none.
     pub fn begin(own: &Path, build: &BuildId, programs: &[Program]) -> Result<Self, String> {
         check(build, programs)?;
         let target = beside(own, build)?;
@@ -144,18 +154,29 @@ impl Place {
         let mut place = Self {
             part,
             target,
+            app: app::around(own).is_some(),
             build: build.clone(),
             programs: Vec::new(),
         };
+        if place.app {
+            files::create_program_dirs(&place.programs_in(&place.part)).map_err(failed)?;
+        }
         for program in programs {
-            if program.name != PROGRAMS[0] && !own.join(&program.name).is_file() {
+            let around = app::PARTS.iter().any(|(part, _)| *part == program.name);
+            if (program.name == WINDOW && !own.join(WINDOW).is_file()) || (around && !place.app) {
                 continue;
+            }
+            let path = place
+                .programs_in(&place.part)
+                .join(app::place(&program.name));
+            if let Some(folder) = path.parent().filter(|folder| !folder.is_dir()) {
+                files::create_program_dirs(folder).map_err(failed)?;
             }
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .program()
-                .open(place.part.join(&program.name))
+                .open(path)
                 .map_err(failed)?;
             place.programs.push(Written {
                 program: program.clone(),
@@ -165,6 +186,14 @@ impl Place {
             });
         }
         Ok(place)
+    }
+
+    /// The folder of the programs in a build that lies in `folder`.
+    fn programs_in(&self, folder: &Path) -> PathBuf {
+        match self.app {
+            true => app::programs(folder),
+            false => folder.to_owned(),
+        }
     }
 
     pub fn wanted(&self) -> Vec<Program> {
@@ -200,7 +229,8 @@ impl Place {
             kept.map_err(|error| format!("cannot save the new build: {error}"))?;
             // Closed before it runs: a program that is open for writing cannot be started.
         }
-        let host = self.part.join(PROGRAMS[0]);
+        let (new, target) = (self.programs_in(&self.part), self.programs_in(&self.target));
+        let host = new.join(HOST);
         if !build_of(&host).is_some_and(|build| build == self.build) {
             return Err("the new build is not the one that was announced".into());
         }
@@ -211,10 +241,10 @@ impl Place {
         if let Err(error) = fs::rename(&self.part, &self.target) {
             // Something has that name. It counts when it is the same, whoever put it there.
             let same = PROGRAMS.iter().all(|name| {
-                let (new, old) = (self.part.join(name), self.target.join(name));
+                let (new, old) = (new.join(app::place(name)), target.join(app::place(name)));
                 !new.is_file() || (digest(&new).is_some() && digest(&new) == digest(&old))
             });
-            if !same || pair(&self.target).is_none() {
+            if !same || pair(&target).is_none() {
                 return Err(format!(
                     "{} is in the way of the new build: {error}",
                     self.target.display()
@@ -224,7 +254,7 @@ impl Place {
         if let Some(above) = self.target.parent() {
             files::sync_dir(above).map_err(failed)?;
         }
-        Ok(self.target.clone())
+        Ok(target)
     }
 }
 
@@ -263,7 +293,8 @@ fn runs(program: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+/// The Hosts here are scripts. On Windows the test of the updates sends real programs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -274,6 +305,48 @@ mod tests {
             size: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(bytes)),
         }
+    }
+
+    /// On a Mac the same with the whole app, in the folder for newer builds.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_gets_a_whole_app() {
+        let root = std::env::temp_dir().join(format!("ottiri-app-{}", Uuid::new_v4()));
+        let own = app::programs(&root.join("Applications"));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(WINDOW), "window").unwrap();
+        let host = "#!/bin/sh\n# @@OTTIRI-BUILD-V1:bbbbbbbbbbbb:1700000000@@\nexit 0\n";
+        let build = BuildId {
+            commit: "bbbbbbbbbbbb".into(),
+            dirty: None,
+            time: 1_700_000_000,
+        };
+        let programs: Vec<_> = PROGRAMS
+            .iter()
+            .map(|name| program(name, if *name == HOST { host } else { name }.as_bytes()))
+            .collect();
+        let mut place = Place::begin(&own, &build, &programs).unwrap();
+        assert_eq!(place.wanted().len(), 5);
+        // The test stays out of the real home folder.
+        place.target = root.join("builds/bbbbbbbbbbbb");
+        fs::create_dir_all(root.join("builds")).unwrap();
+        for name in PROGRAMS {
+            let body = if *name == HOST { host } else { name };
+            place.put(name, 0, body.as_bytes()).unwrap();
+        }
+        let done = place.finish().unwrap();
+        assert_eq!(done, app::programs(&root.join("builds/bbbbbbbbbbbb")));
+        for (name, at) in app::PARTS {
+            assert_eq!(fs::read_to_string(done.join(at)).unwrap(), *name);
+        }
+        assert_eq!(pair(&done).unwrap().build, build);
+        // A bare Host has no use for the app around it.
+        let bare = root.join("bare/one");
+        fs::create_dir_all(&bare).unwrap();
+        let place = Place::begin(&bare, &build, &programs).unwrap();
+        assert_eq!(place.wanted().len(), 1);
+        drop(place);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

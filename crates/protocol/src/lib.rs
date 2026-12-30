@@ -114,6 +114,9 @@ pub mod cap {
     /// A Desktop can move this Ottiri Host to a newer build, with the calls
     /// `host_update_*`. Listed like [`TERM_NATIVE_REPLIES`].
     pub const HOST_UPDATE: &str = "host.update";
+    /// Followed by the kind of computer the Host was built for, as in
+    /// `host.platform.windows-x86_64`. Hosts up to 0.3.18 do not say it.
+    pub const HOST_PLATFORM: &str = "host.platform.";
     /// Durable custom-name updates and clears through `term.update` (computer Desktop only).
     /// See [`crate::terminal_meta`] for validation. Success confirms the native atomic-state
     /// save: synced file and atomic replacement, plus parent-directory sync on Unix.

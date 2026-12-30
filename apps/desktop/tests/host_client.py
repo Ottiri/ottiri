@@ -6,28 +6,29 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import stat
 import struct
 import subprocess as sp
 import time
 import uuid
 
+from endpoint import WINDOWS, connect, own_environment, reachable
 from pair import state_of, stop, wait_for
+from workspace import SHELL
 
 WAIT = 15
+HOST = "ottirid.exe" if WINDOWS else "ottirid"
 
 
 def isolated_env(home, runtime):
-    env = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH") if key in os.environ}
+    env = own_environment(home)
     env.update(
-        HOME=str(home),
         XDG_RUNTIME_DIR=str(runtime),
         XDG_CONFIG_HOME=str(home / "config"),
         XDG_CACHE_HOME=str(home / "cache"),
         XDG_DATA_HOME=str(home / "data"),
         PI_OFFLINE="1",
-        SHELL="/bin/sh",
+        SHELL=SHELL,
         LANG="C.UTF-8",
     )
     return env
@@ -95,9 +96,7 @@ class ProtocolClient:
     """Minimal protocol-v1 client that keeps a real shell live."""
 
     def __init__(self, socket_path):
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(WAIT)
-        self.socket.connect(str(socket_path))
+        self.socket = connect(socket_path, WAIT)
         self.send(
             {
                 "t": "hello",
@@ -160,7 +159,7 @@ class ProtocolClient:
                     "terminal": str(terminal),
                     "cwd": str(cwd),
                     "shellMode": "raw",
-                    "shellCommand": "/bin/sh",
+                    "shellCommand": SHELL,
                     "cols": 80,
                     "rows": 24,
                     "meta": {"title": "live-shell"},
@@ -182,8 +181,12 @@ def endpoint_record(path, process):
         if not path.exists():
             return None
         lines = path.read_text().splitlines()
-        if len(lines) != 2 or not Path(lines[1]).exists():
+        if len(lines) != 2:
             return None
+        link = reachable(lines[1])
+        if not link:
+            return None
+        link.close()
         return int(lines[0]), Path(lines[1])
 
     return wait_for(read_ready, f"endpoint {path}", process)
@@ -201,7 +204,7 @@ def host_hello(endpoint, process):
 
 def start_host(folder, profile, env, cwd):
     process = sp.Popen(
-        [folder / "ottirid", "--profile", str(profile), "serve"],
+        [folder / HOST, "--profile", str(profile), "serve"],
         env=env,
         cwd=cwd,
         start_new_session=True,
@@ -214,6 +217,18 @@ def start_host(folder, profile, env, cwd):
 
 def stop_group(process, force=False):
     if process is None or process.poll() is not None:
+        return
+    if WINDOWS:
+        import win
+        # The Host that serves can be a program that this one started.
+        for pid in [*win.below(process.pid), process.pid]:
+            try:
+                program = win.Handle(pid)
+                program.send(signal.SIGKILL)
+                program.ended(8)
+            except OSError:
+                pass
+        process.wait(timeout=8)
         return
     os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
     try:

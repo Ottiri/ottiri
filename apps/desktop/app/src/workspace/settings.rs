@@ -104,7 +104,9 @@ impl App {
             let version = status.daemon_version.as_deref();
             let build = status.daemon_build.as_ref();
             let step = updates.steps.get(id);
+            let fits = newest.is_some_and(|it| it.fits(&status.daemon_capabilities));
             let (runs, old) = match (this, found) {
+                (false, _) if !fits => (updates::name(build, version), false),
                 (false, _) => (builds(build, version), status.usable() && behind(build)),
                 // The programs are still being read.
                 (true, None) => ("…".into(), false),

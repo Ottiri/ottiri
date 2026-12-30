@@ -1207,8 +1207,8 @@ fn a_screen_of_the_agents_own_is_listed_until_it_is_closed() {
         let mut want = b"x".to_vec();
         want.extend(paste_of("/mcp "));
         t.wait_input(&want);
+        // Nothing is drawn meanwhile: an Enter does not go into a screen that is half drawn.
         want.extend(b"\r");
-        t.show(idle, true);
         t.wait_input(&want);
         t.show(screen, false);
         shown(&e, true);

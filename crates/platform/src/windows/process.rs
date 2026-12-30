@@ -148,6 +148,9 @@ pub fn arguments(pid: i32) -> io::Result<Vec<OsString>> {
     }
 }
 
+/// Programs get everything here from the start.
+pub fn take_user_environment() {}
+
 /// The environment for a new Terminal: that of this process, with what was installed since it
 /// started, which Windows keeps for each user.
 pub fn environment_for_terminals() -> Vec<(OsString, OsString)> {

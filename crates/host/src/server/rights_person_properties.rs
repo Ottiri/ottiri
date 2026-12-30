@@ -32,7 +32,7 @@ proptest! {
         reg.terminals.insert(id(0), t);
         let person = match (way, pid) {
             (Ingress::Relay, _) | (Ingress::InProcess, None) => true,
-            (_, Some(p)) if p == std::process::id() => !inside && cfg!(target_os = "linux"),
+            (_, Some(p)) if p == std::process::id() => !inside,
             _ => false,
         };
         let done = check_change(&reg, way, pid, &RightsChange::Control { on });
@@ -41,7 +41,7 @@ proptest! {
         let asked = origin(&reg, way, pid, std::process::id());
         if way == Ingress::Relay || !person {
             prop_assert!(asked.is_err());
-        } else if cfg!(target_os = "linux") {
+        } else {
             prop_assert_eq!(asked.ok(), Some(inside));
         }
     }
@@ -66,7 +66,7 @@ fn a_program_in_a_running_terminal_is_no_person() {
     };
     assert!(inside.is_some() && control(inside).is_err());
     let ours = control(Some(std::process::id()));
-    assert_eq!(ours.is_ok(), !cfg!(target_os = "macos"), "{ours:?}");
+    assert!(ours.is_ok(), "{ours:?}");
     drop(reg);
     t.kill(std::time::Duration::ZERO);
 }

@@ -28,14 +28,14 @@ fn main() {
         .include(prefix.join("include"))
         .file("src/server/terminal_state.c")
         .compile("ottiri_terminal_state");
-    println!(
-        "cargo:rustc-link-search=native={}",
-        prefix.join("lib").display()
-    );
-    // There, the usual name is the import library of the DLL.
-    let library = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("windows") => "ghostty-vt-static",
-        _ => "ghostty-vt",
+    // On Windows the usual name is the import library of the DLL.
+    let (library, file) = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => ("ghostty-vt-static", "ghostty-vt-static.lib"),
+        _ => ("ghostty-vt", "libghostty-vt.a"),
     };
+    // Apple's linker takes a dynamic library in the same folder first.
+    let alone = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::copy(prefix.join("lib").join(file), alone.join(file)).expect("copy libghostty-vt");
+    println!("cargo:rustc-link-search=native={}", alone.display());
     println!("cargo:rustc-link-lib=static={library}");
 }

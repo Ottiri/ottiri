@@ -6,6 +6,15 @@ use proptest::prelude::*;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+/// Not a test: what the session below runs. macOS shows the environment of a program only when it
+/// is not one of the system, as `sleep` is.
+#[test]
+fn sleeper() {
+    if std::env::var_os("OTTIRI_TEST_SLEEPER").is_some() {
+        std::thread::sleep(Duration::from_secs(300));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..Default::default() })]
     /// Bug: after a crash the Daemon signalled processes that were not its own (their number had
@@ -18,7 +27,10 @@ proptest! {
         let terminal = uuid::Uuid::from_u128(7);
         let trap = if stubborn { "trap '' HUP; " } else { "" };
         let mut c = Command::new("sh");
-        c.args(["-c", &format!("{trap}sleep 300 & sleep 300 & wait")]);
+        c.args(["-c", &format!("{trap}\"$0\" --exact \"$1\" & sleep 300 & wait")]);
+        let (_, here) = module_path!().split_once("::").unwrap();
+        c.arg(std::env::current_exe().unwrap()).arg(format!("{here}::sleeper"));
+        c.env("OTTIRI_TEST_SLEEPER", "1").stdout(std::process::Stdio::null());
         c.env_remove(ottiri_core::agent_status::TERMINAL_ID_ENV);
         if named {
             c.env(ottiri_core::agent_status::TERMINAL_ID_ENV, format!("{terminal}.1"));
@@ -33,7 +45,11 @@ proptest! {
         let mut child = c.spawn().unwrap();
         let sid = child.id() as i32;
         let until = Instant::now() + Duration::from_secs(5);
-        while session_members(sid).len() < 3 && Instant::now() < until {
+        let ready = || {
+            let all = session_members(sid);
+            all.len() >= 3 && (!named || all.iter().any(|&p| p != sid && names(p, &terminal)))
+        };
+        while !ready() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
         let real = start_time(sid);

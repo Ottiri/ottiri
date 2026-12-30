@@ -120,6 +120,9 @@ class Desk:
         self.host_pid()
         signal.pidfd_send_signal(self.hosts[-1], number)
 
+    def own_clipboard(self):
+        """Before a click that copies: on Windows the clipboard is one for all tests."""
+
     def copied(self):
         """The text in the clipboard."""
         return sp.run(['xclip', '-selection', 'clipboard', '-o'], env=self.env, timeout=5, capture_output=True).stdout
@@ -355,6 +358,9 @@ class WinDesk(MacDesk):
     def start_display(self):
         self.mac, self.display = win, win.Screen()
 
+    def own_clipboard(self):
+        self.display.clipboard.take()
+
     def copy_picture(self, file, kind='image/png'):
         self.display.copy(file.read_bytes(), kind)
 
@@ -529,14 +535,14 @@ def program(pid):
     return Path(path.value.decode())
 
 
-def rebuild(path):
+def rebuild(path, name='another-build'):
     """Another build of a program: the same code with another hash."""
     if MAC:
         # The system ends a program whose bytes are not the signed ones.
-        sp.run(['codesign', '--force', '--sign', '-', '--identifier', 'another-build', str(path)], check=True, stderr=sp.DEVNULL)
+        sp.run(['codesign', '--force', '--sign', '-', '--identifier', name, str(path)], check=True, stderr=sp.DEVNULL)
     else:
         with path.open('ab') as out:
-            out.write(b'X')
+            out.write(name.encode())
 
 
 def arguments(pid):

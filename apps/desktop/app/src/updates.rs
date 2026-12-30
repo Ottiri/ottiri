@@ -14,8 +14,8 @@ use ottiri_pair::{
     place::{Place, describe},
     startup,
 };
-use ottiri_protocol::build::BuildId;
 pub use ottiri_protocol::build::day;
+use ottiri_protocol::{build::BuildId, cap::HOST_PLATFORM};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +41,18 @@ pub struct Newest {
     release: Option<Release>,
     /// Where it lies on this computer.
     pub folder: Option<PathBuf>,
+}
+
+impl Newest {
+    /// Whether a Host with these capabilities can have it: ottiri.com has each version for
+    /// every kind of computer, a build that lies here is only for its own kind.
+    pub fn fits(&self, capabilities: &[String]) -> bool {
+        let kind = capabilities
+            .iter()
+            .find_map(|it| it.strip_prefix(HOST_PLATFORM));
+        // One that does not say it is from before 0.3.19, which was for this one alone.
+        self.release.is_some() || kind.unwrap_or("linux-x86_64") == PLATFORM
+    }
 }
 
 /// What came of asking the server.
@@ -365,6 +377,29 @@ mod tests {
         assert_eq!(pick(pair('a', 3), release('b', 2)), (3, false, true));
         assert_eq!(pick(pair('a', 2), release('a', 2)), (2, true, true));
         assert!(newest(None, None).is_none());
+    }
+
+    #[test]
+    fn a_build_that_lies_here_is_only_for_the_same_kind_of_computer() {
+        let mut newest = Newest {
+            build: build('a', 1),
+            version: None,
+            release: None,
+            folder: Some("/here".into()),
+        };
+        let says = |kind: &str| vec!["ring".into(), format!("{HOST_PLATFORM}{kind}")];
+        assert!(newest.fits(&says(PLATFORM)));
+        assert!(!newest.fits(&says("other-x86_64")));
+        assert_eq!(newest.fits(&[]), PLATFORM == "linux-x86_64");
+        newest.release = Some(Release {
+            product: "ottiri".into(),
+            platform: PLATFORM.into(),
+            commit: "a".repeat(12),
+            time: 1,
+            version: None,
+            programs: Vec::new(),
+        });
+        assert!(newest.fits(&says("other-x86_64")));
     }
 
     #[test]

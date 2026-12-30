@@ -495,6 +495,89 @@ pub fn replace(command: &mut Command) -> io::Error {
     std::os::unix::process::CommandExt::exec(command)
 }
 
+/// What a person who opens an app expects its Terminals to have, as if a shell had started it. A
+/// Mac starts apps with a `PATH` that has none of the programs people install, and without a
+/// language, so that a shell garbles all but plain letters. Call it before there are threads.
+pub fn take_user_environment() {
+    #[cfg(target_os = "macos")]
+    {
+        let set = |name| std::env::var_os(name).is_some_and(|it| !it.is_empty());
+        let shell = std::env::var_os("SHELL").filter(|it| !it.is_empty());
+        let shell = shell.map(PathBuf::from).or_else(shell_of_user);
+        let path = shell
+            .as_deref()
+            .and_then(|it| path_in(it, Duration::from_secs(5)));
+        // SAFETY: the caller has no other threads yet.
+        unsafe {
+            if let Some(shell) = shell {
+                std::env::set_var("SHELL", shell);
+            }
+            if let Some(path) = path {
+                std::env::set_var("PATH", path);
+            }
+            if !["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(set) {
+                std::env::set_var("LANG", "en_US.UTF-8");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn shell_of_user() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: the entry stays valid until the next such call, and nothing else runs yet.
+    let shell = unsafe {
+        let user = libc::getpwuid(libc::getuid());
+        if user.is_null() || (*user).pw_shell.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr((*user).pw_shell)
+            .to_bytes()
+            .to_vec()
+    };
+    (!shell.is_empty()).then(|| OsString::from_vec(shell).into())
+}
+
+/// The `PATH` that `shell` has when a person opens it. Its settings may print anything, start
+/// programs that go on, or never end.
+#[cfg(any(target_os = "macos", test))]
+fn path_in(shell: &std::path::Path, limit: Duration) -> Option<OsString> {
+    use std::{io::Read, os::unix::ffi::OsStringExt, process::Stdio};
+    const MARK: &[u8] = b"@@ottiri-path@@";
+    let mark = String::from_utf8_lossy(MARK);
+    let mut command = Command::new(shell);
+    command
+        .arg("-lic")
+        .arg(format!(
+            "printf %s {mark}; /usr/bin/printenv PATH; printf %s {mark}"
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    let mut child = command.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut said, mut part) = (Vec::new(), [0; 4096]);
+        let find = |text: &[u8]| text.windows(MARK.len()).position(|it| it == MARK);
+        while let Ok(count @ 1..) = out.read(&mut part) {
+            said.extend_from_slice(&part[..count]);
+            let from = find(&said).map(|at| at + MARK.len());
+            let end = from.and_then(|from| Some(from + find(&said[from..])?));
+            if let (Some(from), Some(end)) = (from, end) {
+                let _ = send.send(said[from..end].to_vec());
+                return;
+            }
+        }
+    });
+    let path = answer.recv_timeout(limit).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let path = path?.trim_ascii_end().to_vec();
+    (!path.is_empty()).then(|| OsString::from_vec(path))
+}
+
 /// Let this process have as many files open as it needs. A Mac starts programs with room for
 /// 256, which the Terminals of a Host use up.
 pub fn many_files() {
@@ -547,6 +630,32 @@ pub fn shared_clock() -> io::Result<u64> {
 mod tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
+
+    #[test]
+    fn the_path_of_a_shell_is_found_whatever_its_settings_print_or_leave_running() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("ottiri-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let shell = |name: &str, settings: &str| {
+            let file = folder.join(name);
+            let text = format!("#!/bin/sh\n{settings}\nexec /bin/sh -c \"$2\"\n");
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        };
+        let talks = shell(
+            "talks",
+            "echo Welcome; PATH='/a b/bin:/usr/bin:/bin'; export PATH; sleep 20 &",
+        );
+        let long = Duration::from_secs(10);
+        let begun = Instant::now();
+        assert_eq!(path_in(&talks, long), Some("/a b/bin:/usr/bin:/bin".into()));
+        assert!(begun.elapsed() < long, "it waited for what still runs");
+        let hangs = shell("hangs", "sleep 20");
+        assert_eq!(path_in(&hangs, Duration::from_millis(300)), None);
+        assert_eq!(path_in(&folder.join("missing"), long), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     proptest::proptest! {

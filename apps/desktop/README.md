@@ -44,11 +44,24 @@ profile=$(mktemp -d /tmp/ottiri.XXXXXX)
 "$pair/ottiri" --profile "$profile"
 ```
 
+Without `--profile` the window takes `~/.ottiri-local` and gives its sessions your real environment, as an app that you open from the Dock or the start menu. `ottiri --host` does the same without a window: it only starts the Host.
+
 The window starts the Host when it does not run yet. The profile must be a short absolute path without symlinks, and a new or empty folder that only you can open.
 
 A profile belongs to the build that first started it. Another build is refused until you [update](#updates) the profile, so keep the pair in its folder, or use a new profile for each build you try.
 
 A profile separates state, not rights: sessions run as your user. By default a shell in a session also gets the profile's own empty home. With `--user-shell-env` before `--profile` it gets your real `HOME` and XDG folders, and agents find their usual configuration. The choice is fixed when the profile is first used, and every later command needs the same flag.
+
+### Packages
+
+Windows and macOS packages are not released yet. To make your own:
+
+```sh
+iscc /DPair=FOLDER /DVersion=VERSION /DCommit=BUILD /O"TARGET" apps/desktop/windows/ottiri.iss   # Windows, with Inno Setup
+apps/desktop/macos/pack.sh FOLDER TARGET && apps/desktop/macos/image.sh TARGET TARGET             # Mac
+```
+
+`FOLDER` has both programs, on Windows also the console of Microsoft that `apps/desktop/windows/console.py` fetches. The installer needs no administrator rights. Both packages start the Host when you sign in; you can switch that off in the settings of the system. An update never replaces the installed build. It puts the new one beside it, on a Mac in `~/Library/Application Support/Ottiri/builds`, and the installed one opens it.
 
 ### Commands
 
@@ -96,7 +109,7 @@ An update puts the new pair in a folder of its own, ends the sessions of that Ho
 
 ```sh
 "$pair/ottiri" --profile "$profile" back       # from either pair, outside its sessions
-"$new/ottirid" --profile "$profile" update     # move to this build, without a window
+"$new/ottirid" --profile "$profile" update     # move to this build, without a window; on Windows outside its sessions
 ```
 
 With the Host stopped you can do the same step by step:
@@ -169,9 +182,11 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `status.py DAEMON` | Status that is read from the screen | Claude Code, Codex |
 | `build_pin.py DAEMON` | A profile refuses another build | |
 | `startup_failure.py VIEWER` | A Host that does not start | |
-| `host_upgrade.py OLD_OTTIRID NEW_OTTIRID` | `upgrade` and `rollback` | Two different builds |
+| `host_upgrade.py [OLD_OTTIRID] NEW_OTTIRID` | `upgrade` and `rollback` | A debug build as the new one also tests what a crash leaves |
 | `ring.py PART VIEWER DAEMON` | The Ring, on a local Relay | The Relay variables above, `openssl` |
 | `updates.py ring\|ssh VIEWER DAEMON --sign SIGN` | Updates from a local server | The Relay variables above, `openssl` |
+| `installer.py SETUP` | Windows: install, open, sign in, remove | The installer |
+| `disk_image.py IMAGE --sign SIGN` | Mac: install, open, an update, sign in | The disk image |
 
 Build the helpers like this:
 

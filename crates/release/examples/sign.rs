@@ -8,17 +8,13 @@ use ottiri_release::test_sign::{keygen, SecretKey};
 use std::process::ExitCode;
 
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(text.as_bytes())
-    }
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // On Windows the folder decides who may read it. The keys are for tests alone.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 fn run(args: &[String]) -> Result<(), String> {

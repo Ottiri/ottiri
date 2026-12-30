@@ -105,6 +105,13 @@ pub fn pair(folder: &Path) -> Option<Pair> {
 /// The pairs beside the one in `own`: its neighbours, or with one folder for each build, the
 /// folder of the same name in the neighbours of that (`BUILD/linux-x86_64`).
 fn beside(own: &Path) -> Vec<Pair> {
+    if crate::app::around(own).is_some() {
+        let builds = crate::app::builds().and_then(|builds| fs::read_dir(builds).ok());
+        let builds = builds.into_iter().flatten().flatten();
+        let builds = builds.map(|entry| crate::app::programs(&entry.path()));
+        let all = builds.chain(crate::app::installed());
+        return all.filter_map(|folder| pair(&folder)).collect();
+    }
     let Some((above, name)) = own.parent().zip(own.file_name()) else {
         return Vec::new();
     };
@@ -207,6 +214,34 @@ fn open(pid: u32) -> Result<Handle> {
     Handle::open(pid as i32).context("the Host is gone")
 }
 
+/// Whether the process is `first`, or `first` started it, directly or not.
+fn comes_from(mut pid: u32, first: u32) -> bool {
+    // On Windows a parent can be gone and its number given to a later process: no endless walk.
+    for _ in 0..64 {
+        if pid <= 1 || pid == first {
+            break;
+        }
+        let parent = process::facts(pid as i32).map(|it| it.parent);
+        pid = parent.and_then(|pid| pid.try_into().ok()).unwrap_or(0);
+    }
+    pid == first
+}
+
+/// The Hosts that go on for the one which began as `pid`. No program becomes another one on
+/// Windows: there the old Host starts the new one, waits, and ends with it.
+fn later_hosts(pid: u32) -> Vec<Handle> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let host = |pid: &i32| {
+        let program = process::program(*pid).ok();
+        program.is_some_and(|it| it.file_name().is_some_and(|name| name == crate::HOST))
+    };
+    let begun = |other: &i32| *other as u32 != pid && comes_from(*other as u32, pid);
+    let later = process::all().into_iter().filter(host).filter(begun);
+    later.filter_map(|pid| Handle::open(pid).ok()).collect()
+}
+
 /// The running Host of this profile.
 struct Running {
     pid: u32,
@@ -246,12 +281,8 @@ impl Running {
     }
 
     /// Whether the process descends from this Host.
-    fn started(&self, mut pid: u32) -> bool {
-        while pid > 1 && pid != self.pid {
-            let parent = process::facts(pid as i32).map(|it| it.parent);
-            pid = parent.and_then(|pid| pid.try_into().ok()).unwrap_or(0);
-        }
-        pid == self.pid
+    fn started(&self, pid: u32) -> bool {
+        comes_from(pid, self.pid)
     }
 
     /// Ask it to stop, as a logout does. It ends its sessions and keeps their records.
@@ -440,10 +471,15 @@ pub fn end_trial(root: &Path) {
 
 /// Whether the Host on trial still has to report that it reached its Ring.
 pub fn must_connect(root: &Path) -> bool {
-    let read = || fs::read(state(root)?.join(TRIAL)).ok();
-    read()
-        .and_then(|text| serde_json::from_slice::<Trial>(&text).ok())
-        .is_some_and(|trial| trial.ring)
+    let Some(state) = state(root) else {
+        return false;
+    };
+    match fs::read(state.join(TRIAL)) {
+        Ok(text) => serde_json::from_slice::<Trial>(&text).is_ok_and(|trial| trial.ring),
+        // Nobody can read there what the watcher has locked. A report that it does not need
+        // does no harm.
+        Err(error) => cfg!(windows) && error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 pub fn connected(root: &Path) {
@@ -553,7 +589,8 @@ pub fn watch(root: &Path, user: bool, pid: u32, ready: impl FnOnce()) -> Result<
             break "it ended while it started";
         }
         if !answered
-            && startup::endpoint(root, user).is_ok_and(|(found, _)| found == pid)
+            && startup::endpoint(root, user)
+                .is_ok_and(|(found, _)| found == pid || (cfg!(windows) && comes_from(found, pid)))
             && startup::connect_until(root, user, until.min(Instant::now() + STAY)).is_ok()
         {
             answered = true;
@@ -577,11 +614,16 @@ pub fn watch(root: &Path, user: bool, pid: u32, ready: impl FnOnce()) -> Result<
     if !state.join(TRIAL).exists() {
         return Ok(());
     }
-    if !process.ended(Duration::ZERO) {
-        process.ask_to_end();
-        if !process.ended(STOP) {
-            process.kill();
-            process.ended(STOP);
+    let mut all = later_hosts(pid);
+    all.push(process);
+    all.retain(|one| !one.ended(Duration::ZERO));
+    for one in &all {
+        one.ask_to_end();
+    }
+    for one in &all {
+        if !one.ended(STOP) {
+            one.kill();
+            one.ended(STOP);
         }
     }
     let undone = undo(root, &trial, why);
@@ -644,7 +686,6 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use uuid::Uuid;
 
     fn build(commit: char, time: u64) -> BuildId {
@@ -658,27 +699,35 @@ mod tests {
     #[test]
     fn neighbours_are_found_in_both_layouts_and_only_trusted_pairs_count() {
         let root = std::env::temp_dir().join(format!("ottiri-pairs-{}", Uuid::new_v4()));
-        let put = |folder: &str, commit: char, time: u64, mode: u32| {
+        let put = |folder: &str, commit: char, time: u64| {
             let folder = root.join(folder);
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&folder)
-                .unwrap();
+            fs::create_dir_all(folder.parent().unwrap()).unwrap();
+            ottiri_platform::files::create_private_dir(&folder).unwrap();
             let stamp = format!(
                 "..@@OTTIRI-BUILD-V1:{}:{time}@@..",
                 commit.to_string().repeat(12)
             );
-            for name in ["ottiri", "ottirid"] {
+            for name in crate::PROGRAMS {
                 fs::write(folder.join(name), &stamp).unwrap();
-                fs::set_permissions(folder.join(name), fs::Permissions::from_mode(mode)).unwrap();
+                #[cfg(unix)]
+                fs::set_permissions(
+                    folder.join(name),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
             }
             folder
         };
-        let own = put("a/linux", 'a', 10, 0o755);
-        put("b/linux", 'b', 30, 0o755);
-        put("c/linux", 'c', 90, 0o777);
-        put("a/other", 'd', 20, 0o755);
+        let own = put("a/linux", 'a', 10);
+        put("b/linux", 'b', 30);
+        // On Windows a file has the rights of its folder.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let open = put("c/linux", 'c', 90).join("ottirid");
+            fs::set_permissions(open, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        put("a/other", 'd', 20);
         fs::create_dir_all(root.join("e/linux")).unwrap();
         let mut found: Vec<_> = beside(&own)
             .into_iter()

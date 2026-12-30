@@ -19,7 +19,7 @@ from agents import Model, configure, reported
 from endpoint import connect
 from pair import stop, wait_for
 from ring import add_ssh, over_ssh
-from workspace import Desk, cpu_seconds, folders, pause
+from workspace import WINDOWS, Desk, cpu_seconds, folders, pause
 
 MARKDOWN = '''# What I found
 
@@ -64,7 +64,13 @@ class Sessions:
         return next(info for info in reported(self.desk) if info['terminal'] == id)
 
     def kept(self, id):
-        entries = json.loads(self.file.read_text()) if self.file.exists() else []
+        try:
+            entries = json.loads(self.file.read_text())
+        except FileNotFoundError:
+            entries = []
+        except PermissionError: # Windows, in the moment in which the window replaces it.
+            time.sleep(.05)
+            return self.kept(id)
         return next((entry for entry in entries if entry['terminal'] == id), {})
 
     def until(self, check, what, seconds=25):
@@ -80,6 +86,9 @@ class Sessions:
         desk.xd('type', '--delay', 8, '--', project or self.project)
         desk.xd('sleep', 1, 'key', *['Tab'] * tabs, 'space', 'Return')
         self.until(lambda: len(reported(desk)) == len(before) + 1, 'new session')
+        if tabs == 4 and WINDOWS:
+            # Git Bash can mix up what is typed while it starts, without Ottiri too.
+            time.sleep(4)
         return next(info for info in reported(desk) if info['terminal'] not in before)['terminal']
 
     def switch(self):
@@ -478,7 +487,9 @@ def over_ssh_too(tmp, viewer, daemon, shots):
         one.submit('said nearby')
         talks.until(lambda: talks.prompts('said nearby') == 1, 'the message on this computer')
         add_ssh(one, 'two')
-        one.xd('sleep', 3, 'key', 'Escape', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space',
+        # A computer that is not online yet cannot be chosen.
+        wait_for((tmp/'links-two').exists, 'the link to the other computer', one.window)
+        one.xd('sleep', 5, 'key', 'Escape', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space',
                'sleep', '.3', 'key', 'ctrl+a')
         one.xd('type', '--delay', 8, '--', project)
         one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')

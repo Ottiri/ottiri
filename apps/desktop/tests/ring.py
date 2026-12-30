@@ -1055,6 +1055,7 @@ def grants(tmp, viewer, daemon, shots):
 
         def clip(machine):
             return machine.copied().decode()
+        owner.own_clipboard()
         owner.click(754, 700)
         owner.xd('type', '--delay', 8, '--', 'Jonas')
         owner.xd('key', 'Return', 'sleep', '3')
@@ -1379,8 +1380,6 @@ def day(tmp, viewer, daemon, shots):
             ask(host, project, words, 'finished')
             wait_for(lambda: any(words in text for text in Model.prompts), words, one.window)
         print('PASS: after 75 seconds asleep every session on every Host answers')
-        if WINDOWS:
-            return print('NOTE: the change to another build is not tested here yet')
 
         # Upgrade from the window, and back with the command. Only the sessions of this computer start again.
         pair = one.daemon.parent

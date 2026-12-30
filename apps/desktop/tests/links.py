@@ -166,6 +166,8 @@ def agents(desk, tmp):
     talks = Sessions(desk, project, {'short': f'I looked at it: {file}',
                                     'broken': f'I looked at it: {long} and more'})
     opened = Opened(desk, tmp)
+    # Claude copies a line that is clicked quickly.
+    desk.own_clipboard()
     desk.open()
     for tabs, name in ((1, 'claude'), (2, 'codex'), (3, 'pi')):
         id = talks.begin(tabs)
@@ -232,6 +234,7 @@ def conversation(desk, tmp):
     desk.shot('missing')
     print('PASS: paths in an answer, in backticks, in a table and behind a name open with a click')
 
+    desk.own_clipboard()
     for y, text in ((169, 'give me the answer'), (255, answer)):
         desk.click(1233, y)
         assert clipboard(desk) == text, clipboard(desk)

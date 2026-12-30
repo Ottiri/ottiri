@@ -995,6 +995,8 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ottiri_platform::files::{create_private_dir, make_private};
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1013,8 +1015,7 @@ mod tests {
                     .unwrap()
                     .as_nanos()
             ));
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            create_private_dir(&path).unwrap();
             Self(path)
         }
     }
@@ -1044,9 +1045,9 @@ mod tests {
             &paths.xdg_cache,
             &paths.xdg_state,
         ] {
-            assert_eq!(
-                fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o700
+            assert!(
+                ottiri_platform::files::access(path).unwrap().private,
+                "{path:?}"
             );
         }
         let env = prepared.daemon_environment();
@@ -1063,22 +1064,25 @@ mod tests {
 
         let temp = Temp::new();
         let foreign = temp.0.join("foreign");
-        fs::create_dir(&foreign).unwrap();
-        fs::set_permissions(&foreign, fs::Permissions::from_mode(0o700)).unwrap();
+        create_private_dir(&foreign).unwrap();
         fs::write(foreign.join(".ottiri-profile-v1"), "ottiri-profile-v1\n").unwrap();
         assert!(prepare(&foreign).is_err(), "a profile of an earlier format");
 
-        let broad = temp.0.join("broad");
-        fs::create_dir(&broad).unwrap();
-        fs::set_permissions(&broad, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(prepare(&broad).is_err());
+        // On Windows a link needs the rights of an administrator, and a folder in a private one
+        // is private.
+        #[cfg(unix)]
+        {
+            let broad = temp.0.join("broad");
+            fs::create_dir(&broad).unwrap();
+            fs::set_permissions(&broad, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(prepare(&broad).is_err());
 
-        let target = temp.0.join("target");
-        fs::create_dir(&target).unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
-        let linked = temp.0.join("linked");
-        symlink(&target, &linked).unwrap();
-        assert!(prepare(&linked).is_err());
+            let target = temp.0.join("target");
+            create_private_dir(&target).unwrap();
+            let linked = temp.0.join("linked");
+            symlink(&target, &linked).unwrap();
+            assert!(prepare(&linked).is_err());
+        }
 
         let root = temp.0.join("profile");
         let first = prepare(&root).unwrap();
@@ -1096,22 +1100,25 @@ mod tests {
             first_state.join("daemon"),
             ring.clone(),
         ] {
-            fs::set_permissions(ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+            make_private(&ancestor).unwrap();
         }
-        let companion = ring.join("companion.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&companion).unwrap();
-        fs::set_permissions(&companion, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(prepare(&root)
-            .unwrap_err()
-            .to_string()
-            .contains("live companion owner"));
-        drop(listener);
-        drop(prepare(&root).expect("stale companion socket is safe"));
-        fs::remove_file(&companion).unwrap();
+        // A pipe of Windows has no file there.
+        #[cfg(unix)]
+        {
+            let companion = ring.join("companion.sock");
+            let listener = ottiri_platform::local::bind(&companion).unwrap();
+            assert!(prepare(&root)
+                .unwrap_err()
+                .to_string()
+                .contains("live companion owner"));
+            drop(listener);
+            drop(prepare(&root).expect("stale companion socket is safe"));
+            fs::remove_file(&companion).unwrap();
+        }
 
         // A standalone membership is refused until the owner paired this profile.
         fs::write(ring.join("roster.json"), b"{}").unwrap();
-        fs::set_permissions(ring.join("roster.json"), fs::Permissions::from_mode(0o600)).unwrap();
+        make_private(&ring.join("roster.json")).unwrap();
         assert!(prepare(&root)
             .unwrap_err()
             .to_string()
@@ -1137,7 +1144,7 @@ mod tests {
 
         // Desktop Ring state is refused in either case.
         fs::write(ring.join("ring.json"), b"{}").unwrap();
-        fs::set_permissions(ring.join("ring.json"), fs::Permissions::from_mode(0o600)).unwrap();
+        make_private(&ring.join("ring.json")).unwrap();
         assert!(prepare(&root)
             .unwrap_err()
             .to_string()

@@ -3,6 +3,7 @@
 The other builds are copies of the pair with another build stamp, laid beside it as a person
 would. Nothing is downloaded and only temporary profiles are used."""
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -74,6 +75,11 @@ def window_program(desk):
         return None
 
 
+def own_windows(desk):
+    """On Windows those of every computer of a test are on one desktop."""
+    return [it for it in desk.windows() if not WINDOWS or desk.display.process(it) == desk.window.pid]
+
+
 def runs(desk, folder, what):
     """The Host and the window of `folder` run, in the process that was the old window."""
     wait_for(lambda: host_program(desk) == folder/HOST, f'{what}: Host', *([] if WINDOWS else [desk.window]), seconds=30)
@@ -83,7 +89,7 @@ def runs(desk, folder, what):
         desk.window.wait(20)
         desk.window = wait_for(lambda: desk.window_of(folder/WINDOW), f'{what}: the new window')
     wait_for(lambda: window_program(desk) == folder/WINDOW, f'{what}: window', desk.window)
-    win = wait_for(desk.windows, f'{what}: window shown', desk.window)[0]
+    win = wait_for(lambda: own_windows(desk), f'{what}: window shown', desk.window)[0]
     desk.xd('windowsize', '--sync', win, 1440, 900)
     desk.xd('windowfocus', '--sync', win)
     time.sleep(2)
@@ -170,7 +176,8 @@ def settings(desk):
     window = desk.window.pid
     update(desk)
     time.sleep(.3)
-    desk.shot('g4-working')
+    with contextlib.suppress(RuntimeError): # The change can be done before the picture is.
+        desk.shot('g4-working')
     runs(desk, newer, 'upgrade')
     assert (WINDOWS or desk.window.pid == window) and desk.window.poll() is None
     assert desk.listing() == first

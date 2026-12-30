@@ -22,7 +22,10 @@ use ottiri_protocol::msg::{
 };
 use ottiri_protocol::negotiate::negotiate;
 use ottiri_protocol::ring::Member;
-use ottiri_protocol::{cap::HOST_UPDATE, CAPABILITIES, OPEN_INDETERMINATE};
+use ottiri_protocol::{
+    cap::{HOST_PLATFORM, HOST_UPDATE},
+    CAPABILITIES, OPEN_INDETERMINATE,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
@@ -200,6 +203,7 @@ pub(crate) fn handle_from(
             .copied()
             .chain(super::host_update::enabled().then_some(HOST_UPDATE))
             .map(str::to_string)
+            .chain([format!("{HOST_PLATFORM}{}", ottiri_pair::PLATFORM)])
             .collect(),
         build: crate::build_id::BUILD.clone(),
     })) {

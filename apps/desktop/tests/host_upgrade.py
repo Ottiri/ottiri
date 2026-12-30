@@ -1,11 +1,13 @@
 """Explicit offline Host upgrade and rollback between two real builds.
 
 Uses only new temporary profiles, synthetic homes and loopback service addresses.
-Usage: host_upgrade.py ORIGINAL_OTTIRID CANDIDATE_OTTIRID
+Usage: host_upgrade.py [ORIGINAL_OTTIRID] CANDIDATE_OTTIRID
+Without an original it is the same code with other bytes.
 """
 import argparse
-import fcntl
+import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -13,11 +15,30 @@ import tempfile
 import uuid
 
 from pair import state_of, wait_for
-from host_client import (ProtocolClient, copy_profile, endpoint_record,
+from host_client import (HOST, ProtocolClient, copy_profile, endpoint_record,
                           file_sha256, isolated_env, start_host, stop_group, tree_snapshot)
-from workspace import program, rebuild
+from workspace import WINDOWS, installed, program, rebuild
+
+if WINDOWS:
+    import msvcrt
+    import win
+else:
+    import fcntl
 
 FLOOR = 9_000_000_000_000
+
+
+@contextlib.contextmanager
+def locked(file):
+    """As a program holds it that works with the profile."""
+    with file.open('r+') as held:
+        if WINDOWS:
+            # A lock keeps others from reading there. The one of a program is over every place.
+            os.lseek(held.fileno(), 1 << 30, os.SEEK_SET)
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(held, fcntl.LOCK_EX)
+        yield
 
 
 def run(tmp, original, candidate):
@@ -33,7 +54,7 @@ def run(tmp, original, candidate):
         return state_of(profile/'home')/'daemon/terminals.json'
 
     def command(folder, *args, root=profile, **extra):
-        return sp.run([folder/'ottirid', '--profile', root, *args], env=env | extra, cwd=tmp,
+        return sp.run([folder/HOST, '--profile', root, *args], env=env | extra, cwd=tmp,
                       timeout=20, capture_output=True, text=True)
 
     def ok(folder, *args):
@@ -77,26 +98,29 @@ def run(tmp, original, candidate):
     def saved():
         return {t['terminal']: t for t in json.loads(records().read_text())['terminals']}
 
-    upgrade = ('upgrade', '--from', original/'ottirid')
-    rollback = ('rollback', '--to', original/'ottirid')
+    upgrade = ('upgrade', '--from', original/HOST)
+    rollback = ('rollback', '--to', original/HOST)
     third = tmp/'third'
     third.mkdir()
-    shutil.copy2(candidate/'ottirid', third)
-    rebuild(third/'ottirid')
-    to_third = ('upgrade', '--from', candidate/'ottirid')
+    installed(candidate/HOST, third)
+    rebuild(third/HOST)
+    to_third = ('upgrade', '--from', candidate/HOST)
 
     def superseded():
         """The original command never serves again itself: it refuses, or starts the build moved to."""
-        host = sp.Popen([original/'ottirid', '--profile', profile, 'serve'], env=env, cwd=tmp,
+        host = sp.Popen([original/HOST, '--profile', profile, 'serve'], env=env, cwd=tmp,
                         stderr=sp.PIPE, text=True, start_new_session=True)
         endpoint = state_of(profile/'home')/'run/daemon.endpoint'
 
         def serves():
-            return endpoint.exists() and endpoint.read_text().startswith(f'{host.pid}\n')
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                pid = int(endpoint.read_text().splitlines()[0])
+                # On Windows the build moved to is a program of its own.
+                return pid in ([host.pid, *win.below(host.pid)] if WINDOWS else [host.pid]) and pid
         try:
             wait_for(lambda: host.poll() is not None or serves(), 'a refusal or the newer Host')
             if host.poll() is None:
-                assert program(host.pid) == candidate/'ottirid'
+                assert program(serves()) == candidate/HOST
             else:
                 assert host.returncode == 1 and 'cannot use this profile' in host.stderr.read()
         finally:
@@ -106,7 +130,7 @@ def run(tmp, original, candidate):
         """Die just before a file is replaced. Debug builds only: False when absent."""
         old = (state/'host.build').read_bytes()
         result = command(folder, *args, OTTIRID_TEST_DIE_BEFORE=before)
-        if b'OTTIRID_TEST_DIE_BEFORE' not in (folder/'ottirid').read_bytes():
+        if b'OTTIRID_TEST_DIE_BEFORE' not in (folder/HOST).read_bytes():
             assert result.returncode == 0, result
             return False
         assert result.returncode == 86, result
@@ -131,9 +155,9 @@ def run(tmp, original, candidate):
 
         refused(candidate, 'serve', why='cannot use this profile')
         refused(candidate, *rollback, why='already uses the --to build')
-        refused(candidate, 'upgrade', '--from', candidate/'ottirid', why='same build')
+        refused(candidate, 'upgrade', '--from', candidate/HOST, why='same build')
         stranger = tmp/'stranger'
-        shutil.copy2(original/'ottirid', stranger)
+        shutil.copy2(original/HOST, stranger)
         rebuild(stranger)
         refused(candidate, 'upgrade', '--from', stranger, why='not pinned to the --from build')
         copied = tmp/'copy'
@@ -197,21 +221,21 @@ def run(tmp, original, candidate):
         records().write_text(json.dumps(content))
         before = records().read_bytes()
         gone = tmp/'deleted-build'
-        assert 'No such file' in command(candidate, 'rollback', '--to', gone).stderr
-        refused(candidate, 'rollback', '--to', third/'ottirid', why='not upgraded from')
+        said = command(candidate, 'rollback', '--to', gone).stderr
+        assert 'No such file' in said or 'cannot find the file' in said, said
+        refused(candidate, 'rollback', '--to', third/HOST, why='not upgraded from')
         # An interrupted or completed second upgrade keeps the first rollback available.
         if crash:
             for name in ('host.upgrade.', 'host.build'):
                 assert interrupted(third, to_third, name)
         ok(third, *to_third)
         refused(third, *rollback, why='not upgraded from')
-        ok(third, 'rollback', '--to', candidate/'ottirid')
+        ok(third, 'rollback', '--to', candidate/HOST)
         paired = state/'host.enrollment'
-        paired.write_text('ottiri-enrollment-v1\nws://127.0.0.1:9\n')
+        paired.write_bytes(b'ottiri-enrollment-v1\nws://127.0.0.1:9\n')
         paired.chmod(0o600)
         # A pairing that runs beside a stopped Host keeps the build where it is.
-        with (state/'.host.ring.lock').open('r+') as pairing:
-            fcntl.flock(pairing, fcntl.LOCK_EX)
+        with locked(state/'.host.ring.lock'):
             for folder, args in ((candidate, rollback), (third, to_third)):
                 refused(folder, *args, why='pairing or build change')
             refused(candidate, 'pair', '--relay', 'ws://127.0.0.1:9', why='Another ottirid pair command')
@@ -242,16 +266,18 @@ if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Enable assertions')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('original', type=Path)
+    parser.add_argument('original', type=Path, nargs='?')
     parser.add_argument('candidate', type=Path)
     options = parser.parse_args()
-    binaries = [p.resolve(strict=True) for p in (options.original, options.candidate)]
-    assert file_sha256(binaries[0]) != file_sha256(binaries[1]), 'use two different builds'
+    binaries = [p.resolve(strict=True) for p in (options.original or options.candidate, options.candidate)]
     with tempfile.TemporaryDirectory(prefix='o1-up-', dir=Path('/tmp').resolve()) as tmp:
-        tmp = Path(tmp)
+        tmp = win.ShellPath(tmp) if WINDOWS else Path(tmp)
         pairs = []
         for name, binary in zip(('original', 'candidate'), binaries):
             (tmp/name).mkdir()
-            shutil.copy2(binary, tmp/name/'ottirid')
+            installed(binary, tmp/name)
             pairs.append(tmp/name)
+        if not options.original:
+            rebuild(pairs[0]/HOST, 'first-build')
+        assert file_sha256(pairs[0]/HOST) != file_sha256(pairs[1]/HOST), 'use two different builds'
         run(tmp, *pairs)

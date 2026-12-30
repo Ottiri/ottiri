@@ -83,6 +83,8 @@ pub(crate) const LEDGER_MAX: usize = 64;
 pub(crate) const LEDGER_AGE: Duration = Duration::from_secs(60 * 60);
 /// A waiting Terminal is looked at at least this often, besides its kicks.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// No look for this long: the computer slept or this process stood still.
+const STOOD_STILL: Duration = Duration::from_secs(3);
 /// A delivery refused for a full input backlog is tried again after this long.
 const BACKLOG_RETRY: Duration = Duration::from_secs(1);
 /// The shortest wait after a delivery that wrote nothing, so a refusal never spins.
@@ -638,6 +640,7 @@ struct TermQueue {
     /// Final states, newest last: at most [`LEDGER_MAX`], for [`LEDGER_AGE`].
     ledger: VecDeque<(Uuid, ReplyState, Instant)>,
     next_check: Option<Instant>,
+    looked: Option<Instant>,
     /// Since when the agent was known not working with no settled composer.
     idle_since: Option<Instant>,
     /// The Agent Status stamp last looked at: the idle clock restarts when it changes.
@@ -1144,6 +1147,10 @@ impl Inner {
         q.mobile = mobile;
         q.closed = false;
         q.unannounced.insert(reply, Vec::new());
+        if !q.waiting() {
+            // What ran until now was the guard's time, not that of this reply.
+            q.idle_since = None;
+        }
         q.items.push_back(Item {
             reply,
             payload: p,
@@ -1406,6 +1413,11 @@ impl Inner {
         if !q.looked_at() {
             return;
         }
+        // Nobody saw the input meanwhile: a computer that wakes up was not idle.
+        if q.looked.is_some_and(|at| now > at + STOOD_STILL) {
+            q.idle_since = None;
+        }
+        q.looked = Some(now);
         q.next_check = Some(now + LOOK_EVERY);
         let Some(look) = look else {
             q.consumed = None;
@@ -1520,7 +1532,7 @@ impl Inner {
             Readiness::Never(_) => unreachable!("returned above"),
             Readiness::Later(at) => {
                 if let Some(at) = at {
-                    q.next_check = Some(at.max(now + RETRY_MIN));
+                    q.next_check = Some(at.max(now + RETRY_MIN).min(now + LOOK_EVERY));
                 }
                 false
             }
@@ -2746,6 +2758,36 @@ mod tests {
             "counted from the thaw"
         );
         assert_eq!(r.known(T, id(1)), Some(returned(ReturnReason::NotReady)));
+    }
+
+    /// Bug: right after a standstill a message came back at once, although it had not waited.
+    #[test]
+    fn a_reply_waits_its_own_time_also_after_a_standstill() {
+        let idle = Duration::from_millis(400);
+        let (r, f) = queue(Bounds { idle, ..bounds() }, look(Readiness::Now));
+        admit(&r, id(1), "first").unwrap();
+        until("the head started", || f.started() == 1);
+        // Its guard waits for evidence, which starts the clock.
+        f.finish_seen(0, SubmitOutcome::Typed, "");
+        std::thread::sleep(idle * 3 / 4);
+        f.set(|l| l.readiness = Readiness::Later(None));
+        let sent = Instant::now();
+        admit(&r, id(2), "second").unwrap();
+        std::thread::sleep(idle / 2);
+        assert_eq!(r.known(T, id(2)), Some(ReplyState::Queued));
+
+        // As if the last look was long ago.
+        {
+            let mut st = lock(&r.inner.state);
+            let q = st.terms.get_mut(&T).unwrap();
+            let before = sent.checked_sub(Duration::from_secs(10)).unwrap();
+            (q.idle_since, q.looked) = (Some(before), Some(before));
+        }
+        let awake = Instant::now();
+        r.kick(T);
+        until("idle", || r.known(T, id(2)).is_some_and(|s| s.is_final()));
+        assert_eq!(r.known(T, id(2)), Some(returned(ReturnReason::NotReady)));
+        assert!(awake.elapsed() >= idle * 9 / 10, "counted from the waking");
     }
 
     #[test]
