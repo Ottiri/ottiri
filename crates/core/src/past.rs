@@ -187,7 +187,10 @@ fn codex_candidates(ctx: &HostCtx, cwd: &str) -> Vec<Candidate> {
     // One rollout per session id: the newest, then the greatest path.
     let mut by_id: HashMap<String, codex::Rollout> = HashMap::new();
     for r in codex::rollouts(ctx) {
-        if r.meta.cwd != cwd || !valid_session_id(&r.meta.id) {
+        // Windows has several ways to write one folder.
+        let here =
+            r.meta.cwd == cwd || (cfg!(windows) && crate::paths::paths_equal(&r.meta.cwd, cwd));
+        if !here || !valid_session_id(&r.meta.id) {
             continue;
         }
         match by_id.get(&r.meta.id) {
@@ -580,6 +583,8 @@ mod tests {
         assert_eq!(got, want);
     }
 
+    // On Windows a separator at the end says nothing.
+    #[cfg(unix)]
     #[test]
     fn project_sessions_codex_exact_cwd() {
         let fx = Fixture::new();

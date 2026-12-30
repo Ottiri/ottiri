@@ -1197,7 +1197,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)
+        ottiri_platform::files::replace(&tmp, path)
     })();
     if r.is_err() {
         let _ = fs::remove_file(&tmp);

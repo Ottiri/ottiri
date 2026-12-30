@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 /// For `custom_flags`: a symbolic link at the path is refused. Its number differs by system.
 pub const NO_FOLLOW: i32 = libc::O_NOFOLLOW;
 
+/// Give the file `from` the name `to` in one step, also when that is taken.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// How a file of ours is opened.
 pub trait Open {
     /// A file that this makes is for its user only.

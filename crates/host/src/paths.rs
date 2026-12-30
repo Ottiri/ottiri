@@ -91,7 +91,7 @@ pub fn write_endpoint(path: &Path, pid: u32, socket: &Path) -> io::Result<()> {
         body.push(b'\n');
         f.write_all(&body)?;
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        ottiri_platform::files::replace(&tmp, path)
     })();
     if r.is_err() {
         let _ = fs::remove_file(&tmp);

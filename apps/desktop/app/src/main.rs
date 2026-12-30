@@ -10,6 +10,8 @@ mod clipboard;
 #[path = "clipboard_other.rs"]
 mod clipboard;
 mod conversation;
+#[cfg(windows)]
+mod frame_windows;
 mod hosts;
 mod markdown;
 mod outside;

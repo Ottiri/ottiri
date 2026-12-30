@@ -321,12 +321,6 @@ pub fn tree(root: &str, folders: &Folders) -> Vec<(usize, Result<Entry, String>)
     rows
 }
 
-/// The folder part of a path, and its last name.
-pub fn split(path: &str) -> (&str, &str) {
-    let path = path.trim_end_matches('/');
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
 #[cfg(test)]
 #[path = "project_properties.rs"]
 mod properties;
@@ -449,7 +443,7 @@ mod tests {
     #[test]
     fn the_tree_shows_open_folders_only() {
         let entry = |path: &str, is_dir| Entry {
-            name: split(path).1.into(),
+            name: ottiri_terminal::place::split(path).1.into(),
             path: path.into(),
             is_dir,
         };
@@ -470,7 +464,5 @@ mod tests {
             names(&folders),
             [(0, "src".into()), (1, "denied".into()), (0, "a".into())]
         );
-        assert_eq!(split("a.rs"), ("", "a.rs"));
-        assert_eq!(split("src/deep/"), ("src", "deep"));
     }
 }

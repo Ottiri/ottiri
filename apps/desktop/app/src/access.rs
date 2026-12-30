@@ -4,7 +4,7 @@
 //!
 //! Whatever gives more needs a confirmation. It is worked out again when the person confirms,
 //! and nothing is sent when it is no longer what they read.
-use crate::workspace::{Key, SessionKey, folder, kind, title};
+use crate::workspace::{Key, SessionKey, kind, title};
 use ottiri_hostlink::{
     HostSnapshot, LOCAL_HOST_ID, RightsError,
     cross_host::{ControlStatus, CrossView, LinkChange, LinkDone, LinkEnds, RemovalState},
@@ -17,6 +17,7 @@ use ottiri_protocol::{
     cap,
     msg::{AgentStatus, TerminalInfo},
 };
+use ottiri_terminal::place;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -127,7 +128,7 @@ impl World<'_> {
         let Some(info) = self.info(key) else {
             return format!("“{title}” on {host}");
         };
-        let project = text(folder(&info.spec.cwd));
+        let project = text(place::name(&info.spec.cwd));
         format!(
             "“{title}” ({} in {project}{}) on {host}",
             text(kind(info)),
@@ -159,7 +160,7 @@ impl World<'_> {
         let host = self.host_name(&key.0);
         match self.info(key) {
             Some(info) => {
-                let project = text(folder(&info.spec.cwd));
+                let project = text(place::name(&info.spec.cwd));
                 format!(
                     "{} · {project}{} · on {host}",
                     text(kind(info)),

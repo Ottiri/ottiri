@@ -595,7 +595,7 @@ impl AgentHooks {
             let mut file = options.open(&tmp)?;
             file.write_all(include_str!("pi_status.js").as_bytes())?;
             file.sync_all()?;
-            std::fs::rename(&tmp, &path)
+            ottiri_platform::files::replace(&tmp, &path)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -618,7 +618,7 @@ impl AgentHooks {
             f.write_all(claude_settings_json(&self.exe).as_bytes())?;
             f.sync_all()
         });
-        let r = r.and_then(|_| std::fs::rename(&tmp, &self.claude_settings));
+        let r = r.and_then(|_| ottiri_platform::files::replace(&tmp, &self.claude_settings));
         if r.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }

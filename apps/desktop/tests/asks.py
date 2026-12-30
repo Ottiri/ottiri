@@ -113,6 +113,7 @@ def asks(desk):
     assert desk.ink(290, 25, 140, 20) > amber, 'nothing says that another project waits'
     # The terminal of the hidden project must not keep the keys.
     desk.xd('key', 'ctrl+3', 'sleep', '.5')
+    desk.ready()
     desk.submit('touch reached')
     wait_for((other/'reached').exists, 'the session that the filter shows', desk.window)
     assert prompt(exact), 'a key reached the hidden session'

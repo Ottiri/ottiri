@@ -703,9 +703,7 @@ impl RingClient {
             closed: false,
         }));
         let next_id = Arc::new(AtomicU64::new(id + 1));
-        s.ws.get_mut()
-            .set_nonblocking()
-            .map_err(|e| RingError::Connect(e.to_string()))?;
+        s.ws.get_mut().set_nonblocking();
         let handler_state = state.clone();
         let handler_id = next_id.clone();
         let io_cfg = IoConfig {

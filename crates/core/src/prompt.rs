@@ -45,6 +45,25 @@ pub struct RowStyle {
     pub faint: bool,
 }
 
+/// One of the dots that Codex 0.180 lets drift through its empty input with some models
+/// (`codex-0.180.0-dots-*`): a braille sign of a single dot in a colour of its own, on the shade
+/// of the input. It stands where nothing is, also between the prompt mark and the text.
+fn is_drifting_dot(cell: &vt100::Cell) -> bool {
+    let mut signs = cell.contents().chars();
+    let sign = signs.next().map_or(0, u32::from);
+    let coloured = |colour| matches!(colour, vt100::Color::Rgb(..));
+    (0x2800..0x2900).contains(&sign)
+        && (sign - 0x2800).is_power_of_two()
+        && signs.next().is_none()
+        && coloured(cell.fgcolor())
+        && coloured(cell.bgcolor())
+}
+
+/// Whether the cell shows something of the program's text.
+fn shows(cell: &vt100::Cell) -> bool {
+    cell.has_contents() && cell.contents() != " " && !is_drifting_dot(cell)
+}
+
 /// A headless screen fed with a Terminal's output: the visible grid only (no scrollback).
 pub struct ScreenModel {
     parser: vt100::Parser,
@@ -104,12 +123,34 @@ impl ScreenModel {
 
     /// The visible rows, top first, trailing spaces trimmed.
     pub fn rows(&self) -> Vec<String> {
-        let (_, cols) = self.parser.screen().size();
-        self.parser
-            .screen()
-            .rows(0, cols)
-            .map(|r| r.trim_end().to_string())
+        let screen = self.parser.screen();
+        let (_, cols) = screen.size();
+        let dots = |row: u16| {
+            (0..cols)
+                .filter_map(move |col| screen.cell(row, col))
+                .any(is_drifting_dot)
+        };
+        (0..)
+            .zip(screen.rows(0, cols))
+            .map(|(at, row)| match dots(at) {
+                true => self.row_without(at, is_drifting_dot),
+                false => row.trim_end().to_string(),
+            })
             .collect()
+    }
+
+    /// A row with a blank for each cell that is `hidden`, trailing spaces trimmed.
+    fn row_without(&self, row: u16, hidden: impl Fn(&vt100::Cell) -> bool) -> String {
+        let screen = self.parser.screen();
+        let cells = (0..screen.size().1).map_while(|col| screen.cell(row, col));
+        let shown: String = cells
+            .filter(|cell| !cell.is_wide_continuation())
+            .map(|cell| match hidden(cell) || !cell.has_contents() {
+                true => " ",
+                false => cell.contents(),
+            })
+            .collect();
+        shown.trim_end().to_string()
     }
 
     /// Per row, how the agent drew it. See [`extract_styled`].
@@ -121,7 +162,7 @@ impl ScreenModel {
                 let all = |styled: fn(&vt100::Cell) -> bool| {
                     let mut shown = (0..cols)
                         .filter_map(|c| screen.cell(r, c))
-                        .filter(|cell| cell.has_contents() && cell.contents() != " ")
+                        .filter(|cell| shows(cell))
                         .peekable();
                     shown.peek().is_some() && shown.all(styled)
                 };
@@ -145,9 +186,7 @@ impl ScreenModel {
                     .rev()
                     .find_map(|c| {
                         let cell = screen.cell(r, c)?;
-                        let shows = cell.has_contents() && cell.contents() != " "
-                            || cell.is_wide_continuation();
-                        shows.then_some(c as usize + 1)
+                        (shows(cell) || cell.is_wide_continuation()).then_some(c as usize + 1)
                     })
                     .unwrap_or(0)
             })
@@ -259,7 +298,7 @@ impl ScreenModel {
             return full(row as u16).then_some(row);
         };
         let cell = |c: u16| screen.cell(row, c);
-        let filled = |c: u16| cell(c).is_some_and(|x| x.has_contents() && x.contents() != " ");
+        let filled = |c: u16| cell(c).is_some_and(shows);
         if col < 2 || filled(col - 1) || (col..cols).any(filled) {
             return None;
         }
@@ -288,7 +327,7 @@ impl ScreenModel {
                     }
                     let hinted = hint
                         .is_some_and(|(row, col)| row == usize::from(r) && col <= usize::from(c));
-                    if cell.dim() || hinted || !cell.has_contents() {
+                    if cell.dim() || hinted || !cell.has_contents() || is_drifting_dot(cell) {
                         s.push(' ');
                     } else {
                         s.push_str(cell.contents());
@@ -364,7 +403,7 @@ fn is_marker(agent: HookAgent, c: char) -> bool {
 }
 
 fn any_marker(c: char) -> bool {
-    matches!(c, '❯' | '›' | '>')
+    matches!(c, '❯' | '›' | '»' | '>')
 }
 
 /// Box-drawing characters dialogs frame themselves with.
@@ -1008,7 +1047,8 @@ const COMPOSER_RULE_MIN: usize = 20;
 fn is_composer_mark(agent: HookAgent, c: char) -> bool {
     match agent {
         HookAgent::Claude => matches!(c, '❯' | '>'),
-        HookAgent::Codex => c == '›',
+        // The second one in its fast mode (0.180).
+        HookAgent::Codex => matches!(c, '›' | '»'),
         HookAgent::Pi => false,
     }
 }
@@ -1945,25 +1985,35 @@ fn codex_wrapped(above: &str, end: usize, row: &str, cols: usize) -> bool {
 /// The most rows that the title in Codex's status row is read across, and the directory before it.
 const CODEX_STATUS_ROWS_MAX: usize = 3;
 
-/// Codex's status row under its framed composer (0.174), as recorded:
-/// `<model> <effort> · <directory>`, then optionally ` · <thread title>`. The model is one
-/// word with a digit (`GPT-6-Luna`), the effort one of Codex's reasoning efforts (0.175
-/// shows `default` when none is configured: `codex-0.175.0-midturn-*`), the directory
-/// absolute or home-relative.
+/// Codex's status row under its composer, as recorded: `<model> <effort> · <directory>`, then
+/// optionally ` · <thread title>`. The model is one word with a digit (`GPT-6-Luna`), or since
+/// 0.180 up to three words, of which one has a digit or is the name of a family (`GPT-6.3 Astra`,
+/// `Luna Reserve`); the effort one of Codex's reasoning efforts (`default` when none is
+/// configured), with ` fast` after it in the fast mode; the directory absolute or home-relative.
 fn is_codex_status_row(row: &str) -> bool {
     const EFFORTS: &[&str] = &[
-        "none", "minimal", "low", "medium", "high", "xhigh", "default",
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "default",
     ];
+    const FAMILIES: &[&str] = &["GPT", "Codex", "Astra", "Sol", "Terra", "Luna"];
     let parts: Vec<&str> = row.trim().split(" · ").collect();
-    let Some((model, effort)) = parts[0].split_once(' ') else {
+    let shown = parts[0].strip_suffix(" fast").unwrap_or(parts[0]);
+    let Some((model, effort)) = shown.rsplit_once(' ') else {
         return false;
     };
+    let words: Vec<&str> = model.split(' ').collect();
+    let known = |word: &&str| {
+        word.chars().any(|c| c.is_ascii_digit())
+            || word.split('-').any(|part| FAMILIES.contains(&part))
+    };
     parts.len() >= 2
-        && !model.is_empty()
-        && model.chars().any(|c| c.is_ascii_digit())
-        && model
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        && words.len() <= 3
+        && words.iter().any(known)
+        && words.iter().all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        })
         && EFFORTS.contains(&effort)
         && is_shown_folder(parts[1].trim())
 }
@@ -3925,6 +3975,9 @@ $ ";
             format!("\n{r}\n› a draft\n  second line\n{r}\n{st}\n  tab to queue message · esc to interrupt"),
             format!("\n{r}\n› hello\n{r}\n{st}\n            ⚠ 2 warnings · f2 to view"),
             format!("\n{r}\n› hello\n{r}\n  gpt-5.1-codex xhigh · ~/proj"),
+            // 0.180: names of several words, more efforts, the fast mode and its mark.
+            format!("\n{r}\n› hello\n{r}\n  Luna Reserve max · ~/proj"),
+            format!("\n{r}\n» hello\n{r}\n  GPT-6.2 Sol ultra fast · ~/proj"),
             // No menu drawn.
             format!("\n{r}\n› /tmp/readme\n{r}\n{st}\n{hints}"),
             format!("\n{r}\n› Please ask @nobody\n{r}\n{st}"),
@@ -3949,6 +4002,8 @@ $ ";
             format!("\n{r}\n› \n{r}\n  GPT-6-Luna · /tmp/p"),
             format!("\n{r}\n› \n{r}\n  GPT-6-Luna fast · /tmp/p"),
             format!("\n{r}\n› \n{r}\n  Results low · /tmp/p"),
+            format!("\n{r}\n› \n{r}\n  All results low · /tmp/p"),
+            format!("\n{r}\n› \n{r}\n  Pick one of 3 high · /tmp/p"),
             format!("\n{r}\n› \n{r}\n  Press enter to confirm or esc to cancel"),
             format!("\n{r}\n› \n{r}\n{st}\n{st}\n{st}\n{st}\n{st}"),
             format!("\n{r}\n› \n{r}\n{st}\n  ⚠ many warnings"),

@@ -116,7 +116,7 @@ impl App {
                     detail: format!(
                         "{} · {} · {name}",
                         kind(info),
-                        label(folder(&info.spec.cwd))
+                        label(place::name(&info.spec.cwd))
                     ),
                     more: label(&info.spec.cwd),
                     when,
@@ -147,7 +147,7 @@ impl App {
                         true => "Untitled session".into(),
                         false => title,
                     },
-                    detail: format!("{agent} · {} · {name}", label(folder(path))),
+                    detail: format!("{agent} · {} · {name}", label(place::name(path))),
                     more: label(path),
                     when,
                     lane: None,
@@ -160,7 +160,7 @@ impl App {
                     .map(|(path, when)| Entry {
                         group: Group::Project,
                         id: Target::Project(id, path).id(),
-                        title: label(folder(path)),
+                        title: label(place::name(path)),
                         detail: format!("{name} · {}", label(path)),
                         more: String::new(),
                         when,

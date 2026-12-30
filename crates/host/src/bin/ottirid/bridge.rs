@@ -55,7 +55,7 @@ pub(crate) fn write_receipt(paths: &ottiri_profile::ProfilePaths) -> io::Result<
     let result = (|| {
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&temporary, &receipt)?;
+        ottiri_platform::files::replace(&temporary, &receipt)?;
         files::sync_dir(&paths.xdg_state)
     })();
     if result.is_err() {

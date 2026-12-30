@@ -122,8 +122,7 @@ impl ProposalReader {
             self.setup
                 .ws
                 .get_mut()
-                .set_deadline(until.min(Instant::now() + Duration::from_millis(100)))
-                .map_err(|e| RingError::Connect(e.to_string()))?;
+                .set_deadline(until.min(Instant::now() + Duration::from_millis(100)));
             match frame(&mut self.setup) {
                 Err(RingError::Timeout) => continue,
                 other => return other,
@@ -136,13 +135,11 @@ impl ProposalReader {
     /// The caller may retain already read exact pages in memory across a new challenge.
     /// The server admits only its current cursor or the immediately preceding page.
     pub fn page(&mut self, cursor: u64) -> Result<(Vec<String>, Option<String>), RingError> {
-        self.setup
-            .ws
-            .get_mut()
-            .set_deadline(self.deadline.map_or(Instant::now() + self.timeout, |d| {
+        self.setup.ws.get_mut().set_deadline(
+            self.deadline.map_or(Instant::now() + self.timeout, |d| {
                 d.min(Instant::now() + self.timeout)
-            }))
-            .map_err(|e| RingError::Connect(e.to_string()))?;
+            }),
+        );
         self.setup
             .send(ClientFrame::ProposalGet { cursor }.encode())?;
         match self.response()? {

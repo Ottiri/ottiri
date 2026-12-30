@@ -11,8 +11,9 @@ from http.server import ThreadingHTTPServer
 
 from agents import Model, configure, reported
 from pair import wait_for
+from endpoint import WINDOWS
 from settings import build, host_program, offer, runs, update
-from workspace import Desk, folders
+from workspace import HOST, Desk, folders
 
 
 def interrupts(desk):
@@ -55,7 +56,7 @@ def interrupts(desk):
 
     def nothing_happened():
         time.sleep(1.5)
-        assert desk.host_pid() == host and host_program(desk) == pair/'ottirid'
+        assert desk.host_pid() == host and host_program(desk) == pair/HOST
         assert (status(works), status(waits)) == ('working', 'needs-you')
 
     # Escape, and Return on the button that has the focus, both leave everything as it is.
@@ -97,7 +98,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oi-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='oi-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             interrupts(desk)

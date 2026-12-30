@@ -16,8 +16,8 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING,
-    WAIT_OBJECT_0,
+    LocalFree, SetHandleInformation, ERROR_INVALID_PARAMETER, FILETIME, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, RECT, UNICODE_STRING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
@@ -25,20 +25,25 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetProcessId, GetProcessTimes, OpenEventW, OpenProcess,
     OpenProcessToken, QueryFullProcessImageNameW, ResetEvent, SetEvent, Sleep, TerminateProcess,
     WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, EVENT_MODIFY_STATE, INFINITE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::{CommandLineToArgvW, ShellExecuteW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, SystemParametersInfoW, MB_ICONERROR, SPI_GETWORKAREA, SW_SHOWNORMAL,
+};
 
 /// What the system knows about a process. Windows has neither process groups nor sessions in
 /// the sense of the others: a Job holds what belongs together.
@@ -341,6 +346,12 @@ pub fn session_leader() -> Option<i32> {
 
 /// Start `command` so that it outlives this program and its terminal.
 pub fn detach(command: &mut Command) {
+    // It would get the pipes of this program too, and whoever reads them would wait for its end.
+    // What `command` names itself is copied for it and still arrives.
+    for name in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: at worst there is no such handle, and nothing changes.
+        unsafe { SetHandleInformation(GetStdHandle(name), HANDLE_FLAG_INHERIT, 0) };
+    }
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 
@@ -353,15 +364,55 @@ pub fn replace(command: &mut Command) -> io::Error {
     }
 }
 
-/// The shell of a new Terminal when nobody chose one: the newest PowerShell there is.
+/// The shell of a new Terminal: what `SHELL` names, as in Git Bash, or the newest PowerShell.
 pub fn usual_shell() -> PathBuf {
+    if let Some(named) = std::env::var_os("SHELL").map(PathBuf::from) {
+        if named.is_absolute() && named.is_file() {
+            return named;
+        }
+    }
+    let known = shells().into_iter().next();
+    known.map_or_else(|| "powershell.exe".into(), |(_, path)| path)
+}
+
+/// The shells of this computer, with their names. The first is the usual one.
+pub fn shells() -> Vec<(&'static str, PathBuf)> {
     let place =
         |name: &str, usual: &str| PathBuf::from(std::env::var_os(name).unwrap_or(usual.into()));
-    let new = place("ProgramFiles", r"C:\Program Files").join(r"PowerShell\7\pwsh.exe");
-    match new.is_file() {
-        true => new,
-        false => place("SystemRoot", r"C:\Windows")
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    let programs = place("ProgramFiles", r"C:\Program Files");
+    let system = place("SystemRoot", r"C:\Windows").join("System32");
+    let old = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let new = programs.join(r"PowerShell\7\pwsh.exe");
+    let mut found = vec![
+        ("PowerShell", if new.is_file() { new } else { old }),
+        ("Command Prompt", system.join("cmd.exe")),
+        ("Git Bash", programs.join(r"Git\bin\bash.exe")),
+    ];
+    // The program is there on every Windows, also without a Linux to start.
+    if has_linux() {
+        found.push(("WSL", system.join("wsl.exe")));
+    }
+    found.retain(|(_, path)| path.is_file());
+    found
+}
+
+fn has_linux() -> bool {
+    let (place, field) = (
+        wide(r"Software\Microsoft\Windows\CurrentVersion\Lxss".as_ref()),
+        wide("DefaultDistribution".as_ref()),
+    );
+    let nothing = std::ptr::null_mut();
+    // SAFETY: two texts that end with NUL; only whether the value is there is asked.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            place.as_ptr(),
+            field.as_ptr(),
+            RRF_RT_REG_SZ,
+            nothing,
+            nothing.cast(),
+            nothing.cast(),
+        ) == 0
     }
 }
 
@@ -400,6 +451,27 @@ pub fn tell(title: &str, text: &str) {
             MessageBoxW(window, text.as_ptr(), title.as_ptr(), MB_ICONERROR);
         }
     }
+}
+
+/// Left, top, width and height of the main screen without the taskbar, in points.
+pub fn room_for_windows() -> Option<[f32; 4]> {
+    let mut room = RECT::default();
+    // SAFETY: the call writes one RECT.
+    let (known, dots) = unsafe {
+        let to = (&raw mut room).cast();
+        (
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, to, 0),
+            GetDpiForSystem(),
+        )
+    };
+    let points = |dots_there: i32| dots_there as f32 * 96.0 / dots as f32;
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = room;
+    (known != 0 && dots != 0).then(|| [left, top, right - left, bottom - top].map(points))
 }
 
 /// Nothing stays of an ended program here.
@@ -482,4 +554,26 @@ unsafe extern "system" fn console_ends(kind: u32) -> windows_sys::core::BOOL {
         }
     }
     1
+}
+
+/// Bug: `ottiri … back | more` never ended, because the Host that it started held the pipe.
+#[test]
+fn what_outlives_this_program_holds_no_pipe_of_it() {
+    use std::process::Stdio;
+    const INNER: &str = "OTTIRI_TEST_STARTS";
+    if std::env::var_os(INNER).is_some() {
+        let mut long = Command::new("ping");
+        long.args(["-n", "20", "127.0.0.1"]);
+        long.stdin(Stdio::null()).stdout(Stdio::null());
+        long.stderr(Stdio::null());
+        detach(&mut long);
+        long.spawn().unwrap();
+        return;
+    }
+    let begin = std::time::Instant::now();
+    let mut own = Command::new(std::env::current_exe().unwrap());
+    own.args(["what_outlives_this_program", "--nocapture"]);
+    let done = own.env(INNER, "1").output().unwrap();
+    assert!(done.status.success());
+    assert!(begin.elapsed() < Duration::from_secs(10));
 }

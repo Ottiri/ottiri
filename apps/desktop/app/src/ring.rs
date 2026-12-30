@@ -1071,7 +1071,8 @@ mod tests {
         for bad in ["", "ws://192.0.2.1:1", "http://127.0.0.1:1"] {
             assert!(parse_relay(bad).is_err(), "{bad}");
         }
-        assert!(restrict_to_local_relay("/no/such/file".as_ref()).is_err());
+        let missing = std::env::temp_dir().join("no/such/file");
+        assert!(restrict_to_local_relay(missing.as_ref()).is_err());
         assert!(parse_relay("wss://127.0.0.1:8787").is_ok());
         assert!(parse_relay("wss://relay.example").is_err());
         assert_eq!(suggested_relay(), "");

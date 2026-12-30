@@ -76,6 +76,8 @@ pub(crate) struct PromptCell {
     reserved: u64,
     /// A floor to persist before the current prompt may be listed.
     pending: Option<u64>,
+    /// A new episode dropped a listed text: clients learn it with the next read.
+    dropped: bool,
     /// Bumped by every change a worker's read may have missed.
     gen: u64,
 }
@@ -231,7 +233,8 @@ impl PromptCell {
         });
         self.spent = None;
         // The text of the question before it.
-        self.current.take_if(|c| c.fingerprint.is_none());
+        let text = self.current.take_if(|c| c.fingerprint.is_none());
+        self.dropped |= text.is_some_and(|c| c.confirmed);
         self.gen += 1;
     }
 
@@ -241,6 +244,7 @@ impl PromptCell {
         let was = self.listed().is_some();
         self.episode = None;
         self.current = None;
+        self.dropped = false;
         self.gen += 1;
         was
     }
@@ -348,7 +352,8 @@ impl PromptCell {
         let before = self.listed();
         // Clients still list a prompt that went since the last read: it is replaced or
         // dropped below, and they must learn it.
-        let went = self.current.as_ref().is_some_and(|c| c.gone && c.confirmed);
+        let went = std::mem::take(&mut self.dropped)
+            || self.current.as_ref().is_some_and(|c| c.gone && c.confirmed);
         let mut out = Outcome::default();
         let needs_you = self.episode.is_some();
         // Answered or typed at in this episode: only a new needs-you reopens it. (A prompt

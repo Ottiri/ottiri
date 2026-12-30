@@ -76,6 +76,7 @@ tempfile = "=3.27.0"
 ottiri-protocol = { path = "../../../../crates/protocol", default-features = false, features = ["test-relay"] }
 ottiri-hostlink = { path = "../../../../crates/hostlink" }
 ottiri-host = { path = "../../../../crates/host" }
+ottiri-platform = { path = "../../../../crates/platform" }
 ottiri-profile = { path = "../../../desktop/profile" }
 uuid = { version = "=1.27.0", features = ["v4"] }
 # This crate's own tests and the harness build it with its test seams (`test-support`).

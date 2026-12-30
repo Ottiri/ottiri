@@ -146,7 +146,7 @@ pub fn replace(root: &Path, name: &str, content: &[u8]) -> std::io::Result<()> {
             .open(&temporary)?;
         file.write_all(content)?;
         file.sync_all()?;
-        fs::rename(&temporary, folder.join(name))?;
+        ottiri_platform::files::replace(&temporary, &folder.join(name))?;
         files::sync_dir(&folder)
     })();
     if written.is_err() {
@@ -166,6 +166,9 @@ pub struct Look {
     pub notify: bool,
     /// What the New session dialog offers first. Empty for a shell.
     pub agent: String,
+    /// The program that a shell of this computer starts. Empty for the usual one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shell: String,
     /// The Startup Parameters each agent was started with last.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
@@ -186,6 +189,7 @@ impl Default for Look {
             text_size: 14.,
             notify: true,
             agent: "claude".into(),
+            shell: String::new(),
             parameters: BTreeMap::new(),
             view: 2,
             window: (1280., 800.),
@@ -234,7 +238,6 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn the_look_survives_and_damage_means_the_defaults() {
@@ -268,11 +271,8 @@ mod tests {
         let host = Saved::new("", " me@tower ");
         assert_eq!((&*host.name, &*host.ssh_target), ("me@tower", "me@tower"));
         change(&root, |hosts| hosts.push(host.clone())).unwrap();
-        let mode = fs::metadata(root.join(FOLDER).join(FILE))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let file = root.join(FOLDER).join(FILE);
+        assert!(ottiri_platform::files::access(&file).unwrap().private);
         for bad in ["", "-oProxyCommand=x", "two words", "me@tower"] {
             let bad = Saved::new("x", bad);
             assert!(change(&root, |hosts| hosts.push(bad)).is_err());

@@ -579,6 +579,11 @@ impl App {
             post(move |app| match found {
                 // A large text can take longer than the box waits for it.
                 Some(Ok(Found::Text(text))) => app.pasted(&key, &text),
+                #[cfg(windows)]
+                Some(Ok(Found::Files(files))) => {
+                    let words = files.iter().map(|file| ottiri_terminal::as_word(file));
+                    app.pasted(&key, &words.collect::<Vec<_>>().join(" "));
+                }
                 Some(Ok(Found::Image(..))) => app.not_pasted(&key, PICTURE),
                 Some(Err(error)) => app.not_pasted(&key, &format!("Not pasted: {error:#}")),
                 Some(Ok(Found::Other)) | None => app.outside.image(move |image| {

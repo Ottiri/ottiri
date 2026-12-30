@@ -104,6 +104,9 @@ export component Workspace inherits Window {
     callback decide-paste(bool);
     private property <bool> in-settings;
     in property <string> default-agent;
+    // Only where the system has several and no usual one: on Windows.
+    in property <[string]> shells;
+    in property <int> default-shell;
     in property <bool> notifies;
     in property <[ComputerRow]> computers;
     // What the window Settings shows.
@@ -119,6 +122,7 @@ export component Workspace inherits Window {
     in property <bool> changing-build;
     callback open-settings();
     callback choose-default-agent(string);
+    callback choose-default-shell(int);
     callback flip-notifies();
     callback explain-update(string);
     callback update-asks(string) -> bool;
@@ -976,13 +980,14 @@ export component Workspace inherits Window {
     if root.in-settings: SettingsDialog {
         width: root.width; height: root.height; behind: root.menu-open;
         page <=> root.settings-page; sub <=> root.settings-sub; about <=> root.settings-about;
-        text-size: root.text-size; agent: root.default-agent; notify: root.notifies; version: root.own-build;
+        text-size: root.text-size; agent: root.default-agent; shells: root.shells; shell: root.default-shell; notify: root.notifies; version: root.own-build;
         computers: root.computers; update-waits: root.update-waits; note: root.build-note; by-hand: root.by-hand;
         several: root.several-updates; busy: root.changing-build; message: root.change-message;
         aliases: root.ssh-aliases; target <=> root.new-target; name <=> root.new-name; host-error: root.host-error;
         interrupts: root.interrupts; interrupts-text: root.interrupts-text; interrupted: root.interrupted; interrupts-more: root.interrupts-more;
         zoom(by) => { root.zoom(by); }
         choose-agent(id) => { root.choose-default-agent(id); }
+        choose-shell(at) => { root.choose-default-shell(at); }
         flip-notify => { root.flip-notifies(); }
         explain-update(host) => { root.explain-update(host); }
         update-asks(host) => { root.update-asks(host) }

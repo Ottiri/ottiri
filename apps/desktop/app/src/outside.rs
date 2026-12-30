@@ -136,7 +136,8 @@ pub fn is_starter(path: &Path) -> bool {
 /// A file that Windows would start, or that says what to start.
 #[cfg(windows)]
 pub fn is_starter(path: &Path) -> bool {
-    const ENDS: [&str; 40] = [
+    // Git and the languages bring the ones for sh, pl and rb.
+    const ENDS: [&str; 43] = [
         "appinstaller",
         "application",
         "appref-ms",
@@ -164,14 +165,17 @@ pub fn is_starter(path: &Path) -> bool {
         "msixbundle",
         "msp",
         "pif",
+        "pl",
         "ps1",
         "py",
         "pyw",
+        "rb",
         "reg",
         "scf",
         "scr",
         "search-ms",
         "settingcontent-ms",
+        "sh",
         "url",
         "vbe",
         "vbs",
@@ -372,15 +376,20 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let starter = folder.join(if cfg!(target_os = "macos") {
             "Notes.Command"
+        } else if cfg!(windows) {
+            "Notes.Cmd"
         } else {
             "Notes.Desktop"
         });
         std::fs::write(&starter, "[Desktop Entry]").unwrap();
         // The name of a link does not say what it leads to.
-        let link = folder.join("notes.txt");
-        std::os::unix::fs::symlink(&starter, &link).unwrap();
+        #[cfg(unix)]
+        {
+            let link = folder.join("notes.txt");
+            std::os::unix::fs::symlink(&starter, &link).unwrap();
+            assert!(open_file(&link).is_err());
+        }
         assert!(open_file(&starter).is_err());
-        assert!(open_file(&link).is_err());
         assert!(open_file(&folder.join("missing")).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }

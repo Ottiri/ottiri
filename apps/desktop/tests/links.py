@@ -12,10 +12,10 @@ import time
 
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import MAC, Desk, add_host, cell, folders, links, second_host
+from workspace import MAC, READ_ONLY, WINDOWS, Desk, add_host, cell, folders, links, second_host
 
 # A file that says what to start.
-BAD = 'bad.command' if MAC else 'bad.desktop'
+BAD = 'bad.command' if MAC else 'bad.cmd' if WINDOWS else 'bad.desktop'
 
 
 class Opened:
@@ -30,7 +30,7 @@ class Opened:
         lines = self.read()[self.seen:]
         assert len(lines) == 2 and lines[0] == '1', f'{what}: {lines}'
         self.seen += 2
-        return lines[1]
+        return lines[1].replace('\\', '/') if WINDOWS else lines[1]
 
     def nothing(self, what):
         time.sleep(1)
@@ -70,9 +70,9 @@ def terminal(desk, tmp):
         desk.open()
         # The home folder of a session is the profile's own.
         desk.create(here)
-        home = Path(sp.check_output(['find', str(desk.profile), '-maxdepth', '2', '-name', 'home', '-type', 'd'],
-                                    text=True).split()[0])
+        home = desk.profile/'home'
         (home/'at-home.txt').write_text('home\n')
+        root = '/' if WINDOWS else ''
         lines = [
             (f'see {away}/crop.png now', 10, away/'crop.png'),
             ('see ~/at-home.txt.', 8, home/'at-home.txt'),
@@ -81,9 +81,9 @@ def terminal(desk, tmp):
             ('see `src/main.rs`.', 8, here/'src/main.rs'),
             ("see 'my notes.txt'", 9, here/'my notes.txt'),
             (f'see "{here}/my notes.txt"', 9, here/'my notes.txt'),
-            (f'see file://{here}/my%20notes.txt', 9, here/'my notes.txt'),
+            (f'see file://{root}{here}/my%20notes.txt', 9, here/'my notes.txt'),
             ('see page.html', 8, here/'page.html'),
-            (f'see \033]8;;file://tower{here}/src/main.rs\033\\this one\033]8;;\033\\', 8, here/'src/main.rs'),
+            (f'see \033]8;;file://tower{root}{here}/src/main.rs\033\\this one\033]8;;\033\\', 8, here/'src/main.rs'),
         ]
         show('\n'.join(line for line, *_ in lines) + '\n')
         desk.shot('forms')
@@ -113,14 +113,18 @@ def terminal(desk, tmp):
             follow(desk, *cell(4, row))
             opened.nothing(name)
             desk.shot(f'not-{name}')
-        os.mkfifo(away/'pipe.txt')
+        if not WINDOWS:
+            os.mkfifo(away/'pipe.txt')
         show(f'{away}/pipe.txt\n\n\n\n\n{here}/run.sh\n')
         follow(desk, *cell(5, 0))
         opened.nothing('a pipe')
         desk.shot('not-pipe')
         follow(desk, *cell(5, 5))
-        copied = Path(opened.next('a program'))
-        assert copied != here/'run.sh' and copied.stat().st_mode & 0o777 == 0o400
+        if WINDOWS:  # Its name alone starts it, also that of a copy.
+            opened.nothing('a program')
+        else:
+            copied = Path(opened.next('a program'))
+            assert copied != here/'run.sh' and copied.stat().st_mode & 0o777 == READ_ONLY
         # Without Ctrl nothing opens.
         desk.click(*cell(5, 0))
         desk.click(*cell(5, 5))
@@ -138,7 +142,7 @@ def terminal(desk, tmp):
             follow(desk, *cell(8, row))
             copied = Path(opened.next('a file of the other Host'))
             assert copied.is_relative_to(desk.profile) and copied.read_bytes() == text
-            assert copied.stat().st_mode & 0o777 == 0o400
+            assert copied.stat().st_mode & 0o777 == READ_ONLY
         desk.shot('other-host')
         stop(host)
         time.sleep(3)
@@ -279,7 +283,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ol-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
-            parts[args.part](desk, Path(tmp))
+            parts[args.part](desk, desk.tmp)
         except BaseException:
             desk.shot('failed')
             raise

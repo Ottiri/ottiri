@@ -463,7 +463,7 @@ fn save(path: &Path, st: &CrossState) -> std::io::Result<()> {
         f.write_all(&serde_json::to_vec_pretty(st).map_err(std::io::Error::other)?)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        ottiri_platform::files::replace(&tmp, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);

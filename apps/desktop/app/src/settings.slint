@@ -77,6 +77,8 @@ export component SettingsDialog inherits Dialog {
     in-out property <ComputerRow> about;
     in property <length> text-size;
     in property <string> agent;
+    in property <[string]> shells;
+    in property <int> shell;
     in property <bool> notify;
     // This window's own build.
     in property <string> version;
@@ -103,6 +105,7 @@ export component SettingsDialog inherits Dialog {
     callback close();
     callback zoom(int);
     callback choose-agent(string);
+    callback choose-shell(int);
     callback flip-notify();
     callback explain-update(string);
     // An empty name: every computer that is offered. Whether it asks first.
@@ -219,6 +222,16 @@ export component SettingsDialog inherits Dialog {
                         spacing: 8px;
                         for choice in [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }, { id: "pi", name: "Pi" }, { id: "", name: "Shell" }]: Choice {
                             text: choice.name; chosen: root.agent == choice.id; clicked => { root.choose-agent(choice.id); }
+                        }
+                    }
+                }
+                if root.shells.length > 1: VerticalLayout {
+                    spacing: 9px;
+                    Heading { text: "Shell"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for name[i] in root.shells: Choice {
+                            text: name; chosen: root.shell == i; clicked => { root.choose-shell(i); }
                         }
                     }
                 }

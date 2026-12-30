@@ -187,7 +187,7 @@ impl PairPipe {
     /// message written just before: the other side sees "the pipe closed" instead of it.
     pub fn close(mut self) {
         let until = Instant::now() + CLOSE_LINGER;
-        let _ = self.ws.get_mut().set_deadline(until);
+        self.ws.get_mut().set_deadline(until);
         let _ = self.ws.close(None);
         loop {
             // `read` also writes what is still queued (the Close frame).
@@ -210,7 +210,7 @@ impl PairPipe {
     fn write(&mut self, text: String) -> Result<(), PairError> {
         let until = Instant::now() + self.opts.step;
         let until = self.operation_until.map_or(until, |d| d.min(until));
-        let _ = self.ws.get_mut().set_deadline(until);
+        self.ws.get_mut().set_deadline(until);
         let mut r = self.ws.send(Message::text(text));
         loop {
             match r {
@@ -253,7 +253,7 @@ impl PairPipe {
                 self.write(PING.to_string())?;
             }
             let wake = until.min(self.next_ping).min(now + POLL);
-            let _ = self.ws.get_mut().set_deadline(wake);
+            self.ws.get_mut().set_deadline(wake);
             match self.ws.read() {
                 Ok(Message::Text(t)) => match decode_pair_relay(t.as_str()) {
                     Ok(PairRelayFrame::Pong) | Ok(PairRelayFrame::Unknown { .. }) => continue,

@@ -148,7 +148,7 @@ pub fn update_here(root: &Path, newest: &Newest, say: &dyn Fn(String)) -> Result
         .filter(|pair| pair.window && pair.build.same(&newest.build))
         .context("Nothing was changed: the new build was changed meanwhile")?;
     change::change(root, user_shell_env(), &pair, change::Way::Upgrade)?;
-    Ok(folder.join("ottiri"))
+    Ok(folder.join(ottiri_pair::WINDOW))
 }
 
 #[derive(Deserialize)]

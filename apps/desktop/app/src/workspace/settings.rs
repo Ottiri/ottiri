@@ -50,6 +50,13 @@ impl App {
         let look = self.look.borrow();
         self.ui.set_default_agent(look.agent.as_str().into());
         self.ui.set_notifies(look.notify);
+        let shells = ottiri_platform::process::shells();
+        let chosen = shells
+            .iter()
+            .position(|(_, path)| *path == Path::new(&look.shell));
+        self.ui.set_default_shell(chosen.unwrap_or(0) as i32);
+        self.ui
+            .set_shells(model(shells.iter().map(|(name, _)| (*name).into())));
         self.show_builds(&self.hosts.snapshot());
     }
 
@@ -259,6 +266,14 @@ impl App {
 
     pub(super) fn choose_agent(&self, id: &str) {
         self.keep_look(|look| look.agent = id.to_owned());
+    }
+
+    pub(super) fn choose_shell(&self, at: i32) {
+        let shells = ottiri_platform::process::shells();
+        let Some((_, path)) = usize::try_from(at).ok().and_then(|at| shells.get(at)) else {
+            return;
+        };
+        self.keep_look(|look| look.shell = path.to_string_lossy().into_owned());
     }
 
     pub(super) fn flip_notifies(&self) {

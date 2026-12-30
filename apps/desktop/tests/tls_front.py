@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """TLS in front of a local Relay, with the delay of a real connection:
-tls_front.py LISTENER_FD CERTIFICATE KEY RELAY_PORT DELAY_MS COUNT. The file COUNT holds how many messages
+tls_front.py LISTENER_FD (on Windows: PORT) CERTIFICATE KEY RELAY_PORT DELAY_MS COUNT. The file COUNT holds how many messages
 came from devices, counted like the hosted Relay's daily limit."""
 import asyncio
 import contextlib
@@ -89,12 +89,17 @@ async def main():
             for end in (writer, behind):
                 if end:
                     end.close()
-    listener = socket.socket(fileno=int(number))
+    windows = sys.platform == 'win32'
+    listener = socket.create_server(('127.0.0.1', int(number))) if windows else socket.socket(fileno=int(number))
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
     server = await asyncio.start_server(serve, sock=listener, ssl=context)
     async with server:
+        told = open(count, 'w')
         while True:
-            Path(count).write_text(str(Counter.total))
+            # Of one length and in place: a reader finds no empty file.
+            told.seek(0)
+            told.write(f'{Counter.total:12}')
+            told.flush()
             await asyncio.sleep(.5)
 
 asyncio.run(main())

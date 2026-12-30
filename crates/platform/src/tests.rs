@@ -279,3 +279,27 @@ fn a_shutdown_ends_every_read_that_waits() {
         }
     }
 }
+
+/// A virus scanner opens each new file for a moment, and does not let others rename it.
+#[cfg(windows)]
+#[test]
+fn a_file_is_replaced_when_another_program_closes_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let (old, new) = (folder.path().join("old"), folder.path().join("new"));
+    std::fs::write(&old, "old").unwrap();
+    std::fs::write(&new, "new").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&old)
+        .unwrap();
+    assert!(std::fs::rename(&new, &old).is_err());
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    files::replace(&new, &old).unwrap();
+    closing.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "new");
+}

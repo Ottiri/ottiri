@@ -500,7 +500,7 @@ fn write_receipt(paths: &ProfilePaths, name: &str, body: &[u8]) -> Result<(), Pr
     let result = (|| {
         file.write_all(body)?;
         file.sync_all()?;
-        fs::rename(&temporary, &receipt)?;
+        ottiri_platform::files::replace(&temporary, &receipt)?;
         files::sync_dir(&paths.xdg_state)
     })();
     if let Err(e) = result {

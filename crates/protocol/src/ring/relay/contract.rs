@@ -375,7 +375,7 @@ impl RawConn {
     }
 
     fn deadline(&mut self, d: Duration) {
-        let _ = self.ws.get_mut().set_deadline(Instant::now() + d);
+        self.ws.get_mut().set_deadline(Instant::now() + d);
     }
 
     pub fn send(&mut self, text: &str) -> Result<(), RingError> {

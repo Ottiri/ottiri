@@ -7,6 +7,7 @@ use crate::{
     workspace::{TalkIcon, TalkKind, TalkLook, TalkRow, TalkState},
 };
 use ottiri_protocol::msg::{ChatEntry, ChatItem, StepKind};
+use ottiri_terminal::place;
 
 /// Fewer steps need no line above them.
 const FOLDS: usize = 3;
@@ -216,7 +217,7 @@ fn short(path: &str, cwd: &str) -> String {
     if let Some(inside) = inside.and_then(|it| it.strip_prefix(['/', '\\'])) {
         return inside.to_owned();
     }
-    let whole = path.starts_with(['/', '~', '…']) || path.get(1..3) == Some(":\\");
+    let whole = path.starts_with(['~', '…']) || place::is_whole(path);
     let cuts: Vec<_> = path.rmatch_indices(['/', '\\']).take(PARTS).collect();
     match cuts.last() {
         Some((at, _)) if whole && cuts.len() == PARTS && *at > 0 && path[..*at] != *"…" => {
@@ -232,8 +233,8 @@ fn from_here<'a>(command: &'a str, cwd: &str) -> &'a str {
     let Some((to, rest)) = rest.split_once(" && ") else {
         return command;
     };
-    let to = to.trim().trim_matches(['"', '\'']).trim_end_matches('/');
-    match !cwd.is_empty() && to == cwd.trim_end_matches('/') {
+    let to = to.trim().trim_matches(['"', '\'']);
+    match !cwd.is_empty() && place::same(to, cwd) {
         true => rest.trim_start(),
         false => command,
     }

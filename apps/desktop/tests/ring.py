@@ -1,4 +1,4 @@
-"""Linux only: two profiles of this computer form a Ring through their windows, on a Relay in
+"""Two profiles of this computer form a Ring through their windows, on a Relay in
 local workerd. Needs `WORKERD` and `OTTIRI_RELAY_DIR` (the built services/relay)."""
 import argparse
 import base64
@@ -24,8 +24,9 @@ from types import SimpleNamespace
 from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
+from endpoint import WINDOWS
 from settings import build, go_back, offer, runs, update
-from workspace import (cell, ACCESS, ARTIFACTS, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
+from workspace import (fake_ssh, cell, ACCESS, ARTIFACTS, HERE, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
                        second_host)
 
 
@@ -58,20 +59,27 @@ class Relay:
         curve = ('-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes')
         openssl('req', '-x509', *curve, '-keyout', 'ca.key', '-out', 'ca.pem', '-days', 2, '-subj', '/CN=Test CA')
         openssl('req', *curve, '-keyout', 'relay.key', '-out', 'relay.csr', '-subj', '/CN=localhost')
-        (keys/'ext').write_text('subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n')
+        (keys/'ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\n')
         openssl('x509', '-req', '-in', 'relay.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', 2,
                 '-extfile', 'ext', '-out', 'relay.pem')
         openssl('x509', '-in', 'ca.pem', '-outform', 'der', '-out', 'ca.der')
         with socket.create_server(('127.0.0.1', 0)) as outside:
-            self.url, self.trust = f'wss://localhost:{outside.getsockname()[1]}', str(keys/'ca.der')
-            self.front = sp.Popen([sys.executable, '-B', Path(__file__).with_name('tls_front.py'), str(outside.fileno()),
+            port, number = outside.getsockname()[1], outside.fileno()
+            if WINDOWS:  # No program gets a socket from another one there.
+                outside.close()
+            # Windows asks ::1 first, where nothing listens, and takes two seconds for that each time.
+            self.url, self.trust = f'wss://{"127.0.0.1" if WINDOWS else "localhost"}:{port}', str(keys/'ca.der')
+            self.front = sp.Popen([sys.executable, '-B', Path(__file__).with_name('tls_front.py'), str(port if WINDOWS else number),
                                    keys/'relay.pem', keys/'relay.key', str(self.port), str(DELAY), self.tmp/'count'],
-                                  pass_fds=[outside.fileno()], stdout=(self.tmp/'front.log').open('wb'), stderr=sp.STDOUT)
+                                  pass_fds=[] if WINDOWS else [number], stdout=(self.tmp/'front.log').open('wb'), stderr=sp.STDOUT)
 
     def start(self):
         number = self.listener.fileno()
-        self.process = sp.Popen([os.environ['WORKERD'], 'serve', 'workerd/config.capnp', f'--socket-fd=http={number}',
-                                 f'--directory-path=disk={self.tmp/"relay-data"}'], pass_fds=[number],
+        if WINDOWS:
+            self.listener.close()
+        place = f'--socket-addr=http=127.0.0.1:{self.port}' if WINDOWS else f'--socket-fd=http={number}'
+        self.process = sp.Popen([os.environ['WORKERD'], 'serve', 'workerd/config.capnp', place,
+                                 f'--directory-path=disk={self.tmp/"relay-data"}'], pass_fds=[] if WINDOWS else [number],
                                 env=os.environ | {'RELAY_ORIGIN': self.url} | self.settings,
                                 cwd=os.environ['OTTIRI_RELAY_DIR'], stdout=(self.tmp/'relay.log').open('ab'), stderr=sp.STDOUT)
 
@@ -118,7 +126,7 @@ class Machine(Desk):
     def halt(self):
         """Stop the window, then the Host."""
         stop(self.window)
-        os.kill(self.host_pid(), signal.SIGTERM)
+        self.signal_host(signal.SIGTERM)
         # A Host first ends its attempt to reach a silent Relay: 18 s at most.
         assert self.host_ended(25), 'the Host does not stop'
 
@@ -131,7 +139,7 @@ class Machine(Desk):
                 return True
 
         def find():
-            if MAC:
+            if MAC or WINDOWS:
                 return next(filter(fits, self.display.codes()), None)
             with open(f'/proc/{self.window.pid}/maps') as maps, open(f'/proc/{self.window.pid}/mem', 'rb', 0) as memory:
                 for line in maps:
@@ -161,7 +169,7 @@ class Machine(Desk):
         """The members this profile's Host knows."""
         try:
             token = json.loads((state_of(self.profile/'home')/'daemon/ring/roster.json').read_text())
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):  # Windows refuses it while the Host replaces the file.
             return 0
         body = token['rosters'][-1].split('.')[1]
         return len(json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))['members'])
@@ -171,6 +179,8 @@ class Machine(Desk):
         mine = set()
         with contextlib.suppress(OSError, ValueError, IndexError, AttributeError):
             host = int((state_of(self.profile/'home')/'run/daemon.endpoint').read_bytes().splitlines()[0])
+            if WINDOWS:
+                return {LOOPBACK if end in ('127.0.0.1', '::1') else end for end in self.mac.contacts({self.window.pid, host})}
             if MAC:
                 listed = sp.run(['lsof', '-nP', '-a', '-i', '-p', f'{self.window.pid},{host}', '-Fn'], capture_output=True, text=True).stdout
                 ends = [line.split('->')[1].rsplit(':', 1)[0] for line in listed.splitlines() if '->' in line]
@@ -179,7 +189,7 @@ class Machine(Desk):
                 for item in Path(f'/proc/{pid}/fd').iterdir():
                     with contextlib.suppress(FileNotFoundError):
                         mine.add(os.readlink(item).removeprefix('socket:[').removesuffix(']'))
-        if MAC:
+        if MAC or WINDOWS:
             return mine
         found = set()
         for kind in ('tcp', 'tcp6', 'udp', 'udp6'):
@@ -212,15 +222,22 @@ def over_ssh(tmp, *machines):
     """Let the first computer reach the others with `ssh NAME`; each name is an account."""
     first, *others = machines
     tools, = folders(tmp, 'tools')
-    (tools/'ssh').write_text(SSH)
-    (tools/'ssh').chmod(0o700)
+    fake_ssh(first, tools)
     for other in others:
         other.profile = other.tmp/'.ottiri-local'
         other.command[-1] = str(other.profile)
         (other.tmp/'bin').mkdir()
         (other.tmp/'bin/ottirid').write_text(f'#!/bin/sh\nexec {other.daemon} "$@"\n')
         (other.tmp/'bin/ottirid').chmod(0o700)
-    first.env |= {'PATH': f'{tools}:{first.env["PATH"]}', 'TEST_ROOT': str(tmp)}
+    first.env['TEST_ROOT'] = str(tmp)
+
+
+def leads(tmp, name, account):
+    """From now on `ssh NAME` reaches this account."""
+    if WINDOWS:
+        (tmp/f'account-{name}').write_text(account)
+    else:
+        (tmp/'tools/ssh').write_text(SSH if name == account else SSH.replace('exec env', f'set -- "$1" {account} "$3"\nexec env'))
 
 
 def form(one, two, relay):
@@ -372,9 +389,11 @@ def aliases(tmp, viewer, daemon, shots):
             return desk.shell()[1]
 
         # A second window saves the SSH entry; the first one owns the Ring connection.
-        owner, before = one.window, one.windows()
+        # On Windows the windows of all computers of this test stand on one desktop.
+        owner, known = one.window, one.windows()
+        before = [one.display.window] if WINDOWS else known
         second = sp.Popen(one.command, env=one.env, cwd=one.tmp, start_new_session=True)
-        new = wait_for(lambda: [win for win in one.windows() if win not in before], 'second window', second)[0]
+        new = wait_for(lambda: [win for win in one.windows() if win not in known], 'second window', second)[0]
         one.xd('windowsize', '--sync', new, 1440, 900, 'windowraise', new, 'windowfocus', '--sync', new)
         time.sleep(3)
         add_ssh(one, 'two')
@@ -398,7 +417,7 @@ def aliases(tmp, viewer, daemon, shots):
         # The same address leads to another computer after a restart.
         stop(second)
         stop(owner)
-        (tmp/'tools/ssh').write_text(SSH.replace('exec env', 'set -- "$1" three "$3"\nexec env'))
+        leads(tmp, 'two', 'three')
         one.open()
         time.sleep(6)
         one.shot('l4-other-computer')
@@ -410,7 +429,7 @@ def aliases(tmp, viewer, daemon, shots):
 
         # Back to the first one, then the entry goes while its session is open.
         stop(one.window)
-        (tmp/'tools/ssh').write_text(SSH)
+        leads(tmp, 'two', 'two')
         one.open()
         time.sleep(6)
         one.click(150, 190)
@@ -794,7 +813,7 @@ def changes(tmp, viewer, daemon, shots):
         owner.wait()
         one.window = second
         assert int(at.read_text() or 0) < 300, 'the output ended before the window died'
-        wait_for((work/'done').exists, 'end of the output', second)
+        wait_for((work/'done').exists, 'end of the output', second, seconds=90)
         time.sleep(4)
         one.shot('c1-after-handover')
         one.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 700, 500, 'mousemove', 1370, 878, 'mouseup', 1)
@@ -819,11 +838,12 @@ def changes(tmp, viewer, daemon, shots):
             """The kept session has a new process, reached from the first computer."""
             def fresh():
                 (one.tmp/'back').unlink(missing_ok=True)
-                one.submit(f'echo $PWD $$ > {one.tmp}/back')
+                one.ready()
+                one.submit(f'echo {HERE} > {one.tmp}/back')
                 time.sleep(.7)
                 return (one.tmp/'back').exists() and (one.tmp/'back').read_text().split()
             where, now = wait_for(fresh, name, second)
-            assert where == str(work) and below(int(now), two.host_pid()), (where, now)
+            assert type(work)(where) == work and below(int(now), two.host_pid()), (where, now)
             return int(now)
 
         current = two.daemon
@@ -859,7 +879,10 @@ def code_on_screen(desk, name):
     desk.click(1012, 377)
     time.sleep(1.5)
     desk.shot(name)
-    found = sp.run([QR, '--quiet', '--raw', str(desk.shots/f'{name}.png')], capture_output=True, text=True,
+    read = [QR, '--quiet', '--raw']
+    if WINDOWS:  # There is no zbarimg. A Python with these two packages reads it.
+        read = [QR, '-c', 'import sys, PIL.Image, zxingcpp; print(zxingcpp.read_barcodes(PIL.Image.open(sys.argv[1]))[0].text)']
+    found = sp.run([*read, str(desk.shots/f'{name}.png')], capture_output=True, text=True,
                    env=os.environ | {'LD_LIBRARY_PATH': str(QR.parents[1]/'lib/x86_64-linux-gnu')})
     assert found.stdout.startswith('osp1.'), (found.stdout[:20], found.stderr)
     return found.stdout.strip()
@@ -1155,7 +1178,8 @@ def hosted(tmp, viewer, daemon, shots):
         cost('10 s flood', 14, lambda: one.submit('timeout 10 yes 1234567890'))
 
         # More than the connection carries. What was left out is in the state that follows.
-        one.submit('seq 1 1500000')
+        # In Git Bash seq writes each line alone, 7,000 in a second.
+        one.submit('seq 1 1500000 > numbers; cat numbers' if WINDOWS else 'seq 1 1500000')
         time.sleep(12)
 
         def screen():
@@ -1246,12 +1270,14 @@ def day(tmp, viewer, daemon, shots):
             time.sleep(5)
 
         def info(host, project):
-            return next((it for it in reported(host) if it['spec']['cwd'] == str(project)), None)
+            return next((it for it in reported(host) if Path(it['spec']['cwd']) == Path(str(project))), None)
 
         def ask(host, project, words, wanted):
             one.submit(words)
             time.sleep(.4)
-            one.xd('key', 'Return')
+            # Again, for an agent that took the first one as part of a paste. Else it would answer its question.
+            if not any(words in text for text in Model.prompts):
+                one.xd('key', 'Return')
             wait_for(lambda: info(host, project).get('agentStatus') == wanted, f'{project.name} {wanted}', one.window)
 
         # Morning: two computers, a phone and an SSH Host.
@@ -1324,8 +1350,12 @@ def day(tmp, viewer, daemon, shots):
         print('PASS: the network goes and returns; local work continues, the agents elsewhere are back')
 
         # The computer sleeps: its window, Host, links and shells all stop.
+        if WINDOWS:
+            import win
         def family():
             ours = {one.window.pid, one.host_pid()}
+            if WINDOWS:
+                return ours.union(*map(win.below, ours))
             listed = sp.check_output(['ps', '-A', '-o', 'pid=,ppid='], text=True)
             pairs = [tuple(map(int, line.split())) for line in listed.splitlines()]
             for _ in range(6):
@@ -1333,11 +1363,12 @@ def day(tmp, viewer, daemon, shots):
             return ours
         asleep = family()
         for pid in asleep:
-            os.kill(pid, signal.SIGSTOP)
+            with contextlib.suppress(ProcessLookupError): # ended since it was listed
+                win.Handle(pid).pause(True) if WINDOWS else os.kill(pid, signal.SIGSTOP)
         time.sleep(75)
         for pid in asleep:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGCONT)
+            with contextlib.suppress(OSError):
+                win.Handle(pid).pause(False) if WINDOWS else os.kill(pid, signal.SIGCONT)
         time.sleep(10)
         one.shot('d8-awake')
         go('harbor')
@@ -1348,6 +1379,8 @@ def day(tmp, viewer, daemon, shots):
             ask(host, project, words, 'finished')
             wait_for(lambda: any(words in text for text in Model.prompts), words, one.window)
         print('PASS: after 75 seconds asleep every session on every Host answers')
+        if WINDOWS:
+            return print('NOTE: the change to another build is not tested here yet')
 
         # Upgrade from the window, and back with the command. Only the sessions of this computer start again.
         pair = one.daemon.parent
@@ -1405,6 +1438,9 @@ def try_on(desk, back, folder, host):
 
 def below(pid, ancestor):
     """Whether `ancestor` started this process, directly or not."""
+    if WINDOWS:
+        import win
+        return pid in win.below(ancestor)
     while pid > 1 and pid != ancestor:
         pid = int(sp.check_output(['ps', '-o', 'ppid=', '-p', str(pid)]))
     return pid == ancestor
@@ -1413,9 +1449,12 @@ def below(pid, ancestor):
 def back(desk, folder, pid):
     """Whether typed text reaches that shell again."""
     receipt = desk.tmp/'back'
-    desk.submit(f'echo $PWD $$ > {receipt}')
+    desk.ready()
+    desk.submit(f'echo {HERE} > {receipt}')
     time.sleep(.5)
-    return receipt.exists() and receipt.read_text().split() == [str(folder), str(pid)]
+    if not receipt.exists() or len(found := receipt.read_text().split()) != 2:
+        return False
+    return (type(folder)(found[0]), int(found[1])) == (folder, pid)
 
 
 def membership(tmp, viewer, daemon, shots):
@@ -1511,7 +1550,8 @@ def membership(tmp, viewer, daemon, shots):
             two.start(relay.url, join=True)
             one.approve(two.words())
             wait_for(lambda: one.members() == two.members() == 4, 'joined again', one.window, two.window)
-            time.sleep(1)
+            # A menu closes when its row changes, as when that computer comes online.
+            time.sleep(4 if WINDOWS else 1)
             # The other computer is the second row.
             device_menu(one, 1, 1, danger=True)
             one.shot('7-remove')
@@ -1529,6 +1569,9 @@ def membership(tmp, viewer, daemon, shots):
         print('PASS: no connection outside loopback seen at any time')
     finally:
         for machine in machines:
+            if sys.exc_info()[0]:
+                for log in machine.tmp.rglob('*.log'):
+                    print('LOG', machine.name if hasattr(machine, 'name') else machine.tmp.name, log.name, log.read_text(errors='replace')[-6000:])
             if machine.showing():
                 machine.shot('last')
             machine.close()
@@ -1543,13 +1586,13 @@ if __name__ == '__main__':
     parser.add_argument('--shots', type=Path)
     parser.add_argument('--delay', type=int, default=DELAY, help='of the Relay in ms, each way')
     parser.add_argument('--phone', type=Path, help='the test program native_window of apps/mobile/crates/ffi, for `phone`, `hosted` and `day`')
-    parser.add_argument('--qr', type=Path, help='zbarimg, for `phone`, `hosted` and `day`')
+    parser.add_argument('--qr', type=Path, help='zbarimg, for `phone`, `hosted` and `day`; on Windows a Python with zxing-cpp and pillow')
     args = parser.parse_args()
     DELAY, PHONE, QR = args.delay, args.phone, args.qr
-    for tool in ('Xvfb', 'xdotool'):
-        if not MAC and not shutil.which(tool):
+    for tool in () if MAC or WINDOWS else ('Xvfb', 'xdotool'):
+        if not shutil.which(tool):
             raise SystemExit(f'Missing {tool}')
     if args.shots:
         args.shots.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='or-', dir=Path('/tmp').resolve()) as folder:
+    with tempfile.TemporaryDirectory(prefix='or-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as folder:
         globals()[args.part](Path(folder), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)

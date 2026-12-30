@@ -11,7 +11,7 @@ import time
 
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import MAC, Desk, folders, gone
+from workspace import MAC, WINDOWS, Desk, ask_to_end, folders, gone
 
 
 def restarts(desk):
@@ -23,7 +23,7 @@ def restarts(desk):
     desk.submit('exit 3')
     talks.until(lambda: talks.info(ended).get('exitCode') == 3, 'the end of the shell')
     shell = talks.begin(4, beacon)
-    desk.submit('set -m; nohup sleep 5000 >/dev/null 2>&1 & echo $! > job')
+    desk.submit('set -m; nohup sleep 5000 >/dev/null 2>&1 & ' + ('cat /proc/$!/winpid > job' if WINDOWS else 'echo $! > job'))
     talks.until(lambda: (beacon/'job').exists() and (beacon/'job').read_text().strip(), 'the job')
     job = int((beacon/'job').read_text())
     assert not gone(job)
@@ -63,9 +63,9 @@ def restarts(desk):
             desk.shot('two-windows')
             for window in (first, second):
                 # What is started from a window inherits a blocked signal and cannot be ended.
-                blocked = sp.check_output(['ps', '-o', 'sigmask=' if MAC else 'blocked=', '-p', str(window.pid)], text=True)
+                blocked = '0' if WINDOWS else sp.check_output(['ps', '-o', 'sigmask=' if MAC else 'blocked=', '-p', str(window.pid)], text=True)
                 assert int(blocked, 16) & 0x4003 == 0, blocked
-                window.send_signal(signal.SIGTERM)
+                ask_to_end(window)
             for window in (first, second):
                 assert window.wait(10) == 0, window.returncode
         finally:
@@ -88,7 +88,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oz-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='oz-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             restarts(desk)

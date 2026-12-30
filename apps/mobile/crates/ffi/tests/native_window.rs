@@ -2,7 +2,7 @@
 //! the code a native Ottiri window shows, uses an agent session there and is then removed.
 //! `OTTIRI_PHONE_DIR` is the folder both sides write their steps to; without it the test is
 //! ignored. `OTTIRI_LOCAL_RELAY` is the one of the window.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 mod common;
 

@@ -392,3 +392,15 @@ Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is
 
 Recorded 2026-12-27: commands that show a screen in place of the input. It is no question that the
 Host reads, and the input is not there until the screen is closed.
+
+## The input of codex-cli 0.180.0 (`codex-0.180.0-*`)
+
+Recorded 2026-12-30 in a PTY that answers the questions about its colours, with a temporary home
+and a model server on loopback. Each file holds the screen as it stood at that moment, not how it was
+drawn: an animation at the start makes the whole recording long.
+
+- `-dots-*`: with GPT-6.3 Astra, braille dots drift through the empty input until something is typed,
+  also between `›` and the placeholder.
+- `-fast-*`: in the fast mode the prompt mark is `»`, and `fast` follows the effort.
+- The status row names models with blanks (`GPT-6.3 Astra`, `Luna Reserve`) and the efforts `max`
+  and `ultra`.

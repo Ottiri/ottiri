@@ -13,15 +13,16 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     GetAce, GetSecurityDescriptorDacl, IsWellKnownSid, WinBuiltinAdministratorsSid,
-    WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID,
+    WinCreatorOwnerRightsSid, WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
@@ -39,6 +40,28 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<bool> {
     }
     Ok(true)
 }
+
+/// Give the file `from` the name `to` in one step, also when that is taken. Windows refuses it while
+/// another program has the file at `to` open, such as a virus scanner: that takes a moment.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(ACCESS_DENIED | SHARING_VIOLATION)
+                ) && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+const ACCESS_DENIED: i32 = 5;
+const SHARING_VIOLATION: i32 = 32;
 
 /// How a file of ours is opened.
 pub trait Open {
@@ -377,6 +400,8 @@ unsafe fn only_for(list: *const ACL, sid: &Sid, rights: u32) -> bool {
                         WinLocalSystemSid,
                         WinBuiltinAdministratorsSid,
                         WinCreatorOwnerSid,
+                        // Whoever owns it, and `ours` says who that is.
+                        WinCreatorOwnerRightsSid,
                     ]
                     .iter()
                     .any(|known| IsWellKnownSid(who, *known) != 0)

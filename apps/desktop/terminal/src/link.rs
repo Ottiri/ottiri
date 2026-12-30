@@ -1,7 +1,7 @@
 //! What a click on printed text can open: a web address, or a file that the text names. All of
 //! it is untrusted. A text rarely says exactly where a path starts and ends, so there can be
 //! several readings, and whoever opens one asks the Host which of them exists.
-use crate::{Run, pointer};
+use crate::{Run, place, pointer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -37,7 +37,7 @@ const ENDINGS: &[&str] = &[
 ];
 
 fn rooted(text: &str) -> bool {
-    text.starts_with('/') || text.starts_with("~/")
+    place::is_whole(text) || text.starts_with("~/")
 }
 
 fn ending(name: &str) -> Option<&str> {
@@ -58,12 +58,27 @@ pub fn is_path(text: &str) -> bool {
     if text.len() > LONG || text.contains("//") || text.chars().any(hidden) {
         return false;
     }
+    if place::is_windows(text) || !text.contains('/') && text.contains('\\') {
+        return is_windows_path(text);
+    }
     let name = text.rsplit('/').next().unwrap_or_default();
     let deep = text.trim_end_matches('/').matches('/').count() > 1;
     match rooted(text) {
         true => (deep || text.starts_with("~/")) && text.len() > 2 || ending(name).is_some(),
         false => text.contains('/') && !text.contains(':') && ending(name).is_some(),
     }
+}
+
+/// `C:\work\a.txt` or `src\a.txt`. `\n` in other text is no path.
+fn is_windows_path(text: &str) -> bool {
+    let whole = place::is_windows(text);
+    let names = &text[if whole { 2 } else { 0 }..];
+    let mut parts = names.split(['/', '\\']);
+    let begins = parts.next().is_some_and(|it| it.is_empty() == whole);
+    let last = names.trim_end_matches(['/', '\\']);
+    let last = last.rsplit(['/', '\\']).next().unwrap_or_default();
+    let odd = |c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    begins && !names.contains(odd) && (whole && !last.is_empty() || ending(last).is_some())
 }
 
 /// The same for one that stands by itself, as in backticks.
@@ -114,6 +129,28 @@ fn inner(word: &str, at: usize) -> std::ops::Range<usize> {
     start..end.map_or(word.len(), |len| at + len)
 }
 
+/// The word around `at` when a backslash does not end one.
+fn wide_word(text: &str, at: usize) -> std::ops::Range<usize> {
+    let ends = |c: char| c != '\\' && pointer::ends_link(c);
+    let start = text[..at].rfind(ends);
+    let start = start.map_or(0, |it| {
+        it + text[it..].chars().next().map_or(0, char::len_utf8)
+    });
+    let end = text[at..].find(ends);
+    start..end.map_or(text.len(), |len| at + len)
+}
+
+/// Whether the word around `at` is a path of Windows. Elsewhere a backslash ends a word.
+fn has_windows_path(word: &str, at: usize) -> bool {
+    let fits = |it: &str| it.contains('\\') && is_path(it) && is_windows_path(it);
+    word.len() <= LONG && (fits(tidy(word)) || fits(tidy(&word[inner(word, at)])))
+}
+
+fn windows_word(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let word = wide_word(text, at);
+    (word.contains(&at) && has_windows_path(&text[word.clone()], at - word.start)).then_some(word)
+}
+
 /// Where the path in `text` is, without the brackets and the sentence around it.
 fn trimmed(text: &str) -> std::ops::Range<usize> {
     let start = text.len() - text.trim_start_matches(['(', '[', '{', '@']).len();
@@ -131,6 +168,8 @@ fn tidy(text: &str) -> &str {
 pub fn paths_in(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     let mut found = Vec::new();
     let mut at = 0;
+    // Up to here the text is known to have no path of Windows: long text stays cheap.
+    let mut none = 0;
     while let Some(c) = text[at..].chars().next() {
         let next = at + c.len_utf8();
         // Quotes can hold a path with spaces.
@@ -150,7 +189,16 @@ pub fn paths_in(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
             continue;
         }
         let len = text[at..].find(pointer::ends_link);
-        let word = &text[at..at + len.unwrap_or(text.len() - at)];
+        let len = len.unwrap_or(text.len() - at);
+        let mut end = at + len;
+        if at >= none && text[end..].starts_with('\\') {
+            let wide = at..wide_word(text, at).end;
+            match has_windows_path(&text[wide.clone()], 0) {
+                true => end = wide.end,
+                false => none = wide.end,
+            }
+        }
+        let word = &text[at..end];
         let start = at;
         at += word.len();
         if word.len() > LONG {
@@ -169,7 +217,7 @@ pub fn paths_in(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
         let word = &word[part];
         let (range, path) = (trimmed(word), tidy(word));
         // One that ends with a slash is a folder.
-        if is_path(path) && !path.ends_with('/') {
+        if is_path(path) && !path.ends_with(['/', '\\']) {
             found.push((at + range.start..at + range.end, path.to_owned()));
         }
     }
@@ -186,6 +234,11 @@ pub fn from_url(url: &str) -> Option<String> {
         None => rest,
     };
     let path = decoded(without_line(rest))?;
+    // `file:///C:/work`
+    let path = match path.strip_prefix('/').filter(|it| place::is_windows(it)) {
+        Some(path) => path.to_owned(),
+        None => path,
+    };
     let fits = !path.is_empty() && path.len() <= LONG && !path.chars().any(hidden);
     fits.then_some(path)
 }
@@ -246,6 +299,9 @@ impl Line {
         start..self.text.trim_end_matches(frame).len().max(start)
     }
     fn word(&self, at: usize) -> std::ops::Range<usize> {
+        if let Some(word) = windows_word(&self.text, at) {
+            return word;
+        }
         let before = self.text[..at].char_indices().rev();
         let mut before = before.take_while(|(_, c)| !pointer::ends_link(*c));
         let start = before.by_ref().last().map_or(at, |(start, _)| start);
@@ -321,7 +377,7 @@ pub(crate) fn file(
             add(&inside[..len]);
         }
     }
-    if line.text[at..].starts_with(pointer::ends_link) {
+    if line.text[at..].starts_with(pointer::ends_link) && windows_word(&line.text, at).is_none() {
         let said = paths.first()?.clone();
         return Some(Named {
             said,
@@ -456,6 +512,8 @@ mod tests {
             "e.g.",
             "a.b",
             "12/25",
+            r"a\nb",
+            r"\033[0m.x",
         ] {
             assert!(at(text, (2, 0)).is_empty(), "{text}");
         }
@@ -517,11 +575,21 @@ mod tests {
             names("Read(src/a.rs) --out=/tmp/x/y.png /tmp/a/"),
             ["src/a.rs=src/a.rs", "/tmp/x/y.png=/tmp/x/y.png"]
         );
+        assert_eq!(
+            names(r#"C:\work\a.rs:4, src\b.rs and "C:\my dir\c d.txt"; "x/a.rs\n""#),
+            [
+                r"C:\work\a.rs:4=C:\work\a.rs",
+                r"src\b.rs=src\b.rs",
+                r"C:\my dir\c d.txt=C:\my dir\c d.txt",
+                "x/a.rs=x/a.rs"
+            ]
+        );
         assert!(names("/tmp/re\u{202e}port.html").is_empty());
         // Hostile text stays cheap.
         let start = std::time::Instant::now();
         names(&")".repeat(32 * 1024));
         names(&"a/b) ".repeat(6000));
+        names(&r"a\b\".repeat(8000));
         assert!(start.elapsed().as_secs() < 2);
         assert!(names("Use /clear and/or https://e.x/a.png, don't use Node.js").is_empty());
     }

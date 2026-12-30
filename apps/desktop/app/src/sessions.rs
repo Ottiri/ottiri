@@ -2,6 +2,7 @@
 use crate::hosts::Hosts;
 use ottiri_hostlink::HostError;
 use ottiri_protocol::{launch::LaunchSpec, startup_params::Refusal};
+use ottiri_terminal::place;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -110,12 +111,10 @@ impl Start {
                     shell_command: (!command.is_empty()).then(|| command.clone()),
                     ..Default::default()
                 },
-                command
-                    .rsplit('/')
-                    .next()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("Shell")
-                    .into(),
+                match place::split(command).1 {
+                    "" => "Shell".into(),
+                    name => name.strip_suffix(".exe").unwrap_or(name).into(),
+                },
             ),
             // A past session keeps its own options. The Host has them, unless it had none: then
             // it takes what comes from here, so nothing may.
@@ -206,7 +205,7 @@ impl Hosts {
                         let mut recent: Vec<Recent> = read(value);
                         recent.retain(|it| {
                             AGENTS.contains(&it.past.agent.as_str())
-                                && it.project_path.starts_with('/')
+                                && place::is_whole(&it.project_path)
                         });
                         recent
                     }))

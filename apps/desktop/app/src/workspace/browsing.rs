@@ -104,9 +104,7 @@ fn read(
 
 /// The repository's top folder: Git names changed files from there.
 fn top(host: &Reader, cwd: &str) -> Result<String, String> {
-    Path::new(cwd)
-        .ancestors()
-        .filter_map(Path::to_str)
+    place::upwards(cwd)
         .find(|folder| host.stat(&format!("{folder}/.git")).is_ok())
         .map(str::to_owned)
         .ok_or_else(|| "its repository was not found".into())
@@ -116,14 +114,10 @@ fn row_id(change: &Change) -> String {
     format!("{} {}", change.mode.word(), change.path)
 }
 
-fn join(folder: &str, path: &str) -> String {
-    format!("{}/{path}", folder.trim_end_matches('/'))
-}
-
 /// Copy a file here so that a program can show it. Nobody can change the copy by mistake and
 /// believe the original changed, and it cannot be started as a program.
 fn copy(host: &Reader, path: &str, root: &Path) -> Result<PathBuf, String> {
-    let name = project::split(path).1;
+    let name = place::split(path).1;
     if outside::is_starter(Path::new(name)) {
         return Err("this file starts a program; look at its text here".into());
     }
@@ -191,11 +185,11 @@ fn find(host: &Reader, cwd: Option<&str>, paths: &[String]) -> Result<String, St
             if home.is_none() {
                 home = Some(host.ask::<String>("get_home_dir", serde_json::json!({}))?);
             }
-            join(home.as_deref().unwrap_or_default(), rest)
-        } else if path.starts_with('/') {
+            place::join(home.as_deref().unwrap_or_default(), rest)
+        } else if place::is_whole(path) {
             path.clone()
         } else if let Some(cwd) = cwd {
-            join(cwd, path)
+            place::join(cwd, path)
         } else {
             continue;
         };
@@ -453,7 +447,7 @@ impl App {
                         ..Default::default()
                     });
                 }
-                let (folder, name) = project::split(&change.path);
+                let (folder, name) = place::split(&change.path);
                 let detail = [label(folder), change.note.clone()];
                 rows.push(FileRow {
                     id: row_id(change).into(),
@@ -504,7 +498,7 @@ impl App {
                 },
             }));
         } else {
-            let start = join(&panel.cwd, "");
+            let start = place::join(&panel.cwd, "");
             match &panel.found {
                 None => empty = "Looking…",
                 Some(Err(error)) => empty = error,
@@ -516,7 +510,7 @@ impl App {
                         FileRow {
                             id: entry.path.as_str().into(),
                             name: label(&entry.name).into(),
-                            detail: label(project::split(place).0).into(),
+                            detail: label(place::split(place).0).into(),
                             ..Default::default()
                         }
                     }));
@@ -537,11 +531,11 @@ impl App {
         let (path, deleted) = match &page.of {
             Of::Change(change) => (change.path.as_str(), change.deleted()),
             Of::File(path) => {
-                let start = join(&panel.cwd, "");
+                let start = place::join(&panel.cwd, "");
                 (path.strip_prefix(&start).unwrap_or(path), false)
             }
         };
-        let (folder, name) = project::split(path);
+        let (folder, name) = place::split(path);
         ui.set_files_name(label(name).into());
         ui.set_files_folder(label(folder).into());
         ui.set_files_can_open(!deleted);
@@ -740,7 +734,7 @@ impl App {
             let note = host.and_then(|host| {
                 let path = match &of {
                     Of::File(path) => path.clone(),
-                    Of::Change(change) => join(&top(&host, &cwd)?, &change.path),
+                    Of::Change(change) => place::join(&top(&host, &cwd)?, &change.path),
                 };
                 run(&host, path)
             });
@@ -770,10 +764,7 @@ impl App {
     /// Open a file that the text of a session names, after a click on it. The text is
     /// untrusted and can be read in several ways: the first that is a file counts.
     pub(super) fn open_named(&self, key: &Key, named: Named) {
-        let list = self.hosts.host(&key.0).ok();
-        let list = list.and_then(|host| host.snapshot().terminals);
-        let info = list.and_then(|list| list.into_iter().find(|info| info.terminal == key.1));
-        let cwd = info.map(|info| info.spec.cwd);
+        let cwd = self.project_of(key);
         let (local, root) = (key.0 == LOCAL_HOST_ID, self.root.clone());
         let host = self.hosts.reader(&key.0);
         let said = label(&named.said);

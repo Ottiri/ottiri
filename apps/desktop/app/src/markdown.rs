@@ -2,7 +2,7 @@
 //! nothing is loaded, and a link shows where it leads. What comes out is again Markdown, with
 //! everything escaped except the few marks that Slint's styled text knows.
 use ottiri_protocol::artifact::{links_in, parse_link};
-use ottiri_terminal::link;
+use ottiri_terminal::{link, place};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use slint::StyledText;
 use std::{ops::Range, rc::Rc};
@@ -219,9 +219,10 @@ fn tells(label: &str, path: &str) -> bool {
     let label = label.split(':').next().unwrap_or_default();
     let end = || {
         path.strip_suffix(label)
-            .is_some_and(|rest| rest.ends_with('/'))
+            .is_some_and(|rest| rest.ends_with(['/', '\\']))
     };
-    label == path || (!label.starts_with(['/', '~']) && link::is_file(label) && end())
+    label == path
+        || (!label.starts_with('~') && !place::is_whole(label) && link::is_file(label) && end())
 }
 
 struct Link {

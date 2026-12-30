@@ -1087,6 +1087,7 @@ dependencies = [
  "ottiri-ffi",
  "ottiri-host",
  "ottiri-hostlink",
+ "ottiri-platform",
  "ottiri-profile",
  "ottiri-protocol",
  "proptest",

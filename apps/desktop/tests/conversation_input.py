@@ -13,7 +13,7 @@ from pathlib import Path
 from agents import Model, reported
 from conversation import Sessions
 from pair import stop, wait_for
-from workspace import MAC, Desk, folders, picture
+from workspace import LINUX, Desk, folders, picture
 
 QUESTION = {'questions': [{'question': 'Which database should the service use?', 'header': 'Database', 'multiSelect': False,
                            'options': [{'label': 'PostgreSQL', 'description': 'Known to the team'},
@@ -164,12 +164,12 @@ def typing(desk, talks):
 
     # AltGr, dead keys and umlauts of a German keyboard.
     desk.xd('key', 'ctrl+a', 'BackSpace')
-    if not MAC:
+    if LINUX:
         sp.run(['setxkbmap', 'de'], env=desk.env, check=True, timeout=10)
     time.sleep(1)
     said = ''
-    # A Mac puts such characters together before the window gets them.
-    typed = [([it], it) for it in '@éä€^A'] if MAC else [
+    # Elsewhere the system puts such characters together before the window gets them.
+    typed = [([it], it) for it in '@éä€^A'] if not LINUX else [
         (['at'], '@'), (['dead_acute', 'e'], 'é'), (['adiaeresis'], 'ä'), (['EuroSign'], '€'),
         (['dead_circumflex', 'space'], '^'), (['shift+a'], 'A')]
     for keys, text in typed:

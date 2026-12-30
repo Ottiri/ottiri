@@ -1,4 +1,5 @@
-"""Several real terminals in one workspace window, on its own Xvfb server or on a Mac (`mac.py`).
+"""Several real terminals in one workspace window, on its own Xvfb server, on a Mac
+(`mac.py`) or on Windows (`win.py`).
 
 `daily` covers keys, hidden output, reopening and End. `faults` covers a Host that dies under
 an open window, mouse use, the project filter, many sessions and sustained output. `remote`
@@ -19,6 +20,7 @@ import tempfile
 import time
 import zlib
 
+from endpoint import WINDOWS, installed, own_environment
 from pair import display_number, state_of, stop, wait_for
 
 
@@ -41,6 +43,19 @@ def png(framebuffer, target):
                        + chunk(b'IDAT', zlib.compress(bytes(rows))) + chunk(b'IEND', b''))
 
 MAC = sys.platform == 'darwin'
+LINUX = not MAC and not WINDOWS
+if WINDOWS:
+    import win
+# The commands of the tests are for this shell.
+SHELL = win.BASH if WINDOWS else '/bin/sh'
+READ_ONLY = 0o444 if WINDOWS else 0o400
+WINDOW, HOST = ('ottiri.exe', 'ottirid.exe') if WINDOWS else ('ottiri', 'ottirid')
+
+
+def keys_for(seconds):
+    """Shell: write down every key that comes in this time."""
+    return f'stty raw -echo; timeout {seconds} cat' if WINDOWS else f'stty raw -echo min 0 time {seconds}0; cat'
+
 
 # The bar beside the terminal, in a window of 1440 x 900.
 CHANGES, FILES, ARTIFACTS, OPTIONS, ACCESS = ((1416, y) for y in (96, 138, 180, 222, 264))
@@ -54,12 +69,11 @@ class Desk:
         self.tmp, self.shots, self.window, self.hosts = tmp, shots, None, []
         for path in (home, runtime, self.screen, pair):
             path.mkdir(mode=0o700)
-        for source in (viewer, daemon):
-            shutil.copy2(source, pair/source.name)
-        self.daemon = pair/daemon.name
-        env = {key: os.environ[key] for key in ('PATH', 'LD_LIBRARY_PATH') if key in os.environ}
-        self.env = env | {'HOME': str(home), 'XDG_RUNTIME_DIR': str(runtime), 'SHELL': '/bin/sh',
-                          'LANG': 'C.UTF-8', 'OTTIRI_LOCAL_RELAY': '1'}
+        shutil.copy2(viewer, pair/viewer.name)
+        self.daemon = pair/installed(daemon, pair).name
+        self.env = own_environment(home) | {'SHELL': SHELL, 'LANG': 'C.UTF-8', 'OTTIRI_LOCAL_RELAY': '1'}
+        if not WINDOWS:
+            self.env['XDG_RUNTIME_DIR'] = str(runtime)
         self.profile = tmp/'profile'
         self.command = [str(pair/viewer.name), '--profile', str(self.profile)]
         self.start_display()
@@ -118,7 +132,7 @@ class Desk:
 
     def new_shell(self, folder):
         """A session that another program starts. Its own window finds no display."""
-        sp.run(self.command + ['new', str(folder), '/bin/sh'], env=self.env | {'DISPLAY': ''}, timeout=20,
+        sp.run(self.command + ['new', str(folder), SHELL], env=self.env | {'DISPLAY': ''}, timeout=20,
                stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
     def selected(self):
@@ -209,7 +223,7 @@ class Desk:
             self.shot('new-session')
         self.xd('key', 'Return')
         wait_for(lambda: len(self.listing()) == before + 1, 'new session', self.window)
-        time.sleep(.5)
+        time.sleep(2 if WINDOWS else .5)  # Git Bash mixes up what is typed before it is ready.
 
     def create_on(self, back, folder):
         """Choose the Host `back` Tab stops before the folder, then type the project."""
@@ -226,14 +240,24 @@ class Desk:
         assert where == folder, f'{where} instead of {folder}'
         return pid
 
+    def ready(self):
+        """Git Bash can lose the first letter after its size has changed or Ctrl+C. This one may be lost."""
+        if WINDOWS:
+            self.xd('type', ' ')
+            time.sleep(.4)
+
     def shell(self):
         """(folder, PID) of the shell that receives what is typed now."""
         receipt = self.tmp/'receipt'
-        self.submit(f'echo $PWD $$ > {receipt}.tmp; mv {receipt}.tmp {receipt}')
-        wait_for(receipt.exists, 'shell in the visible terminal', self.window)
-        folder, pid = receipt.read_text().split()
+        self.ready()
+        self.submit(f'echo {HERE} > {receipt}.tmp; mv {receipt}.tmp {receipt}')
+
+        def told():
+            with contextlib.suppress(FileNotFoundError, PermissionError): # Windows: it is being renamed
+                return receipt.read_text().split()
+        folder, pid = wait_for(told, 'shell in the visible terminal', self.window)
         receipt.unlink()
-        return Path(folder), int(pid)
+        return type(self.tmp)(folder), int(pid)
 
 
 class MacDesk(Desk):
@@ -265,6 +289,14 @@ class MacDesk(Desk):
     def watch(self, pid):
         self.hosts.append(self.mac.Handle(pid))
 
+    def window_of(self, program):
+        """The process of a window that another program opened. Only on Windows."""
+        for pid in win.everything():
+            with contextlib.suppress(OSError):
+                if (found := win.Handle(pid)).program() == Path(program):
+                    self.display.openers.append(win.Opener(pid))
+                    return found
+
     def signal_host(self, number):
         self.host_pid()
         self.hosts[-1].send(number)
@@ -277,7 +309,7 @@ class MacDesk(Desk):
 
     def new_shell(self, folder):
         before = len(self.listing())
-        other = sp.Popen(self.command + ['new', str(folder), '/bin/sh'], env=self.env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        other = sp.Popen(self.command + ['new', str(folder), SHELL], env=self.env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         wait_for(lambda: len(self.listing()) > before, 'the new session', other)
         stop(other)
 
@@ -316,8 +348,35 @@ class MacDesk(Desk):
         wait_for(lambda: self.display.holds(text), f'"{text}" in the window', self.window)
 
 
+class WinDesk(MacDesk):
+    def __init__(self, tmp, viewer, daemon, shots):
+        super().__init__(win.ShellPath(tmp), viewer, daemon, shots)
+
+    def start_display(self):
+        self.mac, self.display = win, win.Screen()
+
+    def copy_picture(self, file, kind='image/png'):
+        self.display.copy(file.read_bytes(), kind)
+
+    def open(self):
+        before = self.windows()
+        self.window = sp.Popen(self.command, env=self.env, cwd=self.tmp)
+        new = lambda: [it for it in self.windows() if it not in before]
+        window, = wait_for(new, 'workspace window', self.window)
+        self.display.openers.append(win.Opener(self.window.pid))
+        self.host_pid()
+        self.xd('windowsize', window, 1440, 900, 'windowfocus', window)
+        time.sleep(.4)
+
+
 if MAC:
     Desk = MacDesk
+elif WINDOWS:
+    Desk = WinDesk
+
+
+# The folder and the PID of a shell, as its computer knows them.
+HERE = '$(pwd -W) $(cat /proc/$$/winpid)' if WINDOWS else '$PWD $$'
 
 
 def folders(tmp, *names):
@@ -383,6 +442,7 @@ def daily(desk):
     wait_for((second/'pasted').exists, 'paste', desk.window)
     desk.xd('windowsize', '--sync', desk.windows()[0], 1000, 600)
     time.sleep(.5)
+    desk.ready()
     desk.submit('stty size > smaller')
     wait_for(lambda: (second/'smaller').exists() and (second/'smaller').read_text(), 'new PTY size', desk.window)
     small = tuple(map(int, (second/'smaller').read_text().split()))
@@ -391,7 +451,7 @@ def daily(desk):
     print(f'PASS: copy, paste, resize to {small[1]}x{small[0]} cells')
 
     known = set(desk.listing())
-    if not MAC:  # There the system holds the content itself.
+    if LINUX:  # Elsewhere the system holds the content itself.
         late_paste(desk, first, second, a, b)
 
     # Several lines wait for an answer, and their session ends. Its neighbour does not get them.
@@ -433,13 +493,35 @@ def daily(desk):
 
 def gone(pid):
     """Whether a process has ended, also when nobody has waited for it."""
+    if WINDOWS:
+        with contextlib.suppress(ProcessLookupError):
+            return win.Handle(pid).ended(0)
+        return True
     state = sp.run(['ps', '-o', 'state=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
     return not state or state.startswith('Z')
 
 
+def pause(pid, on=True):
+    """Let a process stand still, or go on."""
+    if WINDOWS:
+        win.Handle(pid, 0x800).pause(on)
+    else:
+        os.kill(pid, signal.SIGSTOP if on else signal.SIGCONT)
+
+
+def ask_to_end(process):
+    """As the system does it when the person signs out."""
+    if WINDOWS:
+        win.Handle(process.pid).send(signal.SIGTERM)
+    else:
+        process.send_signal(signal.SIGTERM)
+
+
 def program(pid):
     """The file that a process runs. OSError when there is none."""
-    if not MAC:
+    if WINDOWS:
+        return win.Handle(pid).program()
+    if LINUX:
         return Path(os.readlink(f'/proc/{pid}/exe'))
     path = ctypes.create_string_buffer(4096)
     if ctypes.CDLL(None).proc_pidpath(pid, path, 4096) <= 0:
@@ -459,7 +541,9 @@ def rebuild(path):
 
 def arguments(pid):
     """The words that a process was started with, each with NUL after it."""
-    if not MAC:
+    if WINDOWS:
+        return ''.join(word + '\0' for word in win.Handle(pid).arguments())
+    if LINUX:
         return Path(f'/proc/{pid}/cmdline').read_bytes().decode()
     libc, name, size = ctypes.CDLL(None), (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(1 << 20)  # KERN_PROCARGS2
     room = ctypes.create_string_buffer(size.value)
@@ -470,7 +554,9 @@ def arguments(pid):
 
 
 def cpu_seconds(pid):
-    if not MAC:
+    if WINDOWS:
+        return win.Handle(pid).cpu_seconds()
+    if LINUX:
         return sum(map(int, Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[11:13])) / os.sysconf('SC_CLK_TCK')
     minutes, seconds = sp.check_output(['ps', '-o', 'time=', '-p', str(pid)], text=True).strip().rsplit(':', 1)
     return int(minutes) * 60 + float(seconds)
@@ -478,7 +564,7 @@ def cpu_seconds(pid):
 
 def cpu(pid, seconds):
     """CPU use of a process: total, then its busiest threads as text."""
-    if MAC:
+    if not LINUX:
         before, start = cpu_seconds(pid), time.monotonic()
         time.sleep(seconds)
         return (cpu_seconds(pid) - before) / (time.monotonic() - start), 'all threads'
@@ -505,6 +591,8 @@ printf '%s\\n' "$#" "$@" >> "$TEST_LINKS"
 
 def links(desk, tmp):
     """Replace the desktop's opener with one that only writes down what it gets."""
+    if WINDOWS:
+        return lambda: list(desk.display.opened())
     tools, = folders(tmp, 'opener')
     # On a Mac the window starts `/usr/bin/open`, and `mac_window.m` starts this one.
     opener = tools/('open' if MAC else 'xdg-open')
@@ -546,7 +634,7 @@ def mouse(desk):
     desk.create(project)
 
     # The program gets clicks and drags, and Shift keeps them for the window.
-    desk.submit("clear; stty raw -echo min 0 time 40; printf '\\033[?1002h\\033[?1006h'; cat > got.part; "
+    desk.submit(f"clear; printf '\\033[?1002h\\033[?1006h'; {keys_for(4)} > got.part; "
                 "printf '\\033[?1002l\\033[?1006l'; stty sane; mv got.part got")
     time.sleep(.7)
     desk.xd('mousemove', *cell(4, 2), 'click', 1, 'mousemove', *cell(6, 3), 'mousedown', 3, 'mousemove', *cell(9, 3),
@@ -563,7 +651,7 @@ def mouse(desk):
     time.sleep(.5)
     desk.xd('mousemove', *cell(12, 0), 'click', '--repeat', 2, '--delay', 60, 1)
     desk.shot('word')
-    if not MAC:  # There only the window itself knows of it.
+    if LINUX:  # Elsewhere only the window itself knows of it.
         wait_for(lambda: desk.selected() == b'made/by-mouse.txt', 'the selected word', desk.window)
     desk.xd('type', '--delay', 8, '--', 'mkdir -p made; touch ')
     desk.xd('mousemove', *cell(40, 10), 'click', 2, 'sleep', '.5', 'key', 'Return')
@@ -589,6 +677,7 @@ def mouse(desk):
     desk.xd('mousemove', *cell(4, 0), 'click', '--repeat', 2, '--delay', 60, 1)
     desk.submit('sleep 100')
     desk.xd('sleep', '.4', 'key', 'control+c')
+    desk.ready()
     desk.submit('touch interrupted')
     wait_for((project/'interrupted').exists, 'the interrupt after typing', desk.window)
     assert clip() == b'safe-words', clip()
@@ -609,8 +698,8 @@ def mouse(desk):
     print('PASS: several lines are pasted into a plain program only after a decision')
 
     # The wheel in a full-screen program without the mouse, and its copy to the clipboard.
-    desk.submit("clear; stty raw -echo min 0 time 30; printf '\\033[?1049h\\033]52;c;ZnJvbS1hLXByb2dyYW0=\\007'; "
-                "cat > wheel.part; printf '\\033[?1049l'; stty sane; mv wheel.part wheel")
+    desk.submit(f"clear; printf '\\033[?1049h\\033]52;c;ZnJvbS1hLXByb2dyYW0=\\007'; "
+                f"{keys_for(3)} > wheel.part; printf '\\033[?1049l'; stty sane; mv wheel.part wheel")
     time.sleep(.7)
     desk.xd('mousemove', *cell(5, 5), 'click', 4)
     wait_for((project/'wheel').exists, 'the wheel', desk.window)
@@ -619,16 +708,17 @@ def mouse(desk):
     assert clip() == b'from-a-program', clip()
     print('PASS: the wheel moves a full-screen program, and a program can copy')
 
+    file = 'C:/Windows/win.ini' if WINDOWS else '/etc/passwd'
     desk.submit("clear; echo 'see https://e.test/a?b=1&c=$(touch bad), ok'; "
                 "printf '\\033]8;;https://e.test/hidden\\033\\\\name\\033]8;;\\033\\\\ "
-                "\\033]8;;file:///etc/passwd\\033\\\\file\\033]8;;\\033\\\\\\n'")
+                f"\\033]8;;file:///{file.lstrip('/')}\\033\\\\file\\033]8;;\\033\\\\\\n'")
     time.sleep(.7)
     desk.click(*cell(8, 0))
     assert not opened(), 'a click without Ctrl opened a link'
     for at in ((8, 0), (1, 1), (6, 1)):
         desk.xd('keydown', 'ctrl', 'mousemove', *cell(*at), 'click', 1, 'keyup', 'ctrl', 'sleep', '.5')
     desk.shot('links')
-    assert opened() == ['1', 'https://e.test/a?b=1&c=$(touch', '1', 'https://e.test/hidden', '1', str(Path('/etc/passwd').resolve())], opened()
+    assert opened() == ['1', 'https://e.test/a?b=1&c=$(touch', '1', 'https://e.test/hidden', '1', str(Path(file).resolve())], opened()
     assert not (project/'bad').exists()
     desk.submit('"$BROWSER" https://e.test/from-a-program; "$BROWSER" file:///etc/passwd; echo $? > refused')
     wait_for((project/'refused').exists, 'the second link refused', desk.window)
@@ -648,7 +738,10 @@ def mouse(desk):
     # Another format goes as it is.
     jpeg = desk.tmp/'photo.jpg'
     jpeg.write_bytes(b'\xff\xd8\xff\xe0\0\x10JFIF\0' + bytes(range(256)) + b'\xff\xd9')
-    desk.copy_picture(jpeg, 'image/jpeg')
+    if WINDOWS:  # No program offers a JPEG alone there, but the Explorer copies files.
+        desk.display.copy_file(jpeg)
+    else:
+        desk.copy_picture(jpeg, 'image/jpeg')
     desk.xd('type', '--delay', 8, '--', 'cp ')
     desk.xd('key', 'ctrl+v')
     desk.submit('pasted.jpg')
@@ -666,14 +759,17 @@ def mouse(desk):
     desk.shot('large-image')
     large = (desk.tmp/'large.png').read_bytes()
     copy = project/'pasted-large.png'
-    wait_for(lambda: copy.exists() and copy.stat().st_size >= len(large), 'the pasted large image', desk.window)
-    assert len(large) > 6_000_000 and (project/'pasted-large.png').read_bytes() == large
-    if not MAC:
+    wait_for(lambda: copy.exists() and copy.stat().st_size >= (6_000_000 if WINDOWS else len(large)), 'the pasted large image', desk.window)
+    pasted = copy.read_bytes()
+    # Windows gives the picture itself, not the file that a program made of it.
+    assert len(large) > 6_000_000 and (pasted[:24] == large[:24] if WINDOWS else pasted == large)
+    if LINUX:
         again = sp.run(['xclip', '-selection', 'clipboard', '-t', 'image/png', '-o'], env=desk.env, timeout=10, capture_output=True)
         assert again.stdout == large, 'the clipboard is broken for other programs'
     print(f'PASS: an image of {len(large) / 1e6:.1f} MB is pasted unchanged')
 
     def size(name):
+        desk.ready()
         desk.submit(f'stty size > {name}.part; mv {name}.part {name}')
         wait_for((project/name).exists, name, desk.window)
         return [int(number) for number in (project/name).read_text().split()]
@@ -778,18 +874,32 @@ exec env -i PATH="$TEST_ROOT/$2/bin:/usr/bin:/bin" HOME="$TEST_ROOT/$2" SHELL=/b
 '''
 
 
+def fake_ssh(desk, tools):
+    """The window finds this one first."""
+    if WINDOWS:
+        win.fake_ssh(tools)
+    else:
+        (tools/'ssh').write_text(SSH)
+        (tools/'ssh').chmod(0o700)
+    desk.env |= {'PATH': f'{tools}{os.pathsep}{desk.env["PATH"]}', 'TEST_ROOT': str(desk.tmp)}
+
+
+def environment_of(account, desk):
+    """What a program of another account of this test starts with."""
+    if WINDOWS:
+        return own_environment(account) | {'SHELL': SHELL, 'LANG': 'C.UTF-8'}
+    return {'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'HOME': str(account),
+            'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', '')}
+
+
 def second_host(desk, account, tools, *options, env=()):
     """An Ottiri Host of another account, reached as `tower` over the fake `ssh`."""
-    (tools/'ssh').write_text(SSH)
-    (tools/'ssh').chmod(0o700)
-    desk.env |= {'PATH': f'{tools}:{desk.env["PATH"]}', 'TEST_ROOT': str(desk.tmp)}
+    fake_ssh(desk, tools)
     (account/'bin').mkdir()
     # Not a copy of the local Host's file: the bridge accepts only its own executable.
-    shutil.copy2(desk.daemon, account/'bin/ottirid')
-    host = sp.Popen([account/'bin/ottirid', *options, '--profile', account/'.ottiri-local', 'serve'], cwd=account,
-                    env={'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'HOME': str(account),
-                         'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', ''),
-                         'OTTIRI_LOCAL_RELAY': '1'} | dict(env),
+    program = installed(desk.daemon, account/'bin')
+    host = sp.Popen([program, *options, '--profile', account/'.ottiri-local', 'serve'], cwd=account,
+                    env=environment_of(account, desk) | {'OTTIRI_LOCAL_RELAY': '1'} | dict(env),
                     stdout=(desk.tmp/'second-host.log').open('wb'), stderr=sp.STDOUT)
     try:
         wait_for((account/'.ottiri-local/xdg/state/host.running').exists, 'the other Host', host)
@@ -816,7 +926,7 @@ def add_ssh(desk, target):
 def device_menu(desk, row, entry=None, danger=False):
     """The menu of one computer in Settings, and one of its entries. `danger`: below the line."""
     desk.click(1066, 251 + 58 * row)
-    time.sleep(.3)
+    time.sleep(1 if WINDOWS else .3)
     if entry is not None:
         desk.click(970, 296 + 58 * row + 34 * entry + (9 if danger and entry else 0))
         time.sleep(.3)
@@ -831,6 +941,15 @@ def add_host(desk, target):
 
 def daemons_of(home):
     """Processes that serve this account, whatever their executable is."""
+    if WINDOWS:
+        # The profile stands behind the program.
+        found = []
+        for pid in win.everything():
+            with contextlib.suppress(OSError, ProcessLookupError):
+                words = win.Handle(pid).arguments()
+                if 'serve' in words and any(str(home).lower() in word.replace('\\', '/').lower() for word in words):
+                    found.append(pid)
+        return found
     if MAC:
         lines = sp.run(['ps', '-axwwE', '-o', 'pid=,command='], capture_output=True, text=True).stdout.splitlines()
         return [int(line.split()[0]) for line in lines if ' serve ' in line and f' HOME={home} ' in f'{line} ']
@@ -848,25 +967,21 @@ def daemons_of(home):
 def remote(desk):
     tower, barn = folders(desk.tmp, 'tower', 'barn')
     tools, = folders(desk.tmp, 'tools')
-    (tools/'ssh').write_text(SSH)
-    (tools/'ssh').chmod(0o700)
+    fake_ssh(desk, tools)
     # One on the PATH, one where the installer links it.
-    programs = {'tower': tower/'bin/ottirid', 'barn': barn/'.local/bin/ottirid'}
+    programs = {'tower': tower/'bin'/desk.daemon.name, 'barn': barn/'.local/bin'/desk.daemon.name}
     for name, program in programs.items():
         program.parent.mkdir(parents=True)
         (desk.tmp/name/'work').mkdir()
         # Not a copy of the local Host's file: the bridge accepts only its own executable.
-        shutil.copy2(desk.daemon, program)
-    base = {'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh', 'BASH_SILENCE_DEPRECATION_WARNING': '1',
-            'LANG': 'C.UTF-8',
-            'LD_LIBRARY_PATH': desk.env.get('LD_LIBRARY_PATH', '')}
+        installed(desk.daemon, program.parent)
     hosts = {}
 
     def start(name):
         account = desk.tmp/name
         command = [programs[name], '--profile', account/'.ottiri-local', 'serve']
         log = open(desk.tmp/f'{name}.log', 'ab')
-        hosts[name] = sp.Popen(command, env=base | {'HOME': str(account)}, cwd=account, stdout=log, stderr=log)
+        hosts[name] = sp.Popen(command, env=environment_of(account, desk) | {'BASH_SILENCE_DEPRECATION_WARNING': '1'}, cwd=account, stdout=log, stderr=log)
 
     def add(target):
         links = desk.tmp/f'links-{target}'
@@ -881,11 +996,10 @@ def remote(desk):
         (desk.tmp/f'cut-{name}').touch()
         link = (desk.tmp/f'links-{name}').read_text().split()[-1]
         # The remote command can be a child of that shell. It holds the same pipes.
-        children = sp.run(['pgrep', '-P', link], capture_output=True, text=True).stdout.split()
+        children = win.below(int(link)) if WINDOWS else sp.run(['pgrep', '-P', link], capture_output=True, text=True).stdout.split()
         for pid in (link, *children):
             os.kill(int(pid), signal.SIGKILL)
 
-    desk.env |= {'PATH': f'{tools}:{desk.env["PATH"]}', 'TEST_ROOT': str(desk.tmp)}
     try:
         start('tower')
         start('barn')
@@ -970,10 +1084,10 @@ if __name__ == '__main__':
     parser.add_argument('part', choices=('daily', 'mouse', 'faults', 'remote'))
     parser.add_argument('--shots', type=Path, help='existing directory for screenshots')
     args = parser.parse_args()
-    for tool in ('clang',) if MAC else ('Xvfb', 'xdotool', 'xclip'):
+    for tool in ('Xvfb', 'xdotool', 'xclip') if LINUX else ('clang',) if MAC else ():
         if not shutil.which(tool):
             raise SystemExit(f'Missing {tool}')
-    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
             if args.part == 'remote':

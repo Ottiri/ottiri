@@ -13,8 +13,15 @@ class Pipe:
         import _winapi
         self.api = _winapi
         name = '\\\\.\\pipe\\ottiri-' + str(path).replace('\\', '/')
-        self.handle = _winapi.CreateFile(name, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 0, _winapi.NULL,
-                                         _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+        while True:
+            try:
+                self.handle = _winapi.CreateFile(name, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 0, _winapi.NULL,
+                                                 _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+                break
+            except OSError as error:
+                if error.winerror != _winapi.ERROR_PIPE_BUSY:
+                    raise
+                _winapi.WaitNamedPipe(name, 5000) # another one was faster; this raises when none gets free
         self.seconds = None
 
     def settimeout(self, seconds):

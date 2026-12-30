@@ -42,7 +42,7 @@ class Host:
         self.model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
         threading.Thread(target=self.model.serve_forever, daemon=True).start()
         self.env = env = own_environment(tmp/'home') | {'XDG_RUNTIME_DIR': str(tmp/'runtime'), 'OTTIRI_LOCAL_RELAY': '1'}
-        env |= configure(tmp/'home', self.trusted, self.model.server_port)
+        env |= configure(tmp/'home', self.trusted, self.model.server_port, sandbox='')
         # Claude would look for a tool first; the model here cannot.
         env['ENABLE_TOOL_SEARCH'] = 'false'
         settings = tmp/'home/.claude/settings.json'
@@ -466,7 +466,13 @@ def completions(host, size):
         for text, shown in lists:
             start = len(host.printed[id])
             host.sent(id, text)
-            shows(shown, start)
+            if text == '/goal':
+                # 0.180 first asks for a model that it knows, instead of the one of this test.
+                wait_for(lambda: any(it in host.printed[id][start:] for it in (shown, b'Persistent Mode')), shown, host.process)
+                if b'Persistent Mode' in host.printed[id][start:]:
+                    host.keys(id, '\x1b')
+            else:
+                shows(shown, start)
             # Codex does not report the end of a shell command: the Host waits 3 s for that.
             time.sleep(1)
             wait_for(lambda: host.status(id) != 'working', f'the end of {text}', host.process, seconds=8)

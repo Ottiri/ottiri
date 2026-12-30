@@ -25,7 +25,10 @@ proptest! {
     #[test]
     fn every_cell_of_a_printed_path_leads_to_it(
         before in prop::sample::select(vec!["", "see ", "(", "at \"", "@", "Read(", "--out="]),
-        path in "(/|~/|[a-z]{1,8}/)([a-z]{1,9}/){1,5}[a-z]{1,9}\\.(rs|png|md)",
+        path in prop_oneof![
+            "(/|~/|[a-z]{1,8}/)([a-z]{1,9}/){1,5}[a-z]{1,9}\\.(rs|png|md)",
+            r"([A-Z]:\\|[a-z]{1,8}\\)([a-z]{1,9}\\){1,5}[a-z]{1,9}\.(rs|png|md)",
+        ],
         after in prop::sample::select(vec!["", ":42", ":42:7", ":42-50", "#L4-L9", "(12,5)", ".", ",", " now"]),
     ) {
         let close = match before {
@@ -66,7 +69,7 @@ proptest! {
     /// Bug: a file whose name had a space, a percent sign or a colon could not be opened from the
     /// Conversation: the address made for it named another file.
     #[test]
-    fn an_address_leads_back_to_its_path(path in "(/|~/|[a-z]/)?([a-zA-Z0-9%:# ü界._-]{1,8}/){0,4}[a-zA-Z%# ü界._-]{1,8}") {
+    fn an_address_leads_back_to_its_path(path in "(/|~/|[a-z]/|C:/|C:\\\\)?([a-zA-Z0-9%:# ü界._-]{1,8}/){0,4}[a-zA-Z%# ü界._-]{1,8}") {
         // A number after `:` or `#L` is a line, but not in an address made here.
         prop_assert_eq!(from_url(&to_url(&path)), Some(path));
     }

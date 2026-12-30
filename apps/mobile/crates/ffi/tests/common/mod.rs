@@ -269,13 +269,12 @@ impl DaemonHome {
     /// Makes the Daemon of this home the Ring member `keys`, trusting `chain`, before it
     /// starts: the Host's own files (ottiri-host `ring.rs`).
     pub fn enroll(&self, keys: &DeviceKeys, chain: &RosterChain) {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use ottiri_platform::files::{self, Open as _};
         let paths = self.paths();
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&paths.ring_dir)
-            .unwrap();
+        let above: Vec<_> = paths.ring_dir.ancestors().collect();
+        for dir in above.into_iter().rev().filter(|dir| !dir.exists()) {
+            files::create_private_dir(dir).unwrap();
+        }
         let (sign, noise) = keys.seeds();
         let tokens: Vec<&str> = chain.versions().iter().map(|r| r.token()).collect();
         for (file, body) in [
@@ -289,7 +288,7 @@ impl DaemonHome {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
+                .private()
                 .open(paths.ring_dir.join(file))
                 .unwrap()
                 .write_all(body.to_string().as_bytes())

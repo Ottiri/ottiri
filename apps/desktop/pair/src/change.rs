@@ -426,7 +426,7 @@ pub fn begin_trial(root: &Path, from: &Path, to: &Path, ring: bool) -> Result<()
     let mut file = fs::File::create(&part)?;
     file.write_all(&serde_json::to_vec(&trial)?)?;
     file.sync_all()?;
-    fs::rename(&part, state.join(TRIAL))?;
+    ottiri_platform::files::replace(&part, &state.join(TRIAL))?;
     files::sync_dir(&state)?;
     Ok(())
 }

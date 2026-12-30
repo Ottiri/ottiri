@@ -460,10 +460,22 @@ impl Io {
 }
 
 /// Readiness of the socket and the wake-up socket.
-mod poll {
+pub(super) mod poll {
     use std::io;
     use std::net::{TcpStream, UdpSocket};
     use std::time::Duration;
+
+    #[cfg(windows)]
+    use std::os::windows::io::AsRawSocket as _;
+    #[cfg(windows)]
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAPoll as poll, POLLIN, POLLOUT, WSAPOLLFD as pollfd,
+    };
+    #[cfg(unix)]
+    use {
+        libc::{poll, pollfd, POLLIN, POLLOUT},
+        std::os::fd::AsRawFd as _,
+    };
 
     #[derive(Default)]
     pub(super) struct Ready {
@@ -476,23 +488,37 @@ mod poll {
         ms.min(i32::MAX as u128) as i32
     }
 
+    /// Wait until the socket can be read, or written. Also returns early: then it still cannot.
+    pub(in crate::ring::relay) fn wait_one(
+        tcp: &TcpStream,
+        write: bool,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        #[cfg(unix)]
+        let fd = tcp.as_raw_fd();
+        #[cfg(windows)]
+        let fd = tcp.as_raw_socket() as usize;
+        let mut entry = pollfd {
+            fd,
+            events: if write { POLLOUT } else { POLLIN },
+            revents: 0,
+        };
+        // SAFETY: one valid entry for the duration of the call.
+        if unsafe { poll(&mut entry, 1, millis(timeout)) } < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn wait(
         tcp: &TcpStream,
         want_write: bool,
         wake: &UdpSocket,
         timeout: Duration,
     ) -> io::Result<Ready> {
-        #[cfg(windows)]
-        use std::os::windows::io::AsRawSocket as _;
-        #[cfg(windows)]
-        use windows_sys::Win32::Networking::WinSock::{
-            WSAPoll as poll, POLLIN, POLLOUT, WSAPOLLFD as pollfd,
-        };
-        #[cfg(unix)]
-        use {
-            libc::{poll, pollfd, POLLIN, POLLOUT},
-            std::os::fd::AsRawFd as _,
-        };
         #[cfg(unix)]
         let (tcp, wake) = (tcp.as_raw_fd(), wake.as_raw_fd());
         #[cfg(windows)]

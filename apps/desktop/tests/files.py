@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from pair import stop, wait_for
-from workspace import MAC, Desk, add_host, folders, links, second_host
+from workspace import MAC, READ_ONLY, WINDOWS, Desk, add_host, folders, links, second_host
 
 GIT = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@localhost', 'GIT_COMMITTER_NAME': 't',
        'GIT_COMMITTER_EMAIL': 't@localhost', 'GIT_CONFIG_GLOBAL': '/dev/null'}
@@ -25,7 +25,7 @@ def project(at):
     (at/'gone.txt').write_text('was here\n')
     (at/'run.sh').write_text('#!/bin/sh\necho no\n')
     (at/'run.sh').chmod(0o755)
-    (at/('Notes.command' if MAC else 'Notes.desktop')).write_text('[Desktop Entry]\nExec=touch started\n')
+    (at/('Notes.command' if MAC else 'Notes.cmd' if WINDOWS else 'Notes.desktop')).write_text('[Desktop Entry]\nExec=touch started\n')
     (at/'blob.bin').write_bytes(bytes(range(256)))
     git('init', '-q', '-b', 'main')
     git('add', '.')
@@ -49,6 +49,7 @@ def files(desk, tmp):
 
     def columns():
         file = tmp/'columns'
+        desk.ready()
         desk.submit(f'stty size > {file}.tmp; mv {file}.tmp {file}')
         wait_for(file.exists, 'the terminal size', desk.window)
         size = file.read_text().split()[1]
@@ -122,10 +123,14 @@ def files(desk, tmp):
         desk.xd('key', 'Down', 'Return', 'sleep', 1)
         desk.shot('f12-script')
         desk.click(971, 213)
-        target = last_opened(2, 'the script opened')
-        # A program is shown as a copy that cannot run and cannot be mistaken for the original.
-        assert target != here/'run.sh' and target.name == 'run.sh' and target.stat().st_mode & 0o777 == 0o400
-        assert target.read_text() == (here/'run.sh').read_text()
+        if WINDOWS:  # Its name alone starts it, also that of a copy.
+            time.sleep(1)
+            assert len(opened()) == 2, opened()
+        else:
+            target = last_opened(2, 'the script opened')
+            # A program is shown as a copy that cannot run and cannot be mistaken for the original.
+            assert target != here/'run.sh' and target.name == 'run.sh' and target.stat().st_mode & 0o777 == READ_ONLY
+            assert target.read_text() == (here/'run.sh').read_text()
         desk.shot('f13-copied')
         desk.xd('key', 'Escape', 'sleep', '.5')
         for name, shot in (('blob', 'f14-binary'), ('notes', 'f15-starter')):
@@ -138,7 +143,7 @@ def files(desk, tmp):
                 time.sleep(1)
             desk.shot(shot)
             desk.xd('key', 'Escape', 'sleep', '.5')
-        assert len(opened()) == 4, opened()
+        assert len(opened()) == (2 if WINDOWS else 4), opened()
         print('PASS: files are found and read; programs are not started')
 
         # Closing gives the keys and the room back to the terminal.
@@ -167,10 +172,10 @@ def files(desk, tmp):
         desk.click(1100, 260)
         time.sleep(1)
         desk.click(1026, 213)
-        target = last_opened(3, 'a copy from the other Host opened')
+        target = last_opened(2 if WINDOWS else 3, 'a copy from the other Host opened')
         assert target.is_relative_to(desk.profile) and target.name == 'main.rs', target
         assert target.read_text() == (tower/'lake/src/main.rs').read_text()
-        assert target.stat().st_mode & 0o777 == 0o400
+        assert target.stat().st_mode & 0o777 == READ_ONLY
         desk.shot('f18-copy')
         print('PASS: the project of another Host is read the same way and opened as a copy')
 
@@ -199,7 +204,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='of-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=True) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True), args.shots)
         try:
-            files(desk, Path(tmp))
+            files(desk, desk.tmp)
         except BaseException:
             desk.shot('failed')
             raise

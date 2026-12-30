@@ -514,7 +514,7 @@ fn write_host_identity(paths: &ottiri_profile::ProfilePaths) -> std::io::Result<
     let result = (|| {
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&temporary, &receipt)?;
+        ottiri_platform::files::replace(&temporary, &receipt)?;
         files::sync_dir(&paths.xdg_state)
     })();
     if result.is_err() {

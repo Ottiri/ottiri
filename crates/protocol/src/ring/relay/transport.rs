@@ -1,10 +1,12 @@
 //! Dialing a Relay: TCP, TLS through rustls (aws-lc-rs provider, webpki roots unless the caller
 //! brings its own `ClientConfig`), then the WebSocket upgrade through tungstenite. The stream
 //! runs in one of two modes: blocking with an absolute deadline (dialing, the handshake,
-//! authentication) or non-blocking under the IO loop's `poll`.
+//! authentication) or non-blocking under the IO loop's `poll`. The socket itself never blocks:
+//! Windows calls the state of a connection indeterminate once a blocking read has timed out.
 
 use super::super::url::RelayUrl;
 use super::super::RingError;
+use super::io::poll;
 use super::wire::MAX_FRAME;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
@@ -42,8 +44,8 @@ pub fn default_tls() -> Result<Arc<ClientConfig>, RingError> {
     Ok(Arc::new(cfg))
 }
 
-/// A TCP stream that, while it has a deadline, blocks at most until then and fails with
-/// `TimedOut` after; without one it is whatever mode the socket is in.
+/// A non-blocking TCP stream. While it has a deadline it waits, at most until then, and fails
+/// with `TimedOut` after.
 pub(crate) struct Sock {
     tcp: TcpStream,
     deadline: Option<Instant>,
@@ -60,6 +62,23 @@ struct Budget {
 }
 
 impl Sock {
+    /// Does `op`, and again whenever the socket is ready, while there is a deadline.
+    fn within(
+        &self,
+        write: bool,
+        mut op: impl FnMut(&TcpStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let left = self.remaining()?;
+            match (op(&self.tcp), left) {
+                (Err(e), Some(left)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    poll::wait_one(&self.tcp, write, left)?;
+                }
+                (done, _) => return done,
+            }
+        }
+    }
+
     fn remaining(&self) -> io::Result<Option<std::time::Duration>> {
         match self.deadline {
             None => Ok(None),
@@ -88,10 +107,7 @@ impl Read for Sock {
             }
             None => buf,
         };
-        if let Some(left) = self.remaining()? {
-            self.tcp.set_read_timeout(Some(left))?;
-        }
-        let n = self.tcp.read(buf)?;
+        let n = self.within(false, |mut tcp| tcp.read(buf))?;
         if let Some(left) = &mut self.budget.left {
             *left -= n;
         }
@@ -101,10 +117,7 @@ impl Read for Sock {
 
 impl Write for Sock {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(left) = self.remaining()? {
-            self.tcp.set_write_timeout(Some(left))?;
-        }
-        self.tcp.write(buf)
+        self.within(true, |mut tcp| tcp.write(buf))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -156,20 +169,13 @@ impl Conn {
 
     /// Blocking until `deadline`.
     #[cfg_attr(not(feature = "test-relay"), allow(dead_code))] // the contract's raw connections
-    pub(crate) fn set_deadline(&mut self, deadline: Instant) -> io::Result<()> {
-        let s = self.sock_mut();
-        s.tcp.set_nonblocking(false)?;
-        s.deadline = Some(deadline);
-        Ok(())
+    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+        self.sock_mut().deadline = Some(deadline);
     }
 
     /// Non-blocking, for the IO loop.
-    pub(crate) fn set_nonblocking(&mut self) -> io::Result<()> {
-        let s = self.sock_mut();
-        s.deadline = None;
-        s.tcp.set_read_timeout(None)?;
-        s.tcp.set_write_timeout(None)?;
-        s.tcp.set_nonblocking(true)
+    pub(crate) fn set_nonblocking(&mut self) {
+        self.sock_mut().deadline = None;
     }
 }
 
@@ -275,6 +281,8 @@ fn connect_tcp(url: &RelayUrl, deadline: Instant) -> Result<TcpStream, RingError
         match TcpStream::connect_timeout(&addr, left) {
             Ok(tcp) => {
                 let _ = tcp.set_nodelay(true);
+                tcp.set_nonblocking(true)
+                    .map_err(|e| RingError::Connect(format!("{addr}: {e}")))?;
                 return Ok(tcp);
             }
             Err(e) => last = RingError::Connect(format!("{addr}: {e}")),
@@ -438,11 +446,43 @@ pub(crate) fn map_ws_error(e: tungstenite::Error) -> RingError {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use rustls::crypto::SupportedKxGroup;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use rustls::{ClientConfig, ClientConnection, HandshakeKind, NamedGroup, ServerConfig};
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::{HandshakeKind, NamedGroup, ServerConfig};
     use rustls::{RootCertStore, ServerConnection};
-    use std::sync::Arc;
+
+    /// Whatever arrives while short waits end one after the other arrives whole.
+    #[test]
+    fn a_wait_that_ends_loses_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let (mut far, _) = listener.accept().unwrap();
+        let sender = std::thread::spawn(move || {
+            for n in 0..=255u8 {
+                std::thread::sleep(std::time::Duration::from_micros(1900));
+                far.write_all(&[n]).unwrap();
+            }
+        });
+        let mut sock = Sock {
+            tcp,
+            deadline: None,
+            budget: Budget::default(),
+        };
+        let mut got = Vec::new();
+        let mut buf = [0; 16];
+        loop {
+            sock.deadline = Some(Instant::now() + std::time::Duration::from_millis(2));
+            match sock.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) => assert!(is_would_block(&e), "{e}"),
+            }
+        }
+        sender.join().unwrap();
+        assert!(got.iter().copied().eq(0..=255));
+    }
 
     #[test]
     fn default_tls_offers_the_hybrid_group_first_and_x25519_next() {

@@ -187,7 +187,8 @@ KIND_JSON = 0
 YES = (938, 371)
 
 
-def configure(home, project, port):
+def configure(home, project, port, sandbox='sandbox = "unelevated"'):
+    """`sandbox`: Codex asks on Windows how to set it up, when this is empty."""
     url = f'http://127.0.0.1:{port}'
     key = 'mock-key-for-local-tests-only'
     (home/'.claude').mkdir()
@@ -203,11 +204,13 @@ def configure(home, project, port):
 model = "mock"
 model_provider = "mock"
 check_for_update_on_startup = false
+[windows]
+{sandbox}
 [model_providers.mock]
 name = "mock"
 base_url = "{url}/v1"
 wire_api = "responses"
-[projects.{json.dumps(str(project))}]
+[projects.{json.dumps(str(Path(project)))}]
 trust_level = "trusted"
 ''')
     (home/'.pi/agent').mkdir(parents=True)

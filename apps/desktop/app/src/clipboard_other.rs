@@ -4,6 +4,9 @@ use arboard::{Clipboard, Error};
 
 pub enum Found {
     Text(String),
+    /// The paths of files that were copied in the Explorer.
+    #[cfg(windows)]
+    Files(Vec<String>),
     /// The bytes and the ending of a file name for them.
     Image(Vec<u8>, &'static str),
     /// Something else, or nothing.
@@ -20,6 +23,13 @@ fn look(limit: usize) -> Result<Found> {
         return Ok(found);
     }
     let mut clipboard = Clipboard::new().context("the clipboard cannot be read")?;
+    #[cfg(windows)]
+    if let Ok(files) = clipboard.get().file_list()
+        && !files.is_empty()
+    {
+        let names = files.iter().map(|file| file.to_string_lossy().into_owned());
+        return Ok(Found::Files(names.collect()));
+    }
     let found = match clipboard.get_text() {
         Ok(text) => Found::Text(text),
         Err(Error::ContentNotAvailable) => match clipboard.get_image() {
@@ -33,6 +43,8 @@ fn look(limit: usize) -> Result<Found> {
         Found::Text(text) => text.len(),
         Found::Image(bytes, _) => bytes.len(),
         Found::Other => 0,
+        #[cfg(windows)]
+        Found::Files(_) => 0,
     };
     ensure!(size <= limit, TOO_LARGE);
     Ok(found)

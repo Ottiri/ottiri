@@ -8,6 +8,7 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 pub mod accessibility;
 pub mod link;
+pub mod place;
 mod pointer;
 mod vt;
 
@@ -810,10 +811,7 @@ impl Session {
 
     /// Hand a file to the program. Agents attach an image whose path is pasted, not typed.
     pub fn give_file(&mut self, path: &str) {
-        let path = match path.contains(char::is_whitespace) {
-            true => format!("\"{path}\""),
-            false => path.to_owned(),
-        };
+        let path = as_word(path);
         if self.grid.mode(2004) {
             self.paste(&path, false);
         }
@@ -1110,6 +1108,16 @@ pub fn run(
     }
     ui.show()?;
     Ok(slint::run_event_loop()?)
+}
+
+/// A path as one word for a shell or an agent.
+pub fn as_word(path: &str) -> String {
+    // Each of these ends a word or begins something else in one of the shells.
+    let odd = |c: char| c.is_whitespace() || "&();,'".contains(c);
+    match path.contains(odd) {
+        true => format!("\"{path}\""),
+        false => path.to_owned(),
+    }
 }
 
 #[cfg(test)]

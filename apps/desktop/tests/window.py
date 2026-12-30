@@ -226,6 +226,7 @@ def bar(desk):
 
     def columns():
         file = desk.tmp/'columns'
+        desk.ready()
         desk.submit(f'stty size > {file}.tmp; mv {file}.tmp {file}')
         wait_for(file.exists, 'the terminal size', desk.window)
         size = int(file.read_text().split()[1])

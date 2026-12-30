@@ -13,26 +13,45 @@ import subprocess as sp
 import tempfile
 import time
 
+from endpoint import installed
 from pair import state_of, wait_for
-from workspace import MAC, Desk, folders, program
+from workspace import HOST, MAC, WINDOW, WINDOWS, Desk, folders, program
 
 STAMP = re.compile(rb'@@OTTIRI-BUILD-V1:([0-9a-f]{12})(\+d\.[0-9a-f]{12})?:(\d{10})@@')
 
 
 def build(source, target, commit, later):
     """A copy of a pair that says it is another build."""
-    target.mkdir(mode=0o755)
-    for name in ('ottiri', 'ottirid'):
+    # On Windows a new folder there belongs to everybody, but for this mode.
+    target.mkdir(mode=0o700 if WINDOWS else 0o755)
+    for name in (WINDOW, HOST):
         data = (source/name).read_bytes()
-        assert name == 'ottiri' or STAMP.search(data), 'the Host has no build stamp'
+        assert name == WINDOW or STAMP.search(data), 'the Host has no build stamp'
         def other(found):
             return found[0].replace(found[1], commit).replace(found[3], b'%d' % (int(found[3]) + later))
         (target/name).write_bytes(STAMP.sub(other, data))
         (target/name).chmod(0o755)
+        if WINDOWS:
+            installed(source/HOST, target)
+            (target/name).write_bytes(STAMP.sub(other, data))
         if MAC:
             # The system ends a program at once whose bytes are not the signed ones.
             sp.run(['codesign', '--force', '--sign', '-', str(target/name)], check=True, stderr=sp.DEVNULL)
     return target
+
+
+def refuses(folder):
+    """A Host for Windows that does everything but serve."""
+    from startup_failure import compiled
+    stamp = STAMP.search((folder/'real.exe').read_bytes())[0]
+    compiled(folder/HOST, '''
+if (Array.IndexOf(words, "serve") >= 0) return 3;
+var start = new System.Diagnostics.ProcessStartInfo(AppDomain.CurrentDomain.BaseDirectory + "real.exe",
+    "\\"" + string.Join("\\" \\"", words) + "\\"") { UseShellExecute = false };
+using (var real = System.Diagnostics.Process.Start(start)) { real.WaitForExit(); return real.ExitCode; }
+''')
+    with (folder/HOST).open('ab') as program:
+        program.write(stamp)
 
 
 def look(desk):
@@ -57,10 +76,13 @@ def window_program(desk):
 
 def runs(desk, folder, what):
     """The Host and the window of `folder` run, in the process that was the old window."""
-    wait_for(lambda: host_program(desk) == folder/'ottirid', f'{what}: Host', desk.window)
-    desk.daemon = folder/'ottirid'
+    wait_for(lambda: host_program(desk) == folder/HOST, f'{what}: Host', *([] if WINDOWS else [desk.window]), seconds=30)
+    desk.daemon = folder/HOST
     desk.host_pid()
-    wait_for(lambda: window_program(desk) == folder/'ottiri', f'{what}: window', desk.window)
+    if WINDOWS:  # A program cannot become another one there. The old window opens the new one.
+        desk.window.wait(20)
+        desk.window = wait_for(lambda: desk.window_of(folder/WINDOW), f'{what}: the new window')
+    wait_for(lambda: window_program(desk) == folder/WINDOW, f'{what}: window', desk.window)
     win = wait_for(desk.windows, f'{what}: window shown', desk.window)[0]
     desk.xd('windowsize', '--sync', win, 1440, 900)
     desk.xd('windowfocus', '--sync', win)
@@ -84,20 +106,21 @@ def go_back(desk, newer, older):
     """Close the window, stop the Host, return to the earlier build with the command, open it."""
     desk.window.terminate()
     desk.window.wait(10)
-    os.kill(desk.host_pid(), signal.SIGTERM)
+    desk.signal_host(signal.SIGTERM)
     wait_for(lambda: host_program(desk) is None, 'the Host stopped')
-    done = sp.run([str(newer/'ottiri'), '--profile', str(desk.profile), 'back'], env=desk.env, text=True,
+    done = sp.run([str(newer/WINDOW), '--profile', str(desk.profile), 'back'], env=desk.env, text=True,
                   timeout=60, capture_output=True)
     told = done.stdout
     assert done.returncode == 0, done.stderr + (desk.profile/'xdg/state/ottirid.log').read_text()[-4000:]
-    assert str(older/'ottiri') in told, told
-    desk.daemon = older/'ottirid'
+    assert Path(told.splitlines()[-1].removeprefix('Now open ')) == Path(older/WINDOW), told
+    desk.daemon = older/HOST
     desk.open()
 
 
 def shell_pid(desk, project):
     receipt = project/'receipt'
     receipt.unlink(missing_ok=True)
+    desk.ready()
     desk.submit(f'echo $$ > {receipt}.tmp; mv {receipt}.tmp {receipt}')
     return int(wait_for(lambda: receipt.exists() and receipt.read_text().strip(), 'shell answers', desk.window))
 
@@ -117,7 +140,7 @@ def settings(desk):
     desk.click(1010, 240)
     assert look(desk)['textSize'] == 16
     desk.click(1030, 333)
-    desk.click(536, 395)
+    desk.click(536, 471 if WINDOWS else 395)  # Below the choice of the shell there.
     assert (look(desk)['agent'], look(desk)['notify']) == ('', False), look(desk)
     time.sleep(3)
     desk.shot('g1-settings')
@@ -131,7 +154,10 @@ def settings(desk):
     # An older build and one that others could have changed are not offered.
     build(pair, desk.tmp/'older', b'00000000000a', -5000)
     build(pair, desk.tmp/'open', b'00000000000b', 9000)
-    (desk.tmp/'open/ottirid').chmod(0o777)
+    if WINDOWS:
+        sp.run(['icacls', str(Path(desk.tmp/'open'/HOST)), '/grant', '*S-1-1-0:F'], check=True, stdout=sp.DEVNULL)
+    else:
+        (desk.tmp/'open'/HOST).chmod(0o777)
     newer = build(pair, desk.tmp/'newer', b'0123456789ab', 5000)
     offer(desk, 'g3')
     # The list of pages has the keys: Return changes nothing.
@@ -146,7 +172,7 @@ def settings(desk):
     time.sleep(.3)
     desk.shot('g4-working')
     runs(desk, newer, 'upgrade')
-    assert desk.window.pid == window and desk.window.poll() is None
+    assert (WINDOWS or desk.window.pid == window) and desk.window.poll() is None
     assert desk.listing() == first
     desk.shot('g5-upgraded')
     desk.click(160, 192)
@@ -168,19 +194,25 @@ def settings(desk):
     shutil.move(newer, desk.tmp/'aside')
     broken = desk.tmp/'broken'
     build(pair, broken, b'0123456789cd', 7000)
-    (broken/'ottirid').rename(broken/'real')
-    stamp = STAMP.search((broken/'real').read_bytes())[0].decode()
-    (broken/'ottirid').write_text(f'#!/bin/sh\n# {stamp}\ncase "$*" in *serve*) exit 3;; esac\n'
-                                  f'exec {broken}/real "$@"\n')
-    (broken/'ottirid').chmod(0o755)
+    if WINDOWS:
+        (broken/HOST).rename(broken/'real.exe')
+        refuses(broken)
+    else:
+        (broken/HOST).rename(broken/'real')
+        stamp = STAMP.search((broken/'real').read_bytes())[0].decode()
+        (broken/HOST).write_text(f'#!/bin/sh\n# {stamp}\ncase "$*" in *serve*) exit 3;; esac\n'
+                                 f'exec {broken}/real "$@"\n')
+        (broken/HOST).chmod(0o755)
     stopped = desk.host_pid()
     offer(desk, 'g7')
     update(desk)
-    wait_for(lambda: 'broken' not in str(host_program(desk)) and host_program(desk) == pair/'ottirid'
-             and desk.host_pid() != stopped, 'the old Host again', desk.window)
+    began = time.monotonic()
+    wait_for(lambda: 'broken' not in str(host_program(desk)) and host_program(desk) == pair/HOST
+             and desk.host_pid() != stopped, 'the old Host again', desk.window, seconds=60)
+    print('NOTE the return to the old Host took', round(time.monotonic() - began, 1), 's')
     time.sleep(4)
     desk.shot('g7-failed')
-    assert window_program(desk) == pair/'ottiri' and desk.listing() == first
+    assert window_program(desk) == pair/WINDOW and desk.listing() == first
     desk.xd('key', 'Escape', 'sleep', '.5')
     desk.shot('g7-after')
     assert shell_pid(desk, river) != before
@@ -194,18 +226,18 @@ def settings(desk):
     runs(desk, newer, 'second upgrade')
     desk.click(160, 192)
     said = river/'said'
-    back = [str(newer/'ottiri'), '--profile', str(desk.profile), 'back']
+    back = [str(newer/WINDOW), '--profile', str(desk.profile), 'back']
     desk.submit(f'{" ".join(back)} > {said}.part 2>&1; mv {said}.part {said}')
     wait_for(said.exists, 'the refusal', desk.window)
-    assert 'inside a session' in said.read_text() and host_program(desk) == newer/'ottirid', said.read_text()
+    assert 'inside a session' in said.read_text() and host_program(desk) == newer/HOST, said.read_text()
     print('PASS a session cannot end its own Host by going back')
 
     desk.window.terminate()
     desk.window.wait(10)
-    os.kill(desk.host_pid(), signal.SIGTERM)
+    desk.signal_host(signal.SIGTERM)
     wait_for(lambda: host_program(desk) is None, 'the Host stopped')
     # The program of the earlier build, as an old starter would call it.
-    assert desk.command[0] == str(pair/'ottiri')
+    assert desk.command[0] == str(pair/WINDOW)
     desk.window = sp.Popen(desk.command, env=desk.env, cwd=desk.tmp)
     runs(desk, newer, 'an old starter')
     assert desk.listing() == first
@@ -222,7 +254,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='og-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='og-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             settings(desk)

@@ -150,7 +150,7 @@ impl Attention {
             let _ = serde_json::to_vec(&self.marks)
                 .map_err(std::io::Error::from)
                 .and_then(|text| fs::write(&next, text))
-                .and_then(|()| fs::rename(&next, &self.file));
+                .and_then(|()| ottiri_platform::files::replace(&next, &self.file));
             self.read = version(&self.file);
         }
         result

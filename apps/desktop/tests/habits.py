@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from pair import stop, wait_for
-from workspace import Desk, cell, folders
+from workspace import WINDOWS, Desk, cell, folders
 
 
 def clip(desk):
@@ -157,7 +157,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='oh-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='oh-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             habits(desk)

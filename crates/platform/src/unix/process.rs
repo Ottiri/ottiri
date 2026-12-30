@@ -519,6 +519,11 @@ pub fn usual_shell() -> PathBuf {
     "/bin/sh".into()
 }
 
+/// The shells to choose from, with their names. `SHELL` says it here, so there is no choice.
+pub fn shells() -> Vec<(&'static str, PathBuf)> {
+    Vec::new()
+}
+
 /// Wait for the end of `pid` if this program started it, before it became another one. Without
 /// that it would stay as a dead entry. Returns at once when it is no child of ours.
 pub fn reap(pid: i32) {

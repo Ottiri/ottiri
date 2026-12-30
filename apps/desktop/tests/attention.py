@@ -1,11 +1,13 @@
-"""Linux only: marks and desktop notifications for agents that finish or ask, in two workspace windows.
+"""Marks and desktop notifications for agents that finish or ask, in two workspace windows.
 
 The installed Claude Code CLI runs with a temporary home and a mock model server, as in agents.py. A
-private D-Bus and a notification service that only writes down its calls stand in for the desktop."""
+private D-Bus and a notification service that only writes down its calls stand in for the desktop on Linux.
+Windows shows the real notifications."""
 import argparse
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import signal
 import subprocess as sp
 import tempfile
 import threading
@@ -13,7 +15,18 @@ import time
 
 from agents import Model, configure, reported
 from pair import stop, wait_for
-from workspace import MAC, Desk, folders
+from workspace import LINUX, MAC, WINDOWS, Desk, folders
+
+
+def owner_of(desk, sender):
+    """The window that announced it."""
+    if MAC:
+        return str(sender)
+    reply = sp.check_output(['dbus-send', '--session', '--print-reply=literal', '--dest=org.freedesktop.DBus', '/',
+                             'org.freedesktop.DBus.GetConnectionUnixProcessID', f'string:{sender}'],
+                            env=desk.env, text=True, timeout=10)
+    shown, = [it for it in desk.windows() if desk.xd('getwindowpid', it) == reply.split()[-1]]
+    return shown
 
 
 def attention(desk, server):
@@ -21,17 +34,22 @@ def attention(desk, server):
     model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     log, click = desk.tmp/'notifications', desk.tmp/'click'
-    bus = None if MAC else sp.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE, text=True)
+    bus = None if not LINUX else sp.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE, text=True)
     second = service = None
     desk.env |= configure(desk.tmp/'home', project, model.server_port)
     desk.env |= {'LOG': str(log), 'CLICK': str(click)}
-    if MAC:
+    if WINDOWS:
+        import win
+        watcher = win.notices(desk.tmp, log, click)
+    elif MAC:
         log.touch()
     else:
         desk.env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
     desk.command.insert(1, '--user-shell-env')
     try:
-        if not MAC:
+        if WINDOWS:
+            wait_for(log.exists, 'the watcher of the notifications')
+        if LINUX:
             service = sp.Popen([server], env=desk.env)
             wait_for(log.exists, 'notification service', service)
 
@@ -47,7 +65,9 @@ def attention(desk, server):
         def prompt(text):
             desk.submit(text)
             time.sleep(.3)
-            desk.xd('key', 'Return')
+            # Again, for an agent that took the first one as part of a paste. Else it would answer its question.
+            if not any(text in it for it in Model.prompts):
+                desk.xd('key', 'Return')
 
         def row(id):
             return 190 + 56 * [info['terminal'] for info in reported(desk)].index(id)
@@ -77,7 +97,7 @@ def attention(desk, server):
         shown, = calls()
         assert shown['title'] == 'Claude finished' and shown['body'].endswith('\nriverbank · This computer'), shown
         # Only Linux reads tags in it, and shows the name of the program from the call.
-        assert MAC or ('<' not in shown['body'] and (shown['app'], shown['actions']) == ('Ottiri', ['default', 'Open'])), shown
+        assert not LINUX or ('<' not in shown['body'] and (shown['app'], shown['actions']) == ('Ottiri', ['default', 'Open'])), shown
         assert 'mock answer' not in shown['body'], shown
         desk.click(150, row(claude))
         wait_for(lambda: calls('close') == [{'close': shown['show']}], 'it goes away once the session is seen', desk.window)
@@ -86,15 +106,18 @@ def attention(desk, server):
         print('PASS: a finished session is marked and announced until somebody looks at it')
 
         # A second window of the profile. Both show other things while Claude asks.
+        desk.click(150, row(shell))
         before, first = desk.windows(), desk.window
         second = sp.Popen(desk.command, env=desk.env, cwd=desk.tmp, start_new_session=True)
         new, = wait_for(lambda: [win for win in desk.windows() if win not in before], 'second window', second)
         desk.xd('windowsize', '--sync', new, 1440, 900, 'windowraise', new, 'windowfocus', '--sync', new)
         time.sleep(3)
-        assert len(calls()) == 1, 'the second window announced something old'
+        assert len(calls()) == 1, ('the second window announced something old', calls())
         desk.click(150, row(claude))
         time.sleep(1)
+        desk.shot('second')
         prompt('please touch asked-for')
+        desk.shot('second-asked')
         desk.click(150, row(shell))
         until(claude, 'needs-you')
         wait_for(lambda: len(calls()) == 2, 'the question is announced', second)
@@ -108,12 +131,13 @@ def attention(desk, server):
         time.sleep(2)
         # Either window can be the one that announced it. This display has no window manager that
         # would bring that one to the front.
-        reply = str(asks[0]['from']) if MAC else sp.check_output(['dbus-send', '--session', '--print-reply=literal', '--dest=org.freedesktop.DBus',
-                                 '/', 'org.freedesktop.DBus.GetConnectionUnixProcessID', f"string:{asks[0]['from']}"],
-                                env=desk.env, text=True, timeout=10)
-        owner = reply.split()[-1]
-        shown, = [win for win in desk.windows() if (win if MAC else desk.xd('getwindowpid', win)) == owner]
-        desk.xd('windowraise', shown, 'windowfocus', '--sync', shown)
+        if WINDOWS:  # The one that shows the question now.
+            titles = lambda: [it for it in desk.windows() if 'Shell' not in desk.display.title(it)]
+            shown, = wait_for(titles, 'the session after the click', second)
+            desk.xd('windowfocus', '--sync', shown)
+        else:
+            shown = owner_of(desk, asks[0]['from'])
+            desk.xd('windowraise', shown, 'windowfocus', '--sync', shown)
         time.sleep(.5)
         desk.shot('clicked')
         desk.xd('key', 'Return')
@@ -135,7 +159,7 @@ def attention(desk, server):
         assert len(calls()) == 2, 'a new window announced old news'
         print('PASS: a restarted window remembers what was seen')
 
-        if MAC:
+        if not LINUX:
             return
         # Without a notification service everything else goes on.
         stop(service)
@@ -153,6 +177,8 @@ def attention(desk, server):
         stop(second)
         stop(service)
         stop(bus)
+        if WINDOWS:
+            watcher.send(signal.SIGKILL)
 
 
 def main():

@@ -48,7 +48,7 @@ proptest! {
     /// Bug: a new folder was a row without a name.
     #[test]
     fn every_row_has_a_name(path in "([a-z .]{1,5}/){0,3}[a-z .]{1,5}/{0,2}") {
-        let (folder, name) = split(&path);
+        let (folder, name) = ottiri_terminal::place::split(&path);
         prop_assert!(!name.is_empty() && !name.contains('/'));
         prop_assert!(path.starts_with(folder) && path.contains(name));
     }

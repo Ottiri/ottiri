@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import signal
-import socket
 import struct
 import subprocess as sp
 import tempfile
@@ -17,9 +16,10 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from agents import Model, configure, reported
+from endpoint import connect
 from pair import stop, wait_for
 from ring import add_ssh, over_ssh
-from workspace import Desk, cpu_seconds, folders
+from workspace import Desk, cpu_seconds, folders, pause
 
 MARKDOWN = '''# What I found
 
@@ -110,9 +110,7 @@ def conversation(desk):
 
     def host(message):
         """Another client of the Host."""
-        with socket.socket(socket.AF_UNIX) as link:
-            link.settimeout(10)
-            link.connect(str(desk.profile/'xdg/runtime/ottirid.sock'))
+        with connect(desk.profile/'xdg/runtime/ottirid.sock', 10) as link:
             for part in ({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test', 'capabilities': []}, message):
                 body = json.dumps(part).encode()
                 link.sendall(struct.pack('>IB', len(body) + 1, 0) + body)
@@ -333,14 +331,14 @@ def conversation(desk):
     # The Host stops answering after the message left. Nobody may send it a second time.
     until(lambda: not kept(claude).get('replies'), 'the message before is settled')
     process = desk.host_pid()
-    os.kill(process, signal.SIGSTOP)
+    pause(process)
     desk.submit('perhaps lost')
     try:
         until(lambda: stands(claude) == ['unsure'], 'the doubt', 45)
         time.sleep(1)
         desk.shot('unsure')
     finally:
-        os.kill(process, signal.SIGCONT)
+        pause(process, False)
     finished(claude, 'perhaps lost')
     until(lambda: not kept(claude).get('replies'), 'the message is found again')
     time.sleep(5)
@@ -389,7 +387,7 @@ def conversation(desk):
         print('PASS: a Host restart keeps the Conversation and its draft')
 
         # The Host dies with a message that it may have read. The next one does not know it.
-        again[-1].send_signal(signal.SIGSTOP)
+        pause(again[-1].pid)
         desk.submit('never arrived')
         time.sleep(1.5)
         again[-1].kill()
@@ -517,7 +515,7 @@ def over_ssh_too(tmp, viewer, daemon, shots):
         one.xd('sleep', 2, 'mousemove', 900, 500, 'click', '--repeat', 80, '--delay', 10, 4, 'sleep', '.5')
         one.shot('ssh-top')
         far = two.host_pid()
-        os.kill(far, signal.SIGSTOP)
+        pause(far)
         try:
             one.click(*EARLIER)
             one.click(160, 190)
@@ -526,7 +524,7 @@ def over_ssh_too(tmp, viewer, daemon, shots):
             lines = lambda: [one.ink(500, y, 330, 10) for y in range(190, 700, 10)]
             before = lines()
         finally:
-            os.kill(far, signal.SIGCONT)
+            pause(far, False)
         time.sleep(3)
         one.shot('ssh-late')
         assert lines() == before, 'earlier messages of another session move this one'

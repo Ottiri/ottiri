@@ -84,6 +84,10 @@ pub fn get_sessions_for_project(
     project_path: Option<&str>,
 ) -> Vec<SessionInfo> {
     let mut sessions: Vec<SessionInfo> = vec![];
+    let here = |path: &str| {
+        let name = encode_project_name(path);
+        name == encoded_name || (cfg!(windows) && name.eq_ignore_ascii_case(&encoded_name))
+    };
 
     // Claude sessions live under ~/.claude/projects/<encoded_name>/. A project can be
     // Codex-only (no such directory) — that must not short-circuit the Codex pass below.
@@ -143,7 +147,7 @@ pub fn get_sessions_for_project(
     let codex_names = codex_session_names(ctx);
     for p in codex_rollout_files(ctx) {
         if let Some(s) = parse_codex_session(&p, &codex_names) {
-            if encode_project_name(&s.project_path) == encoded_name {
+            if here(&s.project_path) {
                 sessions.push(s);
             }
         }
@@ -153,7 +157,7 @@ pub fn get_sessions_for_project(
     let cursor_ws = cursor_workspace_map(ctx);
     for dir in cursor_chat_dirs(ctx) {
         if let Some(s) = parse_cursor_session(&dir, &cursor_ws) {
-            if !s.project_path.is_empty() && encode_project_name(&s.project_path) == encoded_name {
+            if !s.project_path.is_empty() && here(&s.project_path) {
                 sessions.push(s);
             }
         }
@@ -163,20 +167,20 @@ pub fn get_sessions_for_project(
     sessions.extend(
         parse_opencode_sessions(ctx)
             .into_iter()
-            .filter(|s| encode_project_name(&s.project_path) == encoded_name),
+            .filter(|s| here(&s.project_path)),
     );
 
     // Antigravity conversations — workspace-scoped by design; match by encoded name.
     sessions.extend(
         parse_antigravity_sessions(ctx)
             .into_iter()
-            .filter(|s| encode_project_name(&s.project_path) == encoded_name),
+            .filter(|s| here(&s.project_path)),
     );
 
     let pi_project_key = project_path.map(crate::pi::project_key);
     sessions.extend(crate::pi::parse_pi_sessions(ctx).into_iter().filter(|s| {
         pi_project_key.as_ref().map_or_else(
-            || encode_project_name(&s.project_path) == encoded_name,
+            || here(&s.project_path),
             |key| crate::pi::project_key(&s.project_path) == *key,
         )
     }));

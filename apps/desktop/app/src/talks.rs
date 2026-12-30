@@ -389,7 +389,7 @@ mod tests {
     use crate::conversation::Thread;
     use ottiri_hostlink::{HostError, HostErrorCode};
     use ottiri_protocol::msg::{ReplyState, ReturnReason};
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     struct Root(PathBuf);
     impl Root {
@@ -460,8 +460,8 @@ mod tests {
         assert_eq!(again.get(&at(2)).unwrap().draft, "for two");
         // It may have arrived: the Host is asked.
         assert_eq!(again.waiting(), [(at(3), vec![id])]);
-        let mode = fs::metadata(root.file()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let access = ottiri_platform::files::access(&root.file()).unwrap();
+        assert!(access.private);
 
         again.tidy(|key| *key == at(2), |_| None);
         again.save().unwrap();

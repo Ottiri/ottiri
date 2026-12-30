@@ -215,7 +215,7 @@ fn write_private_inner(
                 "injected roster commit failure after temp sync",
             ));
         }
-        fs::rename(&tmp, path)
+        ottiri_platform::files::replace(&tmp, path)
     })();
     if r.is_err() {
         let _ = fs::remove_file(&tmp);

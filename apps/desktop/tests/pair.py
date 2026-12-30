@@ -1,10 +1,12 @@
-"""Linux smoke for the real, isolated native pair. Starts its own Xvfb server."""
+"""Smoke for the real, isolated native pair. On Linux it starts its own Xvfb server; elsewhere only
+the start of two windows at once is tested here, and the other tests have the rest."""
 import argparse
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess as sp
+import sys
 import tempfile
 import time
 import uuid
@@ -98,6 +100,29 @@ def managed(root, viewer, daemon, env):
             os.close(owned)
         for p in windows:
             stop(p)
+
+
+def together(root, viewer, daemon):
+    """What `managed` tests, for Windows and the Mac."""
+    from workspace import Desk
+    desk = Desk(root, viewer, daemon, None)
+    windows = []
+    try:
+        for number in (signal.SIGKILL, signal.SIGTERM):
+            windows = [sp.Popen(desk.command, env=desk.env, cwd=root) for _ in range(2)]
+            wait_for(lambda: len(desk.windows()) == 2, 'both workspace windows', *windows, seconds=30)
+            host = desk.host_pid()
+            for window in windows:
+                stop(window)
+            sp.run([*desk.command, 'list'], env=desk.env, timeout=10, check=True)
+            assert desk.host_pid() == host, 'the Host ended with its windows'
+            desk.signal_host(number)
+            assert desk.host_ended(10), 'Host did not stop'
+        print('PASS: concurrent workspace startup, close all windows, Host crash and relaunch')
+    finally:
+        for window in windows:
+            stop(window)
+        desk.close()
 
 
 def user_mode(root, viewer, daemon, env):
@@ -275,8 +300,9 @@ if __name__ == '__main__':
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
     args = parser.parse_args()
-    for tool in ('Xvfb', 'xdotool', 'xclip', 'pi'):
+    linux = sys.platform == 'linux'
+    for tool in ('Xvfb', 'xdotool', 'xclip', 'pi') if linux else ():
         if not shutil.which(tool):
             raise SystemExit(f'Missing {tool}')
-    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve()) as tmp:
-        test(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True))
+    with tempfile.TemporaryDirectory(prefix='o1-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=not linux) as tmp:
+        (test if linux else together)(Path(tmp), args.viewer.resolve(strict=True), args.daemon.resolve(strict=True))

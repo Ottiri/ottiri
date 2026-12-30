@@ -2,8 +2,11 @@
 
 use super::*;
 use proptest::prelude::*;
+#[cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
+// On Windows the shell that runs this belongs to the SSH server.
+#[cfg(unix)]
 proptest! {
     // Each case starts a shell.
     #![proptest_config(ProptestConfig::with_cases(16))]

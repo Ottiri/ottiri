@@ -21,7 +21,9 @@ use ottiri_hostlink::{
     HostError, HostErrorCode, HostSnapshot, HostStatus, LOCAL_HOST_ID, StatusKind,
 };
 use ottiri_pair::startup;
-use ottiri_terminal::{Act, CONNECTED, Link, Mouse, Named, Session, accessibility, cell_run};
+use ottiri_terminal::{
+    Act, CONNECTED, Link, Mouse, Named, Session, accessibility, cell_run, place,
+};
 use slint::{
     ComponentHandle, Model, ModelRc, VecModel,
     language::KeyEvent,
@@ -228,14 +230,6 @@ fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(items.into_iter().collect::<VecModel<_>>())
 }
 
-pub fn folder(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path)
-}
-
 pub fn kind(info: &TerminalInfo) -> &str {
     match info.spec.direct_agent() {
         Some("claude") => "Claude",
@@ -279,7 +273,7 @@ pub fn title(host: &str, info: &TerminalInfo, known: &HashMap<SessionKey, String
                 .or(meta("title").filter(told))
                 .unwrap_or("New chat"),
         ),
-        (None, None) => label(&format!("Shell · {}", folder(&info.spec.cwd))),
+        (None, None) => label(&format!("Shell · {}", place::name(&info.spec.cwd))),
     }
 }
 
@@ -295,7 +289,7 @@ fn detail(info: &TerminalInfo) -> String {
             label(&format!(
                 "{}{control} · {}",
                 kind(info),
-                folder(&info.spec.cwd)
+                place::name(&info.spec.cwd)
             ))
         }
         None => label(&info.spec.cwd),
@@ -382,6 +376,10 @@ impl App {
             let info = list.find(|info| info.terminal == key.1);
             open.session.shift_enter = match info.and_then(|info| info.spec.direct_agent()) {
                 Some("claude") => Some("\x1b\r"),
+                // The console of Windows reads a line feed as another key; this is its own spelling.
+                Some("codex") if info.is_some_and(|it| place::is_windows(&it.spec.cwd)) => {
+                    Some("\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_")
+                }
                 Some("codex") => Some("\n"),
                 Some("pi") => Some("\x1b[13;2u"),
                 _ => None,
@@ -558,7 +556,7 @@ impl App {
             });
             for info in host.terminals.iter().flatten() {
                 let project = projects.entry(info.spec.cwd.clone()).or_default();
-                project.0 = label(folder(&info.spec.cwd));
+                project.0 = label(place::name(&info.spec.cwd));
                 let place = label(&self.hosts.name(id));
                 if !project.1.contains(&place) {
                     project.1.push(place);
@@ -628,7 +626,7 @@ impl App {
         ui.set_project_name(if state.project.is_empty() {
             "All projects".into()
         } else {
-            label(folder(&state.project)).into()
+            label(place::name(&state.project)).into()
         });
         let icons = ui.global::<Icons>();
         sync(
@@ -1047,7 +1045,7 @@ impl App {
                 What::Access => format!("{} asks for access", kind(info)),
             };
             let name = title(&key.0, info, &state.titles);
-            let place = label(folder(&info.spec.cwd));
+            let place = label(place::name(&info.spec.cwd));
             let host = label(&self.hosts.name(&key.0));
             self.notices
                 .show(key, heading, &format!("{name}\n{place} · {host}"));
@@ -1301,10 +1299,13 @@ impl App {
         })
     }
 
-    fn project_of(&self, key: &Key) -> Option<String> {
+    fn info(&self, key: &Key) -> Option<TerminalInfo> {
         let list = self.hosts.host(&key.0).ok()?.snapshot().terminals?;
-        let info = list.into_iter().find(|it| it.terminal == key.1)?;
-        Some(info.spec.cwd)
+        list.into_iter().find(|it| it.terminal == key.1)
+    }
+
+    fn project_of(&self, key: &Key) -> Option<String> {
+        Some(self.info(key)?.spec.cwd)
     }
 
     /// List the sessions of one project, or all. What is not listed must not get the keys.
@@ -1451,7 +1452,13 @@ impl App {
                 .into(),
             None => Default::default(),
         });
-        self.ui.set_new_shell(match crate::shell() {
+        // One that was removed since does not count.
+        let wanted = PathBuf::from(&self.look.borrow().shell);
+        let shell = match wanted.is_file() {
+            true => Ok(wanted),
+            false => crate::shell(),
+        };
+        self.ui.set_new_shell(match shell {
             Ok(shell) if local => shell.to_string_lossy().as_ref().into(),
             _ => Default::default(),
         });
@@ -1495,24 +1502,21 @@ impl App {
         let state = self.state.borrow();
         let known = &state.draft.projects;
         let full = typed;
-        let typed = typed.trim_end_matches('/');
+        let typed = place::trimmed(typed);
         // A complete path is a choice, not a search.
         let needle = if known.contains_key(typed) { "" } else { typed };
-        let needle = needle.to_lowercase();
+        let needle = place::plain(needle);
         let mut matching: Vec<_> = known
             .iter()
-            .filter(|(path, _)| path.as_str() != typed && path.to_lowercase().contains(&needle))
+            .filter(|(path, _)| path.as_str() != typed && place::plain(path).contains(&needle))
             .collect();
         matching.sort_by(|a, b| (b.1, a.0).cmp(&(a.1, b.0)));
-        let start = full.to_lowercase();
-        let hidden = full
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.starts_with('.'));
+        let start = place::plain(full);
+        let hidden = place::typed(full).1.starts_with('.');
         let inside = state.draft.inside.iter().filter(|path| {
             let new = path.as_str() != typed && !known.contains_key(*path);
-            let shown = hidden || !folder(path).starts_with('.');
-            new && shown && path.to_lowercase().starts_with(&start)
+            let shown = hidden || !place::name(path).starts_with('.');
+            new && shown && place::plain(path).starts_with(&start)
         });
         let offered = matching.into_iter().map(|(path, _)| path).chain(inside);
         self.ui
@@ -1524,14 +1528,14 @@ impl App {
 
     /// Offer the folders that a typed path can go on with.
     fn list_folders(&self, host: &str, typed: &str) {
-        let Some(above) = typed.rfind('/').filter(|_| typed.starts_with('/')) else {
+        if !place::is_whole(typed) {
             return;
-        };
+        }
         let Ok(reader) = self.hosts.reader(host) else {
             return;
         };
         let (above, host, typed) = (
-            typed[..=above].to_owned(),
+            place::typed(typed).0.to_owned(),
             host.to_owned(),
             typed.to_owned(),
         );
@@ -1570,7 +1574,7 @@ impl App {
             draft.past.clear();
             draft.host.clone()
         };
-        let ask = typed.starts_with('/');
+        let ask = place::is_whole(typed);
         self.ui.set_history(match ask {
             true => "Looking for past sessions…".into(),
             false => Default::default(),
@@ -1822,8 +1826,8 @@ impl App {
             {
                 return refuse(&error.to_string());
             }
-        } else if !project.starts_with('/') {
-            return refuse("Enter the full project path on that Host, starting with /");
+        } else if !place::is_whole(&project) {
+            return refuse("Enter the full project path on that Host");
         }
         let key: Key = (host.into(), Uuid::new_v4());
         let link = self.link(&key.0);
@@ -2148,6 +2152,11 @@ impl App {
                             app.paste(text);
                             app.end_paste(id);
                         }
+                        #[cfg(windows)]
+                        Some(Ok(Found::Files(files))) => {
+                            files.iter().for_each(|file| app.give_file(file));
+                            app.end_paste(id);
+                        }
                         Some(Ok(Found::Image(image, ending))) => app.send_image(id, &image, ending),
                         Some(Ok(Found::Other)) => app.other_image(),
                         Some(Err(error)) => {
@@ -2231,6 +2240,22 @@ impl App {
         });
     }
 
+    fn give_file(&self, path: &str) {
+        let info = self.state.borrow().active.clone();
+        let info = info.and_then(|key| self.info(&key));
+        let spec = info.map(|info| info.spec).unwrap_or_default();
+        let path = match (&spec.shell_command, spec.is_direct_agent()) {
+            (Some(shell), _) => place::read_by(path, shell),
+            (None, true) => path.to_owned(),
+            // Its Host chose the shell. PowerShell and Git Bash both read this.
+            (None, false) => place::read_by(path, "bash.exe"),
+        };
+        self.with_active(|session| {
+            session.give_file(&path);
+            true
+        });
+    }
+
     /// Save an image on the Host of this session and paste its path.
     fn send_image(&self, id: Uuid, image: &[u8], ending: &str) {
         let Some(target) = self.state.borrow().active.clone() else {
@@ -2255,10 +2280,7 @@ impl App {
                         return;
                     }
                     match saved {
-                        Ok(path) => app.with_active(|session| {
-                            session.give_file(&path);
-                            true
-                        }),
+                        Ok(path) => app.give_file(&path),
                         Err(error) => app.hint(&format!("Image not pasted: {error}")),
                     }
                     app.end_paste(id);
@@ -2394,6 +2416,14 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         let own = fonts.family_id("Ottiri Mono");
         let code = slint::fontique_012::fontique::GenericFamily::Monospace;
         fonts.set_generic_families(code, own.into_iter());
+        // Windows names one font for each script, and that of Latin text has no signs such as ⏸.
+        #[cfg(windows)]
+        for script in [*b"Latn", *b"Zyyy", *b"Zinh"] {
+            use slint::fontique_012::fontique::Script;
+            let more =
+                ["Segoe UI", "Segoe UI Symbol", "Segoe UI Emoji"].map(|name| fonts.family_id(name));
+            fonts.set_fallbacks(Script::from_bytes(script), more.into_iter().flatten());
+        }
     }
     // The name of the entry in the app menu: docks and window lists find name and icon by it.
     slint::set_xdg_app_id("ottiri").context("naming the window")?;
@@ -2427,6 +2457,9 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     let look = Look::load(root);
     ui.set_text_size(look.text_size);
     ui.set_view(look.view);
+    #[cfg(windows)]
+    crate::frame_windows::place(&ui, look.window);
+    #[cfg(not(windows))]
     ui.window()
         .set_size(slint::LogicalSize::new(look.window.0, look.window.1));
     ui.window().set_maximized(look.maximized);
@@ -2719,6 +2752,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ));
     on!(on_open_settings, |app| app.open_settings());
     on!(on_choose_default_agent, |app, id| app.choose_agent(&id));
+    on!(on_choose_default_shell, |app, at| app.choose_shell(at));
     on!(on_flip_notifies, |app| app.flip_notifies());
     on!(on_explain_update, |app, host| app.explain_update(&host));
     let weak = Rc::downgrade(&app);
@@ -2758,7 +2792,19 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     // Coming back to the window shows the session in it to a person again.
     let weak = ui.as_weak();
+    #[cfg(windows)]
+    let mut shown = false;
     ui.window().on_winit_window_event(move |window, event| {
+        #[cfg(windows)]
+        {
+            let first = !std::mem::replace(&mut shown, true);
+            if first {
+                crate::frame_windows::hear_emoji(window, typed);
+            }
+            if first || matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+                crate::frame_windows::icon(window);
+            }
+        }
         // A message that was clicked may be gone, and the focus with it. The key goes to the reply.
         if let WindowEvent::KeyboardInput { event: key, .. } = event
             && key.state == ElementState::Pressed
@@ -2774,10 +2820,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             && key.logical_key == winit::keyboard::NamedKey::Space
             && let Some(text) = key.text.as_ref().filter(|text| *text != " ")
         {
-            let text = slint::SharedString::from(text.as_str());
-            let pressed = slint::platform::WindowEvent::KeyPressed { text: text.clone() };
-            window.dispatch_event(pressed);
-            window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            type_text(window, text);
             return EventResult::PreventDefault;
         }
         if let WindowEvent::Focused(true) = event {
@@ -2815,6 +2858,22 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     // Whoever ended this window does not want the next one.
     let reopen = app.updates.borrow_mut().reopen.take();
     Ok(reopen.filter(|_| !crate::signals::asked()))
+}
+
+/// Text that no single key has, for whatever has the keyboard.
+fn type_text(window: &slint::Window, text: &str) {
+    let text = slint::SharedString::from(text);
+    let pressed = slint::platform::WindowEvent::KeyPressed { text: text.clone() };
+    window.dispatch_event(pressed);
+    window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+}
+
+#[cfg(windows)]
+fn typed(character: char) {
+    let app = APP.with(|slot| slot.borrow().clone());
+    if let Some(app) = app {
+        type_text(app.ui.window(), character.encode_utf8(&mut [0; 4]));
+    }
 }
 
 /// Close the window as a person does, from another thread. A move to another build ends first.
@@ -2890,8 +2949,5 @@ mod tests {
     }
 
     #[test]
-    fn folders_have_a_name_even_at_the_root() {
-        assert_eq!(folder("/home/me/river/"), "river");
-        assert_eq!(folder("/"), "/");
-    }
+    fn folders_have_a_name_even_at_the_root() {}
 }

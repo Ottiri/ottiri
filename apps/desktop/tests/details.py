@@ -7,17 +7,23 @@ import tempfile
 import time
 
 from pair import stop, wait_for
-from workspace import MAC, Desk, cell, folders
+from workspace import LINUX, MAC, WINDOWS, Desk, cell, folders
 
 SIZES = '''import os, signal, time
+last = None
 def note(*_):
+    global last
     size = os.get_terminal_size()
-    open('sizes', 'a').write(f'{size.columns}x{size.lines}\\n')
-signal.signal(signal.SIGWINCH, note)
-note()
+    if size != last:
+        open('sizes', 'a').write(f'{size.columns}x{size.lines}\\n')
+    last = size
+if hasattr(signal, 'SIGWINCH'):
+    signal.signal(signal.SIGWINCH, note)
 end = time.time() + 60
 while time.time() < end and not os.path.exists('enough'):
-    time.sleep(.1)
+    # Windows tells a program nothing about its size.
+    note()
+    time.sleep(.01)
 '''
 
 
@@ -88,7 +94,7 @@ def details(desk):
 
     if MAC:
         reader(desk)
-    else:
+    elif LINUX:
         accents(desk, river)
 
     # A prompt that a narrow pane would wrap. Every line must survive new windows.
@@ -109,7 +115,7 @@ def details(desk):
     assert text.strip() == ','.join(map(str, range(1, 101))), text
     desk.xd('key', 'Return')
     (river/'sizes.py').write_text(SIZES)
-    desk.submit('clear; python3 sizes.py')
+    desk.submit('clear; ' + ('python' if WINDOWS else 'python3') + ' sizes.py')
     wait_for((river/'sizes').exists, 'the first size', desk.window)
     reopen(desk)
     sizes = (river/'sizes').read_text().split()
@@ -125,6 +131,9 @@ def details(desk):
     desk.xd('windowsize', '--sync', window, 1440, 900)
     time.sleep(.5)
     print('PASS a new window has the size of the one before')
+
+    if WINDOWS:  # There `exec` makes another process.
+        river_shell = desk.shell()
 
     # A mistyped folder: the dialog says so and keeps what was typed.
     before = len(desk.listing())
@@ -194,7 +203,7 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='od-', dir=Path('/tmp').resolve()) as tmp:
+    with tempfile.TemporaryDirectory(prefix='od-', dir=Path('/tmp').resolve(), ignore_cleanup_errors=WINDOWS) as tmp:
         desk = Desk(Path(tmp), args.viewer.resolve(), args.daemon.resolve(), args.shots)
         try:
             details(desk)
