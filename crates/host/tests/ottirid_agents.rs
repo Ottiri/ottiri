@@ -55,7 +55,7 @@ fn agent(tools: &Path, version: &str) {
     fs::rename(file, tools.join("codex")).unwrap();
 }
 
-fn serve(h: &TestHome, tools: &Path) -> (std::process::Child, DaemonGuard, Client) {
+fn serve(h: &TestHome, tools: &Path) -> (DaemonGuard, Client) {
     let mut command = Command::new(bin());
     command.arg("--profile").arg(&h.profile().root).arg("serve");
     command
@@ -66,14 +66,16 @@ fn serve(h: &TestHome, tools: &Path) -> (std::process::Child, DaemonGuard, Clien
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let child = command.spawn().unwrap();
+    let mut child = command.spawn().unwrap();
+    // Ended but not waited for, it would look alive to the guard on a Mac.
+    std::thread::spawn(move || child.wait());
     let host = DaemonGuard::new(h);
     until("the Host", || {
         std::os::unix::net::UnixStream::connect(h.paths().socket).ok()
     });
     let mut c = Client::connect(&h.paths().socket);
     c.hello(range(1, 1));
-    (child, host, c)
+    (host, c)
 }
 
 /// Codex in the answer of `agent_updates_info`, once this Host has looked.
@@ -112,7 +114,7 @@ fn an_update_that_a_person_does_not_want_waits_for_them() {
             kept.to_string(),
         )
         .unwrap();
-        let (mut child, host, mut c) = serve(&h, &tools);
+        let (host, mut c) = serve(&h, &tools);
         // It looks again when asked, and only looks.
         c.call("agent_updates_now", json!({})).unwrap();
         let seen = until("a look", || codex(&mut c));
@@ -127,7 +129,6 @@ fn an_update_that_a_person_does_not_want_waits_for_them() {
         let seen = until("the update", || codex(&mut c).filter(|_| ran.exists()));
         assert_eq!(seen["version"], "1.1.0", "{on}");
         drop(host);
-        let _ = child.wait();
     }
 }
 
@@ -137,7 +138,7 @@ fn a_person_decides_how_an_agent_is_updated_and_open_sessions_go_on() {
     let tools = h.root().join("tools");
     fs::create_dir(&tools).unwrap();
     agent(&tools, "1.0.0");
-    let (mut child, host, mut c) = serve(&h, &tools);
+    let (host, mut c) = serve(&h, &tools);
 
     let codex = |info: Value| {
         info["agents"]
@@ -234,13 +235,11 @@ os.rename({:?}, {:?})
     c.call("agent_updates_set", json!({ "on": false })).unwrap();
     // It starts again with what was set.
     drop(host);
-    let _ = child.wait();
-    let (mut child, host, mut c) = serve(&h, &tools);
+    let (host, mut c) = serve(&h, &tools);
     c.call("agent_updates_now", json!({})).unwrap();
     let seen = until("a look", || self::codex(&mut c));
     assert_eq!(seen["commands"].as_array().map(Vec::len), Some(1));
     let info = c.call("agent_updates_info", json!({})).unwrap();
     assert_eq!(info["on"], false);
     drop(host);
-    let _ = child.wait();
 }
