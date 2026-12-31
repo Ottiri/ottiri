@@ -320,6 +320,15 @@ fn in_project(terminal: Uuid, id: Value) -> ClientMsg {
     }
 }
 
+/// A session whose Terminal just closed can be opened again once its program has ended.
+fn until_open(desk: &mut Client, open: ClientMsg) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while let Err(e) = desk.request(&open) {
+        assert!(e.contains("still closing") && Instant::now() < end, "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The folder suggests the Project and a person decides, on a computer or a phone: two sessions
 /// in one folder can have different ones. The choice outlives a restart and comes back when the
 /// session is resumed, and every device hears that the list of Projects changed.
@@ -405,7 +414,7 @@ fn a_session_keeps_the_project_a_person_chose() {
         .unwrap();
     let again = Uuid::new_v4();
     desk.terminals_where(|l| l.iter().all(|it| it.terminal != chosen));
-    e.desk.open(again, resume.clone());
+    until_open(&mut e.desk, open_msg(again, resume.clone()));
     let list = desk.terminals_where(|l| l.iter().any(|it| it.terminal == again));
     assert_eq!(of(&list, again).as_deref(), Some("one"));
 
@@ -418,7 +427,7 @@ fn a_session_keeps_the_project_a_person_chose() {
     if let ClientMsg::TermOpen { spec } = &mut open {
         spec.meta.insert("project".into(), json!(""));
     }
-    e.desk.request(&open).unwrap();
+    until_open(&mut e.desk, open);
     let list = desk.terminals_where(|l| l.iter().any(|it| it.terminal == last));
     assert_eq!(of(&list, last), None);
 }
