@@ -1714,7 +1714,14 @@ impl Ops<'_> {
                 save_uncertain: false,
             });
         }
-        super::conn::close_listed(self.d, &mut reg, t)
+        if t.persistent() {
+            return Err(err(
+                ErrorCode::PersonOnly,
+                "this Terminal is marked as persistent: only a person can end it, or remove the \
+                 mark, in the Ottiri app",
+            ));
+        }
+        super::conn::close_listed(self.d, &mut reg, t, false)
             .map_err(|e| err(ErrorCode::SaveFailed, e))?;
         to_value(Closed {
             closed: true,

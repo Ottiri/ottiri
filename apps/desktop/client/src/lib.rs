@@ -189,6 +189,13 @@ impl Client {
         Ok(())
     }
 
+    /// The same for one that is marked as persistent. Only a person may ask for it.
+    pub fn end_persistent(&mut self, id: Uuid) -> Result<()> {
+        let end = ClientMsg::TermEndPersistent { terminal: id };
+        self.request(end, "term.end-persistent")?;
+        Ok(())
+    }
+
     /// Consume this connection and attach it exclusively to terminal `id`.
     ///
     /// The attach response is completed before return. The first reader event is the current

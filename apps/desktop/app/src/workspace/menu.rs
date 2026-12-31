@@ -1,6 +1,7 @@
 //! The menu of a session or a Host. It stays with the one it was opened for, also when rows move
 //! or another session is on the screen, and shows what can be done with it now.
 use super::*;
+use ottiri_protocol::cap::TERM_PERSISTENT;
 
 fn entry(deed: Deed, icon: &str, text: &str, enabled: bool) -> MenuEntry {
     MenuEntry {
@@ -11,6 +12,12 @@ fn entry(deed: Deed, icon: &str, text: &str, enabled: bool) -> MenuEntry {
         danger: matches!(deed, Deed::End | Deed::Disconnect | Deed::Leave),
         ..Default::default()
     }
+}
+
+/// Whether the Host knows persistent sessions.
+fn keeps(host: &HostSnapshot) -> bool {
+    let mut can = host.status.daemon_capabilities.iter();
+    can.any(|it| it == TERM_PERSISTENT)
 }
 
 /// What the menu offers for `id` on `host`. Nothing once it is gone. `short`: beside the title,
@@ -30,6 +37,13 @@ fn of_session(icons: &Icons, host: &HostSnapshot, id: Uuid, short: bool) -> Vec<
             online,
         ));
         rows.push(entry(Deed::Access, &icons.get_link(), "Access", online));
+    }
+    if keeps(host) {
+        let text = "Persistent: ask before closing";
+        rows.push(MenuEntry {
+            marked: persistent(&info.meta),
+            ..entry(Deed::Persist, &icons.get_pin(), text, online)
+        });
     }
     let end = match info.exit_code {
         Some(_) => "Remove",
@@ -117,6 +131,10 @@ impl App {
             None => ui.get_session_title(),
         });
         ui.set_about_ended(info.is_some_and(|info| info.exit_code.is_some()));
+        // A Host that does not know the mark ends it like every other session.
+        let kept = host.is_some_and(keeps) && info.is_some_and(|info| persistent(&info.meta));
+        ui.set_about_persistent(kept);
+        ui.set_about_host(self.in_a_sentence(&key.0).into());
         self.state.borrow_mut().about = Some(key);
         true
     }

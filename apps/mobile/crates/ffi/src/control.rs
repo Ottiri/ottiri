@@ -256,18 +256,47 @@ async fn apply_inner(
 }
 
 /// Closes Terminal `id` of Host `host` (removes it when it already ended), on session
-/// `epoch` of the Host only.
+/// `epoch` of the Host only. `persistent`: the user confirmed that also a persistent one ends.
 pub(crate) async fn close_terminal(
     core: Arc<Core>,
     host: String,
     id: String,
+    persistent: bool,
     epoch: u64,
 ) -> Result<(), FfiError> {
     let terminal = terminal_id(&id)?;
-    // No feature gates Close (`term` is every Daemon's).
-    let t = request::target_checked(&core, &host, &[], |h| fence(h, epoch, &id, false))?;
-    t.call(&ClientMsg::TermClose { terminal }, CLOSE_TIMEOUT)
-        .await?;
+    // No feature gates the usual Close (`term` is every Daemon's).
+    let (msg, needs): (_, &[&str]) = match persistent {
+        true => (
+            ClientMsg::TermEndPersistent { terminal },
+            &[cap::TERM_PERSISTENT],
+        ),
+        false => (ClientMsg::TermClose { terminal }, &[]),
+    };
+    let t = request::target_checked(&core, &host, needs, |h| fence(h, epoch, &id, false))?;
+    t.call(&msg, CLOSE_TIMEOUT).await?;
+    Ok(())
+}
+
+/// Marks Terminal `id` of Host `host` as persistent, or removes the mark, on session `epoch`
+/// of the Host only.
+pub(crate) async fn persist_terminal(
+    core: Arc<Core>,
+    host: String,
+    id: String,
+    on: bool,
+    epoch: u64,
+) -> Result<(), FfiError> {
+    let terminal = terminal_id(&id)?;
+    let key = ottiri_protocol::terminal_meta::PERSISTENT_KEY;
+    let msg = ClientMsg::TermUpdate {
+        terminal,
+        session_id: None,
+        meta: Some([(key.to_owned(), on.into())].into_iter().collect()),
+    };
+    let needs = &[cap::TERM_PERSISTENT];
+    let t = request::target_checked(&core, &host, needs, |h| fence(h, epoch, &id, false))?;
+    t.call(&msg, crate::rename::RENAME_TIMEOUT).await?;
     Ok(())
 }
 

@@ -70,7 +70,7 @@ apps/desktop/macos/pack.sh FOLDER TARGET && apps/desktop/macos/image.sh TARGET T
 "$pair/ottiri" --profile "$profile" list
 "$pair/ottiri" --profile "$profile" new "$PWD" /bin/bash
 "$pair/ottiri" --profile "$profile" attach UUID
-"$pair/ottiri" --profile "$profile" end UUID
+"$pair/ottiri" --profile "$profile" end UUID      # --persistent: also one that is marked as persistent
 ```
 
 These commands never start a Host. If `new` is interrupted, look for its UUID in `list` before you open another session. `dismiss UUID` removes the note about an interrupted `new`.

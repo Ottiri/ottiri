@@ -383,6 +383,7 @@ function terminal(t: TerminalView): Terminal {
     cwd: t.cwd,
     title: t.title,
     customTitle: t.customTitle,
+    persistent: t.persistent,
     projectName: t.projectName,
     agentStatus: t.agentStatus === undefined ? undefined : agentStates[t.agentStatus],
     statusAtMs: num(t.statusAtMs),
@@ -1269,8 +1270,10 @@ export function createNativeRingClient(): RingClient {
         },
       };
     },
-    closeTerminal: (hostKey, terminalId, sessionEpoch) =>
-      guarded(() => h().closeTerminal(hostKey, terminalId, epochArg(sessionEpoch))),
+    closeTerminal: (hostKey, terminalId, sessionEpoch, persistent = false) =>
+      guarded(() => h().closeTerminal(hostKey, terminalId, persistent, epochArg(sessionEpoch))),
+    persistTerminal: (hostKey, terminalId, on, sessionEpoch) =>
+      guarded(() => h().persistTerminal(hostKey, terminalId, on, epochArg(sessionEpoch))),
     relaunch: (hostKey, terminalId, skip, sessionEpoch) =>
       guarded(() => h().relaunchTerminal(hostKey, terminalId, skip, epochArg(sessionEpoch))),
     checkTerminalName: (text) => nameCheck(() => ffiCheckTerminalName(text)),

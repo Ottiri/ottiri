@@ -311,6 +311,140 @@ fn rights_survive_relaunch_and_restart() {
     assert_eq!(e.listed(b, |r| r.control), before.1);
 }
 
+/// Whatever asks, a persistent Terminal, running or ended, goes only after a person confirmed
+/// exactly that. The mark is a person's too, and outlives a relaunch and a restart.
+#[test]
+fn a_persistent_terminal_ends_only_when_a_person_confirms_it() {
+    let mut e = env();
+    let (caller, runs, ended) = (e.claude(), e.claude_session(), e.shell());
+    let mark = |terminal: Uuid, on: Value| ClientMsg::TermUpdate {
+        terminal,
+        session_id: None,
+        meta: json!({ "persistent": on }).as_object().cloned(),
+    };
+    let listed = |e: &mut Env, t: Uuid| {
+        let list = Client::in_process_raw(&e.srv, Role::Desktop)
+            .hello(range(1, 1))
+            .1;
+        let info = list.into_iter().find(|it| it.terminal == t);
+        info.map(|it| ottiri_protocol::terminal_meta::persistent(&it.meta))
+    };
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    phone.request(&mark(runs, json!(true))).unwrap();
+    e.desk.request(&mark(ended, json!(true))).unwrap();
+    assert!(e.desk.request(&mark(runs, json!("yes"))).is_err());
+    let mut open = open_msg(Uuid::new_v4(), sh_spec(&e.cwd));
+    if let ClientMsg::TermOpen { spec } = &mut open {
+        spec.meta.insert("persistent".into(), json!(true));
+    }
+    assert!(e.desk.request(&open).is_err());
+    e.desk
+        .request(&ClientMsg::TermUpdate {
+            terminal: runs,
+            session_id: None,
+            meta: json!({ "customTitle": "Stays" }).as_object().cloned(),
+        })
+        .unwrap();
+
+    let relaunch = ClientMsg::TermRelaunch {
+        terminal: runs,
+        skip_permissions: Some(true),
+        startup_parameters: None,
+    };
+    e.desk.request(&relaunch).unwrap();
+    let Env { desk, srv, h, .. } = e;
+    drop((desk, phone));
+    srv.shutdown();
+    let mut e = env_in(h);
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+
+    e.desk.attach(ended);
+    e.desk.input(ended, "exit\n");
+    e.desk.terminals_where(|l| {
+        l.iter()
+            .any(|i| i.terminal == ended && i.exit_code.is_some())
+    });
+
+    let list = Client::in_process_raw(&e.srv, Role::Desktop)
+        .hello(range(1, 1))
+        .1;
+    let pid = list.iter().find(|i| i.terminal == caller).unwrap().pid;
+    let mut inside = Client::over(
+        e.srv
+            .connect_in_process_from(Role::Desktop, pid.unwrap())
+            .unwrap(),
+    );
+    inside.hello(range(1, 1));
+    for terminal in [runs, ended] {
+        for msg in [
+            mark(terminal, Value::Null),
+            ClientMsg::TermEndPersistent { terminal },
+        ] {
+            let said = inside.request(&msg).unwrap_err();
+            assert_eq!(code(&said), "person_only", "{said}");
+        }
+        // What an older app sends, and one that did not see the mark yet.
+        let close = ClientMsg::TermClose { terminal };
+        let mut all = vec![&mut inside, &mut e.desk];
+        if terminal == runs {
+            all.push(&mut phone);
+        }
+        for client in all {
+            let said = client.request(&close).unwrap_err();
+            assert_eq!(said, ottiri_protocol::msg::PERSISTENT);
+        }
+        assert_eq!(listed(&mut e, terminal), Some(true));
+    }
+
+    phone
+        .request(&ClientMsg::TermEndPersistent { terminal: runs })
+        .unwrap();
+    // Without the mark it closes like every other one.
+    e.desk.request(&mark(ended, json!(false))).unwrap();
+    assert_eq!(listed(&mut e, ended), Some(false));
+    e.desk
+        .request(&ClientMsg::TermClose { terminal: ended })
+        .unwrap();
+    e.desk
+        .terminals_where(|l| l.iter().all(|i| ![runs, ended].contains(&i.terminal)));
+}
+
+/// Its folder can be on a disk that is not there yet when the Host starts.
+#[test]
+fn a_persistent_terminal_that_cannot_start_stays_listed_until_it_can() {
+    let mut e = env();
+    let folder = e.cwd.parent().unwrap().join("away");
+    let hidden = folder.with_extension("hidden");
+    std::fs::create_dir(&folder).unwrap();
+    let t = Uuid::new_v4();
+    e.desk.open(t, sh_spec(&folder));
+    let meta = json!({ "persistent": true }).as_object().cloned();
+    e.desk
+        .request(&ClientMsg::TermUpdate {
+            terminal: t,
+            session_id: None,
+            meta,
+        })
+        .unwrap();
+    for there in [false, false, true] {
+        let Env { desk, srv, h, .. } = e;
+        drop(desk);
+        srv.shutdown();
+        if there {
+            std::fs::rename(&hidden, &folder).unwrap();
+        } else if folder.exists() {
+            std::fs::rename(&folder, &hidden).unwrap();
+        }
+        e = env_in(h);
+        let list = Client::in_process_raw(&e.srv, Role::Desktop)
+            .hello(range(1, 1))
+            .1;
+        let info = list.iter().find(|i| i.terminal == t).unwrap();
+        assert_eq!(info.exit_code.is_none(), there);
+        assert!(ottiri_protocol::terminal_meta::persistent(&info.meta));
+    }
+}
+
 fn persisted(t: Uuid, spec: LaunchSpec, rights: TerminalRights) -> PersistedTerminal {
     PersistedTerminal {
         terminal: t,

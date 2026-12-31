@@ -105,6 +105,10 @@ impl HostAccess {
     pub fn term_close(&self, terminal: Uuid, w: Waiter) {
         delegate!(self, term_close, terminal, w)
     }
+    /// End it although it is persistent: a person confirmed exactly that.
+    pub fn term_end_persistent(&self, terminal: Uuid, w: Waiter) {
+        delegate!(self, term_end_persistent, terminal, w)
+    }
     /// Stop the agent's turn ([`HostHandle::term_stop`]).
     pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
         delegate!(self, term_stop, terminal, status_at_ms, w)

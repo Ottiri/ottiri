@@ -44,6 +44,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM,
     cap::TERM_CUSTOM_TITLE,
     cap::TERM_CUSTOM_TITLE_MOBILE,
+    cap::TERM_PERSISTENT,
     cap::TERM_COMPLETION_ATTENTION,
     cap::TERM_ATTENDED,
     cap::TERM_OPEN_URL,
@@ -132,6 +133,11 @@ pub mod cap {
     /// errors and the resulting `terminals` broadcast are those of [`TERM_CUSTOM_TITLE`]. Any
     /// other `term.update` from a Mobile, and one for a Terminal it does not see, is refused.
     pub const TERM_CUSTOM_TITLE_MOBILE: &str = "term.custom-title.mobile";
+    /// A Terminal can be marked as persistent (`term.update` with
+    /// [`crate::terminal_meta::PERSISTENT_KEY`], alone from a Mobile). `term.close` is refused
+    /// for it with [`crate::msg::PERSISTENT`]; `term.end-persistent` ends it. Only a person
+    /// can set or remove the mark and end such a Terminal.
+    pub const TERM_PERSISTENT: &str = "term.persistent";
     /// `term.relaunch`.
     pub const TERM_RELAUNCH: &str = "term.relaunch";
     /// `TerminalInfo.agentStatus`.

@@ -949,6 +949,7 @@ mod tests {
             cwd: "/p".into(),
             title: None,
             custom_title: None,
+            persistent: false,
             project_name: None,
             agent_status: None,
             status_at_ms: None,

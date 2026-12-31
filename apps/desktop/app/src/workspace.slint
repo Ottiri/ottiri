@@ -31,6 +31,8 @@ export struct TreeRow {
     selected: bool,
     // Of a Host: its sessions are not shown.
     folded: bool,
+    // Of a session: ending it needs its own confirmation.
+    persistent: bool,
 }
 
 // A Host that a new session can start on.
@@ -67,6 +69,7 @@ export component Workspace inherits Window {
     in property <string> session-title;
     // It runs an older agent than a new session would, in a sentence.
     in property <string> session-older;
+    in property <bool> session-persistent;
     in property <string> session-path;
     in property <string> session-kind;
     in property <string> session-host;
@@ -295,7 +298,7 @@ export component Workspace inherits Window {
     // The open session's program ended. Nothing stops when it is removed.
     in property <bool> session-ended;
     function start-ending(host: string, id: string) {
-        if root.aim(host, id) { if root.about-ended { root.end-session(); root.focus-terminal(); } else { root.ending = true; } }
+        if root.aim(host, id) { if root.about-persistent { root.ending-persistent = true; } else if root.about-ended { root.end-session(); root.focus-terminal(); } else { root.ending = true; } }
     }
     function start-renaming(host: string, id: string) { if root.aim(host, id) { root.renaming = true; } }
     function start-options(host: string, id: string) { if root.aim(host, id) && root.look-at-options() { root.changing = true; } }
@@ -407,7 +410,8 @@ export component Workspace inherits Window {
     changed talk-asked => { if root.view == 2 && root.conversing { root.settle-focus(); } }
     changed asked => { if root.view == 1 && !root.dialog-open { shortcuts.focus(); } }
     private property <bool> ending;
-    out property <bool> dialog-open: root.creating || root.ending || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project;
+    private property <bool> ending-persistent;
+    out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project;
 
     callback select(string, string);
     callback step(int);
@@ -421,6 +425,12 @@ export component Workspace inherits Window {
     callback aim(string, string) -> bool;
     in property <string> about-title;
     in property <bool> about-ended;
+    in property <bool> about-persistent;
+    in property <string> about-host;
+    callback persist-session(bool);
+    callback end-persistent-session();
+    // It was marked after the usual question, so the Host refused.
+    public function ask-persistent() -> bool { if root.dialog-open { return false; } root.ending-persistent = true; return true; }
     callback rename-session(string);
     callback end-session();
     private property <bool> choosing-project;
@@ -465,6 +475,7 @@ export component Workspace inherits Window {
             if root.menu-id == root.session-id { if !root.access-docked { root.toggle-access(); } }
             else { root.review(root.menu-host, root.menu-id); }
         }
+        if deed == Deed.persist && root.aim(root.menu-host, root.menu-id) { root.persist-session(!root.about-persistent); }
         if deed == Deed.end { root.start-ending(root.menu-host, root.menu-id); }
         if deed == Deed.create { if root.in-settings { root.leave-dialog(); } root.new-host = root.menu-host; root.open-create(); }
         if deed == Deed.revive { root.revive(root.menu-host); }
@@ -489,7 +500,7 @@ export component Workspace inherits Window {
     function start-settings(page: Page) { root.host-error = ""; root.settings-page = page; root.settings-sub = Sub.list; root.open-settings(); root.in-settings = true; }
     function open-create() { if root.can-create { root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
     function start-search() { root.open-search(); root.searching = true; }
-    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.renaming = false; root.changing = false; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
+    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.ending-persistent = false; root.renaming = false; root.changing = false; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
 
     shortcuts := FocusScope {
         capture-key-pressed(event) => {
@@ -671,10 +682,11 @@ export component Workspace inherits Window {
                         y: 1px; height: parent.height - 2px; border-radius: 7px; clip: true;
                         background: row.selected ? #243e38 : row-touch.has-hover ? Theme.raised : transparent;
                         accessible-role: list-item;
-                        accessible-label: row.title + ", " + row.detail + ", " + row.state;
+                        accessible-label: row.title + (row.persistent ? ", persistent, " : ", ") + row.detail + ", " + row.state;
                         if row.selected: Rectangle { x: 0; width: 3px; background: Theme.mint; }
                         Icon { x: 14px; y: 10px; commands: Icons.terminal; tint: Theme.tone(row.tone); }
-                        Text { x: 39px; y: 8px; width: parent.width - 49px; text: row.title; color: row.selected ? #dcfff2 : Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                        row-title := Text { x: 39px; y: 8px; width: min(self.preferred-width, parent.width - 49px - (row.persistent ? 19px : 0px)); text: row.title; color: row.selected ? #dcfff2 : Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                        if row.persistent: Icon { x: row-title.x + row-title.width + 6px; y: 10px; commands: Icons.pin; tint: Theme.muted; size: 13px; }
                         HorizontalLayout {
                             x: 39px; y: 29px; width: parent.width - 49px; height: 18px; spacing: 8px;
                             Text { text: row.detail; color: row.selected ? #c3d6cf : Theme.muted; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; }
@@ -726,7 +738,8 @@ export component Workspace inherits Window {
                 x: 0; y: 0; height: root.has-session ? 40px : 0px; visible: root.has-session; background: #141d1e; clip: true;
                 private property <length> start: self.tight ? 18px : 48px;
                 private property <length> gap: 8px;
-                private property <length> more-room: more.width + 2 * self.gap;
+                private property <length> pin-room: root.session-persistent ? 21px : 0px;
+                private property <length> more-room: more.width + 2 * self.gap + self.pin-room;
                 // What is always there, with the warnings in their short form.
                 private property <length> fixed: self.start + self.beside;
                 private property <length> beside: self.more-room + 6px + 14px + (root.can-converse ? kinds.width + 12px : 0px);
@@ -763,11 +776,12 @@ export component Workspace inherits Window {
                     text: root.session-title; color: Theme.fg; font-size: 15px; font-weight: 700; letter-spacing: -0.2px; overflow: elide; vertical-alignment: center;
                     name-touch := TouchArea { double-clicked => { if !root.offline { root.start-renaming(root.session-host-id, root.session-id); } } }
                 }
+                if root.session-persistent: Icon { x: name-text.x + name-text.width + bar.gap; y: 12px; commands: Icons.pin; tint: Theme.muted; size: 15px; }
                 more := Rectangle {
-                    x: name-text.x + name-text.width + bar.gap; y: 7px; width: 30px; height: 26px; border-radius: 7px;
+                    x: name-text.x + name-text.width + bar.gap + bar.pin-room; y: 7px; width: 30px; height: 26px; border-radius: 7px;
                     border-width: tools.at-more ? 1px : 0px; border-color: Theme.mint;
                     background: more-touch.has-hover ? Theme.raised : transparent;
-                    accessible-role: button; accessible-label: "Rename or end this session";
+                    accessible-role: button; accessible-label: root.session-persistent ? "Rename or end this session. It is persistent" : "Rename or end this session";
                     accessible-action-default => { root.show-title-menu(); }
                     for dot in 3: Rectangle { x: 7px + dot * 6px; width: 4px; height: 4px; border-radius: 2px; background: more-touch.has-hover || tools.at-more ? Theme.fg : Theme.muted; }
                     more-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-title-menu(); } }
@@ -1018,6 +1032,7 @@ export component Workspace inherits Window {
                     padding: 9px; padding-left: 12px; padding-right: 12px; spacing: 4px;
                     told-title := Text { text: root.session-title; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
                     told-place := Text { text: root.session-kind + " · " + root.session-host + " · " + root.session-state; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    if root.session-persistent: Text { text: "Persistent: asks before it is closed"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                     if root.session-older != "": Text { text: root.session-older; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                     told-path := Text { text: root.session-path; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
                 }
@@ -1272,9 +1287,22 @@ export component Workspace inherits Window {
             Action { text: "End session"; primary: true; danger: true; clicked => { root.end-session(); root.leave-dialog(); } }
         }
     }
+    // Not the usual question: a click out of habit must not end it.
+    if root.ending-persistent: Dialog {
+        width: root.width; height: root.height; title: root.about-ended ? "Remove a persistent session?" : "End a persistent session?"; click-away: true;
+        dismiss => { root.leave-dialog(); }
+        init => { keep.focus(); }
+        Text { text: root.about-title; color: Theme.fg; font-weight: 600; overflow: elide; }
+        Text { text: "It is on " + root.about-host + " and marked as persistent. " + (root.about-ended ? "It leaves the list, for every connected device." : "Its programs stop, for every connected device."); color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+        sure := Check { text: root.about-ended ? "Remove it anyway" : "End it anyway"; warns: true; }
+        Buttons {
+            keep := Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
+            Action { text: root.about-ended ? "Remove" : "End session"; primary: true; danger: true; enabled: sure.checked; clicked => { root.end-persistent-session(); root.leave-dialog(); } }
+        }
+    }
     // In front of everything, also of Settings.
     if root.menu-open: Menu {
-        width: root.width; height: root.height; rows: root.menu-rows; at-x: root.menu-x; at-y: root.menu-y;
+        width: root.width; height: root.height; wide: 248px; rows: root.menu-rows; at-x: root.menu-x; at-y: root.menu-y;
         chosen(entry) => { root.do-in-menu(entry.deed); }
         dismiss => { root.close-menu(); }
     }

@@ -103,6 +103,10 @@ pub enum ClientMsg {
     },
     #[serde(rename = "term.close")]
     TermClose { terminal: Uuid },
+    /// End a Terminal after a person confirmed that a persistent one may end (capability
+    /// `term.persistent`). It also ends one whose mark was removed meanwhile.
+    #[serde(rename = "term.end-persistent")]
+    TermEndPersistent { terminal: Uuid },
     /// Patch metadata; null removes a key. Reserved `customTitle` is validated and durably
     /// saved, including equal-value retries. It is refused on `term.open`. A Mobile may send
     /// only a rename or clear of a Terminal it sees (no session id, `meta` exactly
@@ -559,6 +563,10 @@ pub const SUBMIT_STUCK: &str = "terminal input is stuck";
 /// its log): the paste may have reached the agent but Enter was not typed. Never an answer.
 pub const SUBMIT_UNCONFIRMED: &str = "reply pasted but not submitted";
 
+/// The answer to `term.close` for a persistent Terminal. A client that does not know the mark
+/// shows it as it is.
+pub const PERSISTENT: &str =
+    "this session is marked as persistent; a person has to confirm that it may end, in an up-to-date Ottiri";
 /// The refusal of a `term.open` that resumes an agent session another listed Terminal runs
 /// (capability `term.open-existing`): the client did not set `adoptExisting`, it may not see
 /// that Terminal, or the open carries a first message. Nothing was started. A client that may
@@ -1089,6 +1097,7 @@ const CLIENT_TYPES: &[&str] = &[
     "term.attended",
     "term.resize",
     "term.close",
+    "term.end-persistent",
     "term.update",
     "term.relaunch",
     "daemon.upgrade",

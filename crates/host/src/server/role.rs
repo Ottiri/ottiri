@@ -74,6 +74,7 @@ pub(crate) fn msg_name(msg: &ClientMsg) -> &'static str {
         ClientMsg::TermAttended { .. } => "term.attended",
         ClientMsg::TermResize { .. } => "term.resize",
         ClientMsg::TermClose { .. } => "term.close",
+        ClientMsg::TermEndPersistent { .. } => "term.end-persistent",
         ClientMsg::TermUpdate { .. } => "term.update",
         ClientMsg::TermRelaunch { .. } => "term.relaunch",
         ClientMsg::TermEvent { .. } => "term.event",
@@ -292,13 +293,18 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         | ClientMsg::TermInput { .. }
         | ClientMsg::TermResize { .. }
         | ClientMsg::TermClose { .. }
+        | ClientMsg::TermEndPersistent { .. }
         | ClientMsg::TermRelaunch { .. } => Ok(()),
         // Otherwise Desktop bookkeeping: a session id set here would reach a later Relaunch.
-        // A Mobile may only rename or clear the name (`customTitle` alone); the Terminal is
+        // A Mobile may only rename or clear the name (`customTitle` alone), or set or remove
+        // the persistent mark (alone too); the Terminal is
         // judged in `listed` under the update's lock, and the name like a Desktop's.
         ClientMsg::TermUpdate {
             session_id, meta, ..
         } if ottiri_protocol::terminal_meta::is_mobile_custom_title_update(
+            session_id.as_deref(),
+            meta.as_ref(),
+        ) || ottiri_protocol::terminal_meta::is_mobile_persistent_update(
             session_id.as_deref(),
             meta.as_ref(),
         ) =>
@@ -682,6 +688,7 @@ pub(crate) mod tests {
                 rows: 24,
             },
             ClientMsg::TermClose { terminal: t },
+            ClientMsg::TermEndPersistent { terminal: t },
             ClientMsg::TermUpdate {
                 terminal: t,
                 session_id: None,
@@ -844,15 +851,19 @@ pub(crate) mod tests {
                 ClientMsg::TermControlSent { .. } => 35,
                 ClientMsg::TermStop { .. } => 36,
                 ClientMsg::TermCommands { .. } => 37,
+                ClientMsg::TermEndPersistent { .. } => 38,
             };
             assert!(seen.insert(kind), "two samples of {}", msg_name(&m));
+            let wire = serde_json::to_vec(&m).unwrap();
+            let read = ottiri_protocol::msg::decode_inbound(&wire);
+            assert!(read.is_ok(), "a Host does not read {}", msg_name(&m));
             let e = check(Role::Peer, &ctx, &m).unwrap_err();
             assert_eq!(e, format!("{FORBIDDEN_PEER}: {}", msg_name(&m)));
             // The name is the wire name.
             let wire = serde_json::to_value(&m).unwrap();
             assert_eq!(wire["t"], msg_name(&m), "{wire}");
         }
-        assert_eq!(seen.len(), 38, "a variant has no sample");
+        assert_eq!(seen.len(), 39, "a variant has no sample");
     }
 
     #[test]

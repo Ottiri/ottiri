@@ -237,7 +237,18 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ("end", [id]) => {
-            client.close(Uuid::parse_str(id)?)?;
+            client
+                .close(Uuid::parse_str(id)?)
+                .map_err(|error| match format!("{error:#}") {
+                    said if said.contains(ottiri_protocol::msg::PERSISTENT) => {
+                        error.context("Not ended. To end it anyway: end SESSION --persistent")
+                    }
+                    _ => error,
+                })?;
+            return Ok(());
+        }
+        ("end", [id, sure]) if sure == "--persistent" => {
+            client.end_persistent(Uuid::parse_str(id)?)?;
             return Ok(());
         }
         ("attach", [id]) => Uuid::parse_str(id)?,

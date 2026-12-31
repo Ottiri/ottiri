@@ -163,13 +163,16 @@ class Model(BaseHTTPRequestHandler):
                      {'type': 'message_stop'}])
 
 
-def reported(desk, wanted='terminals', field='list'):
+def reported(desk, wanted='terminals', field='list', first=None):
     """What the Host says over its own socket. By default: the sessions it lists now,
-    in the order of the window."""
+    in the order of the window. `first`: a message to it before that."""
     with connect(desk.profile/'xdg/runtime/ottirid.sock', 10) as link:
         hello = json.dumps({'t': 'hello', 'protocol': {'min': 1, 'max': 1}, 'version': 'test',
                             'capabilities': []}).encode()
         link.sendall(struct.pack('>IB', len(hello) + 1, KIND_JSON) + hello)
+        if first:
+            first = json.dumps(first).encode()
+            link.sendall(struct.pack('>IB', len(first) + 1, KIND_JSON) + first)
         stream = link.makefile('rb')
         while True:
             size, kind = struct.unpack('>IB', stream.read(5))

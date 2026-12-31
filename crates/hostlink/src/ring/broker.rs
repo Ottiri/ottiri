@@ -48,8 +48,17 @@ const FEATURE_COMMANDS: &str = "commands";
 /// A welcome feature: the owner lets this client follow conversations and reply to agents
 /// ([`BrokerOperation::Follow`] and those after it).
 const FEATURE_CONVERSATION: &str = "conversation";
+/// A welcome feature: the owner takes [`BrokerOperation::EndPersistent`], and lets only a person
+/// change the mark.
+const FEATURE_PERSISTENT: &str = "persistent";
 /// The conversations one window follows at once: the Daemon's own limit per connection.
 const MAX_FOLLOWS: usize = 8;
+
+/// Whether an update sets or removes the persistent mark.
+fn marks(meta: &Option<Map<String, Value>>) -> bool {
+    let key = ottiri_protocol::terminal_meta::PERSISTENT_KEY;
+    meta.as_ref().is_some_and(|it| it.contains_key(key))
+}
 const MAX_PENDING: usize = 256;
 const MAX_ATTACHMENTS: usize = 64;
 const REPLAY: usize = 2 * 1024 * 1024;
@@ -117,6 +126,9 @@ pub(crate) enum BrokerOperation {
         rows: u16,
     },
     Close {
+        terminal: Uuid,
+    },
+    EndPersistent {
         terminal: Uuid,
     },
     Update {
@@ -243,6 +255,14 @@ impl BrokerOperation {
                 | Self::SubmitStatus { .. }
                 | Self::SubmitCancel { .. }
         )
+    }
+    /// It sets or removes the persistent mark, or ends a session that has it.
+    fn persistence(&self) -> bool {
+        match self {
+            Self::EndPersistent { .. } => true,
+            Self::Update { meta, .. } => marks(meta),
+            _ => false,
+        }
     }
     fn mutation(&self) -> bool {
         // A lost attendance report changes nothing a later one does not repair.
@@ -1073,6 +1093,7 @@ impl Session {
                             FEATURE_STOP.into(),
                             FEATURE_COMMANDS.into(),
                             FEATURE_CONVERSATION.into(),
+                            FEATURE_PERSISTENT.into(),
                         ],
                     },
                     false,
@@ -1431,6 +1452,10 @@ impl Session {
                     .map(|_| Value::Null),
             ),
             BrokerOperation::Close { terminal } => h.term_close(terminal, done),
+            BrokerOperation::EndPersistent { terminal } => {
+                let forward = move || h.term_end_persistent(terminal, done);
+                self.person_gate(broker, id, true, Box::new(forward));
+            }
             BrokerOperation::Answer {
                 terminal,
                 prompt,
@@ -1496,7 +1521,11 @@ impl Session {
                 terminal,
                 session_id,
                 meta,
-            } => h.term_update(terminal, session_id, meta, done),
+            } => {
+                let person_only = marks(&meta);
+                let forward = move || h.term_update(terminal, session_id, meta, done);
+                self.person_gate(broker, id, person_only, Box::new(forward));
+            }
             BrokerOperation::Relaunch {
                 terminal,
                 skip,
@@ -1782,6 +1811,7 @@ struct ClientState {
     stop: bool,
     /// The current owner takes [`BrokerOperation::Commands`].
     commands: bool,
+    persistent: bool,
     /// The current owner takes [`BrokerOperation::Follow`] and what belongs to it.
     conversation: bool,
     client: Option<Uuid>,
@@ -1825,6 +1855,7 @@ impl BrokerClient {
                 answer: false,
                 stop: false,
                 commands: false,
+                persistent: false,
                 conversation: false,
                 follows: HashMap::new(),
                 client: None,
@@ -1972,6 +2003,11 @@ impl BrokerClient {
             if matches!(operation, BrokerOperation::Commands { .. }) && !st.commands {
                 return Err(HostError::invalid(
                     "the window that holds this Host's connection is older",
+                ));
+            }
+            if operation.persistence() && !st.persistent {
+                return Err(HostError::invalid(
+                    "the window that holds this Host's connection is older; update Ottiri there",
                 ));
             }
             if matches!(operation, BrokerOperation::Stop { .. }) && !st.stop {
@@ -2198,6 +2234,7 @@ impl BrokerClient {
             st.answer = false;
             st.stop = false;
             st.commands = false;
+            st.persistent = false;
             st.conversation = false;
             for desired in st.desired.values_mut() {
                 desired.epoch = 0;
@@ -2258,6 +2295,7 @@ impl BrokerClient {
                 st.answer = features.iter().any(|f| f == FEATURE_ANSWER);
                 st.stop = features.iter().any(|f| f == FEATURE_STOP);
                 st.commands = features.iter().any(|f| f == FEATURE_COMMANDS);
+                st.persistent = features.iter().any(|f| f == FEATURE_PERSISTENT);
                 st.conversation = features.iter().any(|f| f == FEATURE_CONVERSATION);
                 st.client = Some(client_id);
                 st.sequence = 0;
@@ -2715,6 +2753,10 @@ impl BrokerHostProxy {
     pub fn term_close(&self, terminal: Uuid, w: Waiter) {
         self.client
             .request(self, BrokerOperation::Close { terminal }, None, w);
+    }
+    pub fn term_end_persistent(&self, terminal: Uuid, w: Waiter) {
+        self.client
+            .request(self, BrokerOperation::EndPersistent { terminal }, None, w);
     }
     pub fn term_answer(&self, terminal: Uuid, prompt: u64, option: u32, w: Waiter) {
         self.client.request(
@@ -4416,22 +4458,29 @@ mod rights_tests {
                 ottiri_protocol::cap::AGENT_CONTROL,
                 ottiri_protocol::cap::AGENT_PEER,
                 ottiri_protocol::cap::TERM_CONTROL_DEBT,
+                ottiri_protocol::cap::TERM_PERSISTENT,
             ],
         );
         assert!(host.sh.observe_identity(gen, key));
         let expected = host.input_target();
-        let request = |id: u64, change: RightsChange| {
+        let asks = |id: u64, operation: BrokerOperation| {
             ClientMessage::Request(Box::new(BrokerRequest {
                 owner_epoch: broker.epoch,
                 request_id: id,
                 host: "h_abcdefgh".into(),
                 canonical: key,
                 expected,
-                operation: BrokerOperation::Rights {
+                operation,
+            }))
+        };
+        let request = |id: u64, change: RightsChange| {
+            asks(
+                id,
+                BrokerOperation::Rights {
                     terminal: t,
                     change,
                 },
-            }))
+            )
         };
         let next_reply = |reader: &mut ottiri_platform::local::Stream| loop {
             let e: Event = broker_ipc::read(reader, &broker.assembly).unwrap();
@@ -4462,6 +4511,24 @@ mod rights_tests {
         );
         peer.reply(m["id"].as_u64().unwrap(), Ok(json!({"inTerminal": true})));
         refused(&mut reader, 1);
+        let mark = [(
+            ottiri_protocol::terminal_meta::PERSISTENT_KEY.to_owned(),
+            Value::Null,
+        )];
+        for operation in [
+            BrokerOperation::EndPersistent { terminal: t },
+            BrokerOperation::Update {
+                terminal: t,
+                session_id: None,
+                meta: Some(mark.into_iter().collect()),
+            },
+        ] {
+            session.receive(asks(1, operation)).unwrap();
+            let m = peer.read_json();
+            assert_eq!(m["t"], "desktop.origin");
+            peer.reply(m["id"].as_u64().unwrap(), Ok(json!({"inTerminal": true})));
+            refused(&mut reader, 1);
+        }
         // Not checkable: refused.
         let grant = RightsChange::Grant {
             request: Uuid::new_v4(),
@@ -4682,6 +4749,26 @@ mod rights_tests {
         assert!(stops);
         assert_eq!(new.state.lock().unwrap().pending.len(), 1);
         new.stop();
+    }
+
+    /// The same for the end of a persistent session, and for the mark: an older owner would
+    /// pass that on without asking who sent it. Every other update still goes out.
+    #[test]
+    fn the_persistent_mark_needs_an_owner_that_takes_it() {
+        for (feature, sent) in [(FEATURE_STOP, 1), (FEATURE_PERSISTENT, 3)] {
+            let (client, host) = client_with_host(vec![feature.into()]);
+            let proxy = client.proxy(&host).unwrap();
+            proxy.term_end_persistent(Uuid::new_v4(), Box::new(|_| {}));
+            for key in [
+                ottiri_protocol::terminal_meta::PERSISTENT_KEY,
+                "customTitle",
+            ] {
+                let meta = [(key.to_owned(), Value::Null)].into_iter().collect();
+                proxy.term_update(Uuid::new_v4(), None, Some(meta), Box::new(|_| {}));
+            }
+            assert_eq!(client.state.lock().unwrap().pending.len(), sent);
+            client.stop();
+        }
     }
 
     /// The same for what an agent offers.
@@ -5003,7 +5090,7 @@ mod conversation_tests {
         };
         session.receive(hello).unwrap();
         assert!(matches!(next(), Event::Welcome { features, .. }
-            if features.iter().any(|f| f == FEATURE_CONVERSATION)));
+            if [FEATURE_CONVERSATION, FEATURE_PERSISTENT].iter().all(|it| features.iter().any(|f| f == it))));
         assert!(matches!(next(), Event::Snapshot { .. }));
         let key = ottiri_protocol::ring::DeviceKeys::generate()
             .unwrap()

@@ -5,6 +5,7 @@ import { MONO } from '../theme/fonts';
 import type { Palette } from '../theme/palette';
 import { AccessMarks } from './AccessMarks';
 import { Icon } from './Icon';
+import { SessionTitle } from './SessionTitle';
 import { agentName, inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
 import { requestLine, rowState, stateColor } from './overview';
 import { terminalName } from './terminalName';
@@ -44,7 +45,9 @@ export function InboxListRow({ row, now, canReviewAccess, onOpen }: {
             {t.unread ? <View testID={`row-unread-${t.id}`} style={styles.dot} /> : null}
             <Text testID={`row-age-${t.id}`} style={styles.age}>{age}</Text>
           </View>
-          <Text testID={`row-title-${t.id}`} style={styles.title} numberOfLines={2} ellipsizeMode="tail">{title}</Text>
+          <SessionTitle terminal={t}>
+            <Text testID={`row-title-${t.id}`} style={styles.title} numberOfLines={2} ellipsizeMode="tail">{title}</Text>
+          </SessionTitle>
           {request ? <Text testID={`row-request-${t.id}`} style={styles.request} numberOfLines={4}>{request}</Text> : null}
           {preview ? <Text testID={`row-line-${t.id}`} style={styles.preview} numberOfLines={1}>{preview}</Text> : null}
           <Text style={styles.meta} numberOfLines={2}>

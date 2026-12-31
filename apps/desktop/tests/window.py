@@ -87,7 +87,7 @@ def menus(desk):
         print('PASS: the menu of a session that is not on the screen renames that one')
 
         menu(desk, 150, 190)
-        desk.xd('key', 'Down', 'Down', 'Return', 'sleep', '.4')
+        desk.xd('key', 'Down', 'Down', 'Down', 'Return', 'sleep', '.4')
         desk.shot('menu-end')
         desk.xd('key', 'Return', 'sleep', '.5')
         assert len(names(desk)) == 2, 'Return ended a session'
@@ -213,6 +213,64 @@ def menus(desk):
         desk.xd('key', 'Escape', 'sleep', '.3')
     finally:
         stop(host)
+
+
+def persistent(desk):
+    """Only its own confirmation ends a persistent session, running or not."""
+    project, = folders(desk.tmp, 'mobile')
+    desk.open()
+    desk.create(project)
+    session = reported(desk)[0]['terminal']
+    here = lambda: {it['terminal']: it for it in reported(desk)}
+    marked = lambda: here()[session]['meta'].get('persistent') is True
+    end = lambda *more: sp.run(desk.command + ['end', session, *more], env=desk.env, timeout=20, capture_output=True, text=True)
+
+    def mark(on):
+        menu(desk, 150, 190, 1)
+        wait_for(lambda: marked() == on, 'the mark', desk.window)
+        desk.xd('sleep', '.4')
+    mark(True)
+    desk.shot('marked')
+    menu(desk, 150, 190)
+    desk.shot('menu')
+    desk.xd('key', 'Escape', 'sleep', '.3')
+    refused = end()
+    assert refused.returncode and '--persistent' in refused.stderr, refused.stderr
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4')
+    desk.shot('dialog')
+    # What ends every other session does nothing here: Return, and the red button without the tick.
+    desk.xd('key', 'Return', 'sleep', '.4')
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4', 'key', 'Tab', 'Return', 'Escape', 'sleep', '.4')
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4')
+    desk.click(60, 700)
+    assert marked() and here()[session].get('exitCode') is None
+    assert desk.shell()[0] == project, 'the terminal has no keys after the question'
+    print('PASS: a habit does not end a persistent session')
+
+    # It is marked elsewhere while the usual question is open. The Host decides.
+    mark(False)
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4')
+    change = {'t': 'term.update', 'id': 1, 'terminal': session, 'meta': {'persistent': True}}
+    reported(desk, 'res', 'ok', first=change)
+    wait_for(marked, 'the mark of another device', desk.window)
+    desk.xd('sleep', '.5', 'key', 'Tab', 'Return', 'sleep', '.8')
+    desk.shot('asked-again')
+    assert marked()
+    desk.xd('key', 'Escape', 'sleep', '.3')
+    print('PASS: a mark that comes while the usual question is open counts')
+
+    desk.xd('type', '--delay', 8, '--', 'exit')
+    desk.xd('key', 'Return', 'sleep', '1')
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4')
+    desk.shot('dialog-ended')
+    desk.xd('key', 'Tab', 'Return', 'sleep', '.4', 'key', 'Escape', 'sleep', '.3')
+    assert session in here(), 'an ended one went without its question'
+    # With the keyboard alone: back to the tick, then on to the button.
+    desk.xd('key', 'ctrl+shift+w', 'sleep', '.4', 'key', 'shift+Tab', 'space', 'sleep', '.2')
+    desk.shot('ticked')
+    desk.xd('key', 'Tab', 'Tab', 'Return', 'sleep', '.5')
+    wait_for(lambda: session not in here(), 'the end after the tick', desk.window)
+    print('PASS: the tick and the keyboard remove it, also after it ended')
 
 
 def bar(desk):
@@ -357,7 +415,7 @@ def bar(desk):
 
 
 def main():
-    parts = {'top': top, 'menus': menus, 'bar': bar}
+    parts = {'top': top, 'menus': menus, 'persistent': persistent, 'bar': bar}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)

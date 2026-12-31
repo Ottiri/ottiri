@@ -3936,6 +3936,11 @@ impl Terminal {
         (spec, m)
     }
 
+    /// A person has to confirm that it may end.
+    pub fn persistent(&self) -> bool {
+        ottiri_protocol::terminal_meta::persistent(&self.record.lock().unwrap().meta)
+    }
+
     pub fn custom_title_changed(&self, meta: &Map<String, Value>) -> bool {
         let record = self.record.lock().unwrap();
         let key = ottiri_protocol::terminal_meta::CUSTOM_TITLE_KEY;

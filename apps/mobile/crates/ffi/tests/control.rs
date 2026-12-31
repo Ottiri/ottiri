@@ -66,7 +66,7 @@ fn close(phone: &Phone, host: &str, id: &str) -> Result<(), FfiError> {
 }
 
 fn close_at(phone: &Phone, host: &str, id: &str, epoch: u64) -> Result<(), FfiError> {
-    block_on(phone.h.close_terminal(host.into(), id.into(), epoch))
+    block_on(phone.h.close_terminal(host.into(), id.into(), false, epoch))
 }
 
 /// Relaunch, confirmed in the session the phone shows now.
@@ -133,6 +133,44 @@ fn close_from_mobile_removes_for_every_desktop() {
             && !s.hosts[0].terminals.iter().any(|t| t.id == id)
             && s.hosts[0].terminals.iter().any(|t| t.id == keep)
     });
+}
+
+/// The mark a phone sets shows on every device, and the usual Close no longer ends the
+/// Terminal: only the confirmed one does.
+#[test]
+fn a_persistent_terminal_closes_only_when_confirmed() {
+    let w = World::new();
+    let mut desk = w.desk();
+    let id = desk.open_agent(&w.home.project("web"), "web");
+    let (phone, host) = phone_on(&w);
+    wait_listed(&phone, "listed", &id, |t| !t.persistent);
+    let persist = |on| {
+        block_on(
+            phone
+                .h
+                .persist_terminal(host.clone(), id.clone(), on, epoch(&phone)),
+        )
+    };
+    persist(true).expect("marks");
+    wait_listed(&phone, "marked", &id, |t| t.persistent);
+    desk.wait_terminals("the Desktop sees the mark", |l| {
+        l.iter().any(|t| {
+            t.terminal.to_string() == id && ottiri_protocol::terminal_meta::persistent(&t.meta)
+        })
+    });
+    assert!(matches!(
+        close(&phone, &host, &id),
+        Err(FfiError::Daemon { .. })
+    ));
+    persist(false).expect("removes the mark");
+    wait_listed(&phone, "not marked", &id, |t| !t.persistent);
+    persist(true).expect("marks again");
+    wait_listed(&phone, "still there and marked", &id, |t| t.persistent);
+    let end = phone
+        .h
+        .close_terminal(host.clone(), id.clone(), true, epoch(&phone));
+    block_on(end).expect("closes");
+    desk.wait_terminals("gone", |l| l.iter().all(|t| t.terminal.to_string() != id));
 }
 
 #[test]

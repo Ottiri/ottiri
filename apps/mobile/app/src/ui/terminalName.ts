@@ -53,5 +53,6 @@ export function terminalPlace(t: Terminal, host: string): string {
 }
 
 export function terminalNameA11y(t: Terminal, host: string): string {
-  return strings.terminalName.rowA11y(terminalName(t), agentName(t.agent), projectLabel(t), host, statusLabel(t));
+  const name = t.persistent ? `${terminalName(t)}, ${strings.terminalActions.persistent}` : terminalName(t);
+  return strings.terminalName.rowA11y(name, agentName(t.agent), projectLabel(t), host, statusLabel(t));
 }

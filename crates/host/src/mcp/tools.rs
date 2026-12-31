@@ -311,7 +311,7 @@ Never opens a shell or skips permissions.",
     ToolDef {
         name: "ottiri_close",
         also: None,
-        description: "Close a Terminal. Needs Control.",
+        description: "Close a Terminal. Needs Control. One that is marked as persistent can only be closed by a person.",
         schema: || schema(json!({"terminal": prop("string", T)}), &["terminal"]),
         to_op: |a| {
             Ok(AgentOp::Close {

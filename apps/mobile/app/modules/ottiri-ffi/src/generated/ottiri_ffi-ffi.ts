@@ -118,7 +118,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_change_rights(uniffiSelf: bigint, hostSignKey: Uint8Array, holderId: Uint8Array, change: Uint8Array, basis: Uint8Array, op: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_check_pending(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_clear_push_enrollment(uniffiSelf: bigint): bigint;
-    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_close_terminal(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, sessionEpoch: bigint): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_close_terminal(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, persistent: number, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_connect(uniffiSelf: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_delete_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_disconnect(uniffiSelf: bigint): bigint;
@@ -137,6 +137,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_chat(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_live(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, listener: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_pair(uniffiSelf: bigint, offer: Uint8Array, deviceName: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_persist_terminal(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, on: number, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_push_state(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_put_entitlement(uniffiSelf: bigint, token: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_read_usage(uniffiSelf: bigint, hostSignKey: Uint8Array, read: Uint8Array): bigint;
@@ -215,6 +216,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_chat(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_live(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_pair(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_persist_terminal(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_push_state(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_put_entitlement(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_read_usage(): number;

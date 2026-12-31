@@ -995,15 +995,43 @@ impl Hosts {
         self.cross.view()
     }
 
-    /// End a session for every viewer. `done` runs once, on another thread.
+    /// Whether this session needs its own confirmation before it ends.
+    pub fn persist(
+        &self,
+        host: &str,
+        id: Uuid,
+        on: bool,
+        done: impl FnOnce(Result<(), HostError>) + Send + 'static,
+    ) {
+        let key = ottiri_protocol::terminal_meta::PERSISTENT_KEY;
+        let meta = [(key.to_owned(), on.into())].into_iter().collect();
+        match self.host(host) {
+            Ok(host) => {
+                let done = Box::new(move |reply: Result<_, _>| done(reply.map(|_| ())));
+                host.term_update(id, None, Some(meta), done)
+            }
+            Err(error) => done(Err(error)),
+        }
+    }
+
+    /// End a session for every viewer. `persistent`: the user confirmed that also a persistent
+    /// one ends. `done` runs once, on another thread.
     pub fn end(
         &self,
         host: &str,
         id: Uuid,
+        persistent: bool,
         done: impl FnOnce(Result<(), HostError>) + Send + 'static,
     ) {
         match self.host(host) {
-            Ok(host) => host.term_close(id, Box::new(move |reply| done(reply.map(|_| ())))),
+            Ok(host) => {
+                let done =
+                    Box::new(move |reply: Result<serde_json::Value, _>| done(reply.map(|_| ())));
+                match persistent {
+                    true => host.term_end_persistent(id, done),
+                    false => host.term_close(id, done),
+                }
+            }
             Err(error) => done(Err(error)),
         }
     }

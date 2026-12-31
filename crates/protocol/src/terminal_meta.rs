@@ -7,6 +7,42 @@ pub const CUSTOM_TITLE_KEY: &str = "customTitle";
 /// Unicode scalar values, not bytes, grapheme clusters or UTF-16 code units.
 pub const CUSTOM_TITLE_MAX_CHARS: usize = 256;
 
+/// `true` while a person wants to be asked before the Terminal ends; otherwise absent.
+pub const PERSISTENT_KEY: &str = "persistent";
+pub const PERSISTENT_TYPE: &str = "persistent must be true, false or null";
+
+/// Whether a person has to confirm that this Terminal may end.
+pub fn persistent(meta: &Map<String, Value>) -> bool {
+    meta.get(PERSISTENT_KEY) == Some(&Value::Bool(true))
+}
+
+/// The mark in an update: `true` stays, `false` removes it like null. Returns whether the
+/// update is about the mark at all.
+pub fn normalize_persistent_patch(meta: &mut Map<String, Value>) -> Result<bool, &'static str> {
+    match meta.get_mut(PERSISTENT_KEY) {
+        None => Ok(false),
+        Some(value @ (Value::Bool(_) | Value::Null)) => {
+            if *value != Value::Bool(true) {
+                *value = Value::Null;
+            }
+            Ok(true)
+        }
+        Some(_) => Err(PERSISTENT_TYPE),
+    }
+}
+
+/// Whether a Mobile may send a `term.update` of this shape (capability
+/// [`crate::cap::TERM_PERSISTENT`]): the mark alone.
+pub fn is_mobile_persistent_update(
+    session_id: Option<&str>,
+    meta: Option<&Map<String, Value>>,
+) -> bool {
+    let value = meta
+        .filter(|it| it.len() == 1)
+        .and_then(|it| it.get(PERSISTENT_KEY));
+    session_id.is_none() && matches!(value, Some(Value::Bool(_) | Value::Null))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustomTitleError {
     Type,

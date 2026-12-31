@@ -180,6 +180,7 @@ fn what(msg: &ClientMsg) -> &'static str {
         ClientMsg::TermAttended { .. } => "term.attended",
         ClientMsg::TermResize { .. } => "term.resize",
         ClientMsg::TermClose { .. } => "term.close",
+        ClientMsg::TermEndPersistent { .. } => "term.end-persistent",
         ClientMsg::TermUpdate { .. } => "term.update",
         ClientMsg::TermRelaunch { .. } => "term.relaunch",
         ClientMsg::TermEvent { .. } => "term.event",

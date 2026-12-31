@@ -1107,6 +1107,29 @@ fn read_pages_with_a_checked_cursor() {
     assert!(p["entriesUnsupported"].as_str().unwrap().contains("pi"));
 }
 
+/// Control does not end what a person marked as persistent, and says who can.
+#[test]
+fn control_does_not_close_a_persistent_terminal() {
+    let mut e = env();
+    let (ctl, kept) = (e.open("claude"), e.open("claude"));
+    e.rights(&ctl, RightsChange::Control { on: true });
+    let mark = ClientMsg::TermUpdate {
+        terminal: kept.id,
+        session_id: None,
+        meta: json!({ "persistent": true }).as_object().cloned(),
+    };
+    e.desk.request(&mark).unwrap();
+    let close = || AgentOp::Close {
+        terminal: kept.arg(),
+    };
+    let said = e.op(Some(&ctl), close()).unwrap_err();
+    assert_eq!(code(&said), "person_only", "{said}");
+    assert!(said.contains("persistent"), "{said}");
+    e.desk
+        .request(&ClientMsg::TermEndPersistent { terminal: kept.id })
+        .unwrap();
+}
+
 // ── Open and relaunch ────────────────────────────────────────────────────
 
 fn argv(cwd: &Path) -> Vec<Vec<String>> {

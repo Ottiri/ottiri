@@ -2231,7 +2231,11 @@ export type HostFeatures = {
     /**
      * The skills an agent offers can be listed (`term.commands`).
      */
-    commands: boolean
+    commands: boolean,
+    /**
+     * Marking a Terminal as persistent (`term.persistent`). Without it the switch is not offered.
+     */
+    persistent: boolean
 }
 
 /**
@@ -2271,7 +2275,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 rightsEdit: FfiConverterBool.readFromCursor(c), 
                 artifacts: FfiConverterBool.readFromCursor(c), 
                 stop: FfiConverterBool.readFromCursor(c), 
-                commands: FfiConverterBool.readFromCursor(c)
+                commands: FfiConverterBool.readFromCursor(c), 
+                persistent: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -2292,6 +2297,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.artifacts, c);
             FfiConverterBool.writeIntoCursor(value.stop, c);
             FfiConverterBool.writeIntoCursor(value.commands, c);
+            FfiConverterBool.writeIntoCursor(value.persistent, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -2310,7 +2316,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.rightsEdit) +
              FfiConverterBool.allocationSize(value.artifacts) +
              FfiConverterBool.allocationSize(value.stop) +
-             FfiConverterBool.allocationSize(value.commands);
+             FfiConverterBool.allocationSize(value.commands) +
+             FfiConverterBool.allocationSize(value.persistent);
             
         }
     };
@@ -3718,6 +3725,10 @@ export type TerminalView = {
      */
     title?: string,
     customTitle?: string,
+    /**
+     * Closing it needs its own confirmation.
+     */
+    persistent: boolean,
     projectName?: string,
     agentStatus?: AgentState,
     /**
@@ -3810,6 +3821,7 @@ const FfiConverterTypeTerminalView = (() => {
                 cwd: FfiConverterString.readFromCursor(c), 
                 title: FfiConverterOptionalString.readFromCursor(c), 
                 customTitle: FfiConverterOptionalString.readFromCursor(c), 
+                persistent: FfiConverterBool.readFromCursor(c), 
                 projectName: FfiConverterOptionalString.readFromCursor(c), 
                 agentStatus: FfiConverterOptionalTypeAgentState.readFromCursor(c), 
                 statusAtMs: FfiConverterOptionalUInt64.readFromCursor(c), 
@@ -3836,6 +3848,7 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterString.writeIntoCursor(value.cwd, c);
             FfiConverterOptionalString.writeIntoCursor(value.title, c);
             FfiConverterOptionalString.writeIntoCursor(value.customTitle, c);
+            FfiConverterBool.writeIntoCursor(value.persistent, c);
             FfiConverterOptionalString.writeIntoCursor(value.projectName, c);
             FfiConverterOptionalTypeAgentState.writeIntoCursor(value.agentStatus, c);
             FfiConverterOptionalUInt64.writeIntoCursor(value.statusAtMs, c);
@@ -3861,6 +3874,7 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterString.allocationSize(value.cwd) +
              FfiConverterOptionalString.allocationSize(value.title) +
              FfiConverterOptionalString.allocationSize(value.customTitle) +
+             FfiConverterBool.allocationSize(value.persistent) +
              FfiConverterOptionalString.allocationSize(value.projectName) +
              FfiConverterOptionalTypeAgentState.allocationSize(value.agentStatus) +
              FfiConverterOptionalUInt64.allocationSize(value.statusAtMs) +
@@ -10786,8 +10800,11 @@ export interface RingHandleLike {
  * `session_epoch`: the Host's `session_epoch` the user confirmed in. A request goes out
  * only on that session, for a Terminal its current list has; otherwise `Stale` and
  * nothing is sent.
+ *
+ * `persistent`: the user confirmed that this ends a persistent Terminal. Without it the
+ * Host refuses to close one. Needs the Host's `term.persistent`.
  */
-    closeTerminal(hostSignKey: string, terminalId: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+    closeTerminal(hostSignKey: string, terminalId: string, persistent: boolean, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
  * Unwraps the keys and connects to the Relay. Returns once the connection is started;
  * the snapshot follows it.
@@ -10892,6 +10909,12 @@ export interface RingHandleLike {
  * `mobile` named `device_name`.
  */
     pair(offer: string, deviceName: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<RingSummary>;
+/**
+ * Marks a Terminal as persistent on every device (closing it then needs its own
+ * confirmation), or removes the mark. Needs the Host's `term.persistent`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    persistTerminal(hostSignKey: string, terminalId: string, on: boolean, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
  * What a push sync starts from: the Ring, this phone's identity, the enrollment's
  * revision, the registration and the triggers.
@@ -11637,15 +11660,18 @@ private constructor(pointer: UniffiHandle) {
  * `session_epoch`: the Host's `session_epoch` the user confirmed in. A request goes out
  * only on that session, for a Terminal its current list has; otherwise `Stale` and
  * nothing is sent.
+ *
+ * `persistent`: the user confirmed that this ends a persistent Terminal. Without it the
+ * Host refuses to close one. Needs the Host's `term.persistent`.
  */
-    async closeTerminal(hostSignKey: string, terminalId: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    async closeTerminal(hostSignKey: string, terminalId: string, persistent: boolean, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
         return await uniffiRustCallAsync(
             /*rustCaller:*/ uniffiCaller,
             /*rustFutureFunc:*/ () => {
                 return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_close_terminal(
-                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterBool.lower(persistent, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
                 );
             },
             /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
@@ -12199,6 +12225,38 @@ private constructor(pointer: UniffiHandle) {
                     nativeModule().rustbuffer_free(__rb);
                 }
             },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
+ * Marks a Terminal as persistent on every device (closing it then needs its own
+ * confirmation), or removes the mark. Needs the Host's `term.persistent`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    async persistTerminal(hostSignKey: string, terminalId: string, on: boolean, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_persist_terminal(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterBool.lower(on, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
             /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
@@ -13475,7 +13533,7 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_clear_push_enrollment() !== 53960) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_clear_push_enrollment");
     }
-    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_close_terminal() !== 13985) {
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_close_terminal() !== 11638) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_close_terminal");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_connect() !== 63028) {
@@ -13531,6 +13589,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_pair() !== 30736) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_pair");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_persist_terminal() !== 8220) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_persist_terminal");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_push_state() !== 1506) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_push_state");

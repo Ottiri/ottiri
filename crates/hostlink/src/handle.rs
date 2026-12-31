@@ -188,6 +188,7 @@ impl State {
     }
 }
 
+const NOT_PERSISTENT: &str = "this Host does not know persistent sessions; update it first";
 /// The refusal of `term_attended` for a Daemon without the capability.
 pub const ATTENDED_UNSUPPORTED: &str = "this Daemon does not take term.attended";
 
@@ -1987,6 +1988,16 @@ impl HostHandle {
         );
     }
 
+    pub fn term_end_persistent(&self, terminal: Uuid, w: Waiter) {
+        self.gated(
+            ClientMsg::TermEndPersistent { terminal },
+            &[ottiri_protocol::cap::TERM_PERSISTENT],
+            NOT_PERSISTENT,
+            None,
+            w,
+        );
+    }
+
     /// Answer the agent's Permission Prompt `prompt` with its option `option`. The Daemon
     /// refuses when that prompt is no longer the one shown.
     pub fn term_answer(&self, terminal: Uuid, prompt: u64, option: u32, w: Waiter) {
@@ -2195,12 +2206,18 @@ impl HostHandle {
         let custom = meta
             .as_ref()
             .is_some_and(|m| m.contains_key(ottiri_protocol::terminal_meta::CUSTOM_TITLE_KEY));
+        let marked = meta
+            .as_ref()
+            .is_some_and(|m| m.contains_key(ottiri_protocol::terminal_meta::PERSISTENT_KEY));
         let msg = ClientMsg::TermUpdate {
             terminal: t,
             session_id,
             meta,
         };
-        if custom {
+        if marked {
+            let needs = &[ottiri_protocol::cap::TERM_PERSISTENT];
+            self.gated(msg, needs, NOT_PERSISTENT, None, w);
+        } else if custom {
             self.gated(
                 msg,
                 &[ottiri_protocol::cap::TERM_CUSTOM_TITLE],
@@ -4300,6 +4317,17 @@ pub(crate) mod tests {
             );
             assert_nothing_sent(&h, &mut peer, t);
         }
+        // Nor the persistent mark, and the end of a session that has it.
+        let (w, marked) = res_slot();
+        let on = json!({"persistent": true}).as_object().cloned();
+        h.term_update(t, None, on, w);
+        let (w, ended) = res_slot();
+        h.term_end_persistent(t, w);
+        for rx in [marked, ended] {
+            let error = rx.recv_timeout(T5).unwrap().unwrap_err();
+            assert_eq!(error.code, HostErrorCode::Invalid);
+        }
+        assert_nothing_sent(&h, &mut peer, t);
         // Ordinary title updates remain ungated on the same old Daemon.
         let (w, _rx) = res_slot();
         h.term_update(

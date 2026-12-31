@@ -830,6 +830,7 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
         | ClientMsg::TermInputHandled { .. }
         | ClientMsg::TermResize { .. }
         | ClientMsg::TermClose { .. }
+        | ClientMsg::TermEndPersistent { .. }
         | ClientMsg::TermRelaunch { .. }
         | ClientMsg::TermAnswer { .. }
         | ClientMsg::TermStop { .. }
@@ -843,13 +844,16 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
         | ClientMsg::SessionSubscribe { .. }
         | ClientMsg::SessionPage { .. }
         | ClientMsg::SessionUnsubscribe { .. } => true,
-        // A rename or its clear (rename.rs), in the one shape the Daemon allows a phone.
+        // A rename or its clear (rename.rs), or the persistent mark (control.rs), in the
+        // shapes the Daemon allows a phone.
         ClientMsg::TermUpdate {
             session_id, meta, ..
-        } => ottiri_protocol::terminal_meta::is_mobile_custom_title_update(
-            session_id.as_deref(),
-            meta.as_ref(),
-        ),
+        } => {
+            use ottiri_protocol::terminal_meta as shapes;
+            let (session, meta) = (session_id.as_deref(), meta.as_ref());
+            shapes::is_mobile_custom_title_update(session, meta)
+                || shapes::is_mobile_persistent_update(session, meta)
+        }
         // A Desktop's attendance report and the Host's own link helper; the
         // Daemon refuses both from a Mobile.
         ClientMsg::TermAttended { .. } | ClientMsg::TermOpenUrl { .. } => false,

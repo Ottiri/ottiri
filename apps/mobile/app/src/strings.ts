@@ -553,6 +553,16 @@ export const strings = {
     closeConfirmBody: (agent: string, host: string) =>
       `This stops ${agent} on ${host} and closes this terminal on every computer and phone.`,
     closeConfirm: 'Close terminal',
+    persistent: 'Persistent',
+    persistentSwitch: 'Persistent: ask before closing',
+    persistentHint: 'Closing this terminal then needs an extra confirmation, on every device.',
+    persistentFailed: (reason: string) => `Couldn’t save this: ${reason}`,
+    persistentTitle: (gone: boolean) => (gone ? 'Remove a persistent terminal?' : 'Close a persistent terminal?'),
+    persistentBody: (agent: string, host: string, gone: boolean) =>
+      gone
+        ? `It is on ${host} and marked as persistent. It leaves the list on every computer and phone.`
+        : `It is marked as persistent. This stops ${agent} on ${host} and closes this terminal on every computer and phone.`,
+    persistentSure: (gone: boolean) => (gone ? 'Remove it anyway' : 'Close it anyway'),
     cancel: 'Cancel',
     closing: 'Closing terminal…',
     closeFailed: (reason: string) => `Couldn't close the terminal: ${reason}`,

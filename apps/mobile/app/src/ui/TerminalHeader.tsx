@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { Terminal } from '../ring/types';
 import { useAppearance } from '../theme/AppearanceProvider';
+import { strings } from '../strings';
+import { Icon } from './Icon';
 import { groupColors, groupOf } from './inbox';
 import { terminalNameA11y, terminalPlace, statusLabel } from './terminalName';
 import { HeaderTitle, ThemedText as Text, useTextSizeKey } from './ThemedControls';
@@ -29,6 +31,12 @@ export function TerminalHeader({ terminal: t, host, children }: { terminal: Term
         <Text testID="terminal-header-status" accessible={false} style={[styles.status, { color: groupColors(palette)[groupOf(t)] }]}>
           {statusLabel(t)}
         </Text>
+        {t.persistent ? (
+          <View testID="terminal-header-persistent" style={styles.persistent}>
+            <Icon name="pin" size={13} color={palette.text2} />
+            <Text accessible={false} style={[styles.status, { color: palette.text2 }]}>{strings.terminalActions.persistent}</Text>
+          </View>
+        ) : null}
         {children}
       </View>
     </View>
@@ -39,5 +47,6 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: 16, paddingVertical: 6, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth },
   place: { fontSize: 13 },
   statusRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  persistent: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   status: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
 });

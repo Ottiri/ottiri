@@ -11,6 +11,7 @@ describe('the lock-guarded RingClient', () => {
     const stale = expect.objectContaining({ failure: { kind: 'stale', reason: 'locked' } });
     await expect(c.relaunch('h', 't', true, 1)).rejects.toEqual(stale);
     await expect(c.closeTerminal('h', 't', 1)).rejects.toEqual(stale);
+    await expect(c.persistTerminal('h', 't', true, 1)).rejects.toEqual(stale);
     await expect(c.renameTerminal('h', 't', 'name', 1)).rejects.toEqual(stale);
     await expect(c.renameTerminal('h', 't', null, 1)).rejects.toEqual(stale);
     await expect(c.answerPrompt('h', 't', 7, 0, 1)).rejects.toEqual(stale);

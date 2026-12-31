@@ -604,6 +604,8 @@ pub struct TerminalView {
     /// The latest automatic conversation title, independent of the custom Tab name.
     pub title: Option<String>,
     pub custom_title: Option<String>,
+    /// Closing it needs its own confirmation.
+    pub persistent: bool,
     pub project_name: Option<String>,
     pub agent_status: Option<AgentState>,
     /// Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
@@ -687,6 +689,7 @@ impl From<&TerminalInfo> for TerminalView {
             cwd: t.spec.cwd.clone(),
             title: meta("title"),
             custom_title: ottiri_protocol::terminal_meta::custom_title(&t.meta).map(str::to_string),
+            persistent: ottiri_protocol::terminal_meta::persistent(&t.meta),
             project_name: meta("projectName"),
             agent_status: t.agent_status.map(Into::into),
             status_at_ms: t.status_at_ms,

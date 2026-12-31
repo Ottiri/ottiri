@@ -4,6 +4,7 @@ import { MONO } from '../theme/fonts';
 import type { Palette } from '../theme/palette';
 import { AccessMarks } from './AccessMarks';
 import { Icon } from './Icon';
+import { SessionTitle } from './SessionTitle';
 import { agentName, inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
 import { requestLine, rowState, stateColor } from './overview';
 import { terminalName } from './terminalName';
@@ -37,7 +38,9 @@ export function BoardCard({ row, now, canReviewAccess, onOpen }: {
           <Text style={[styles.small, styles.grow]} numberOfLines={1}>{projectLabel(t)}</Text>
           <Text style={styles.small}>{age}</Text>
         </View>
-        <Text testID={`card-title-${t.id}`} style={styles.title} numberOfLines={2}>{title}</Text>
+        <SessionTitle terminal={t}>
+          <Text testID={`card-title-${t.id}`} style={styles.title} numberOfLines={2}>{title}</Text>
+        </SessionTitle>
         <View style={styles.people}>
           <View style={styles.who}>
             <Icon name="agent" size={14} color={palette.progress} />

@@ -67,7 +67,8 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
         close: () => live.close(),
       };
     },
-    closeTerminal: guard((h, t, epoch) => c.closeTerminal(h, t, epoch)),
+    closeTerminal: guard((h, t, epoch, persistent) => c.closeTerminal(h, t, epoch, persistent)),
+    persistTerminal: guard((h, t, on, epoch) => c.persistTerminal(h, t, on, epoch)),
     relaunch: guard((h, t, skip, epoch) => c.relaunch(h, t, skip, epoch)),
     applyStartupParameters: guard((h, t, list, sid, epoch, op) => c.applyStartupParameters(h, t, list, sid, epoch, op)),
     // Withdrawing sends nothing: always allowed (the lock itself withdraws).

@@ -581,12 +581,20 @@ export class FakeRingClient implements RingClient {
     return now !== undefined && now !== epoch;
   }
 
-  closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number): Promise<void> {
+  persistTerminal(hostKey: string, terminalId: string, on: boolean, sessionEpoch: number): Promise<void> {
+    if (this.staleSession(hostKey, sessionEpoch)) {
+      return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
+    }
+    this.calls.push(`persist:${hostKey}:${terminalId}:${on}`);
+    return Promise.resolve();
+  }
+
+  closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number, persistent = false): Promise<void> {
     if (this.staleSession(hostKey, sessionEpoch)) {
       this.calls.push(`close-stale:${hostKey}:${terminalId}`);
       return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
     }
-    this.calls.push(`close:${hostKey}:${terminalId}`);
+    this.calls.push(`${persistent ? 'close-persistent' : 'close'}:${hostKey}:${terminalId}`);
     const r = this.closeResult;
     if (r === 'hold') {
       return new Promise((resolve, reject) => {

@@ -177,6 +177,8 @@ export interface Terminal {
   /** The automatic conversation title, independent of the custom Tab name. */
   title?: string;
   customTitle?: string;
+  /** Closing it needs its own confirmation. */
+  persistent?: boolean;
   projectName?: string;
   agentStatus?: AgentState;
   /** Unix ms of the last Agent Status change (the Host's clock). */
@@ -263,6 +265,8 @@ export interface HostFeatures {
   stop?: boolean;
   /** The skills an agent offers can be listed (`term.commands`). */
   commands?: boolean;
+  /** A Terminal can be marked as persistent (`term.persistent`). */
+  persistent?: boolean;
 }
 
 /** A skill or an own command that an agent offers. */
@@ -996,9 +1000,12 @@ export interface RingClient {
   /**
    * Closes a Terminal on every computer (removes an ended one), only on the Host session
    * `sessionEpoch` (the one the user confirmed in; otherwise `stale`). Throws a RingError
-   * (`indeterminate`: it may have closed; the next snapshot shows it).
+   * (`indeterminate`: it may have closed; the next snapshot shows it). `persistent`: the
+   * user confirmed that this ends a persistent one; without it the computer refuses that.
    */
-  closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number): Promise<void>;
+  closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number, persistent?: boolean): Promise<void>;
+  /** Marks a Terminal as persistent on every device, or removes the mark. Throws a RingError. */
+  persistTerminal(hostKey: string, terminalId: string, on: boolean, sessionEpoch: number): Promise<void>;
   /**
    * Restarts an agent Terminal with skip-permissions set to `skip`, resuming its session,
    * only on the Host session `sessionEpoch` (otherwise `stale`).

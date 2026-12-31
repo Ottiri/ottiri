@@ -525,6 +525,41 @@ describe('Terminal actions', () => {
     expect(screen.getByText('inbox screen')).toBeTruthy();
   });
 
+  it('a persistent Terminal, running or ended, closes only after its own confirmation', async () => {
+    for (const exitCode of [undefined, 0]) {
+      const features = { ...featuresWithout(), persistent: true };
+      const fake = start(hosts({ exitCode }, { features }));
+      openSheet();
+      fireEvent(screen.getByTestId('persistent-switch'), 'valueChange', true);
+      await flush();
+      expect(fake.calls).toContain('persist:key-h:t1:true');
+      if (exitCode === undefined) {
+        // It is marked, here or elsewhere, while the usual question is open.
+        fireEvent.press(screen.getByTestId('close-terminal'));
+      }
+      await act(async () => fake.emit(snap(hosts({ exitCode, persistent: true }, { features }))));
+      if (exitCode !== undefined) {
+        fireEvent.press(screen.getByTestId('close-terminal'));
+      }
+      expect(screen.getByText(strings.terminalActions.persistentTitle(exitCode !== undefined))).toBeTruthy();
+      fireEvent.press(screen.getByTestId('close-confirm-ok'));
+      await flush();
+      expect(fake.calls.filter((c) => /^close(-persistent)?:/.test(c))).toEqual([]);
+      // A tick that was given up does not count for the next question.
+      fireEvent(screen.getByTestId('close-persistent-sure'), 'valueChange', true);
+      fireEvent.press(screen.getByTestId('close-confirm-cancel'));
+      fireEvent.press(screen.getByTestId('close-terminal'));
+      fireEvent.press(screen.getByTestId('close-confirm-ok'));
+      await flush();
+      expect(fake.calls.filter((c) => /^close(-persistent)?:/.test(c))).toEqual([]);
+      fireEvent(screen.getByTestId('close-persistent-sure'), 'valueChange', true);
+      fireEvent.press(screen.getByTestId('close-confirm-ok'));
+      await flush();
+      expect(fake.calls.filter((c) => /^close(-persistent)?:/.test(c))).toEqual(['close-persistent:key-h:t1']);
+      screen.unmount();
+    }
+  });
+
   it('a failed Close is shown and stays on the screen', async () => {
     const fake = start(hosts());
     fake.closeResult = { failure: { kind: 'host-offline' } };

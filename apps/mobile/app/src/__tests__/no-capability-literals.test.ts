@@ -23,6 +23,7 @@ const CAPABILITIES = [
   'agent.prompt',
   'term.stop',
   'term.commands',
+  'term.persistent',
   'term.open-existing',
   'term.custom-title.mobile',
   // Agent access: read as HostFeatures.rights / rightsEdit; the phone's

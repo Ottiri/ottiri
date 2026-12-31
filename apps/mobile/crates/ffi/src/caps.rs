@@ -53,6 +53,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::ARTIFACT,
     cap::TERM_STOP,
     cap::TERM_COMMANDS,
+    cap::TERM_PERSISTENT,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -109,6 +110,8 @@ pub struct HostFeatures {
     pub stop: bool,
     /// The skills an agent offers can be listed (`term.commands`).
     pub commands: bool,
+    /// Marking a Terminal as persistent (`term.persistent`). Without it the switch is not offered.
+    pub persistent: bool,
 }
 
 impl HostFeatures {
@@ -136,6 +139,7 @@ impl HostFeatures {
             artifacts: has(cap::ARTIFACT),
             stop: has(cap::TERM_STOP),
             commands: has(cap::TERM_COMMANDS),
+            persistent: has(cap::TERM_PERSISTENT),
         }
     }
 
@@ -151,6 +155,7 @@ impl HostFeatures {
             cap::AGENT_PROMPT => self.prompt_buttons,
             cap::TERM_STOP => self.stop,
             cap::TERM_COMMANDS => self.commands,
+            cap::TERM_PERSISTENT => self.persistent,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -402,6 +407,8 @@ mod tests {
             cap::TERM_STOP => Consumer::Feature(|f| f.stop),
             // What completes a reply (commands.rs): `term.commands`.
             cap::TERM_COMMANDS => Consumer::Feature(|f| f.commands),
+            // The mark, and the end of a Terminal that has it (control.rs).
+            cap::TERM_PERSISTENT => Consumer::Feature(|f| f.persistent),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.

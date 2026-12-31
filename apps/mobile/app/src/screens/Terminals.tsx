@@ -6,6 +6,7 @@ import { useAppearance } from '../theme/AppearanceProvider';
 import type { Palette } from '../theme/palette';
 import { hostNotice, hostStale, hostStatus, toneColors } from '../ui/hostStatus';
 import { Icon } from '../ui/Icon';
+import { SessionTitle } from '../ui/SessionTitle';
 import { agentName, inboxRowAge, inboxRows, projectLabel, rowLabel } from '../ui/inbox';
 import { hostGroups, rowState, stateColor } from '../ui/overview';
 import { EmptyNotice, NoMatches, OverviewNotices } from '../ui/OverviewNotices';
@@ -84,7 +85,9 @@ export default function Terminals() {
                           style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
                           <Icon name={state.icon === 'question' ? 'question' : 'terminal'} size={15} color={color} />
                           <View style={styles.rowBody}>
-                            <Text style={styles.rowTitle} numberOfLines={2}>{terminalName(t)}</Text>
+                            <SessionTitle terminal={t}>
+                              <Text style={styles.rowTitle} numberOfLines={2}>{terminalName(t)}</Text>
+                            </SessionTitle>
                             <View style={styles.rowLine}>
                               <Text style={styles.small} numberOfLines={1}>{`${agentName(t.agent)} · ${projectLabel(t)}`}</Text>
                               <Text testID={`terminal-state-${t.id}`} style={[styles.state, { color }]}>{state.label}</Text>
@@ -97,7 +100,9 @@ export default function Terminals() {
                       <View key={t.id} testID={`shell-${t.id}`} accessible style={styles.row}>
                         <Icon name="terminal" size={15} color={palette.text3} />
                         <View style={styles.rowBody}>
-                          <Text style={[styles.rowTitle, styles.quiet]} numberOfLines={2}>{t.customTitle || t.title || o.shell}</Text>
+                          <SessionTitle terminal={t}>
+                            <Text style={[styles.rowTitle, styles.quiet]} numberOfLines={2}>{t.customTitle || t.title || o.shell}</Text>
+                          </SessionTitle>
                           <View style={styles.rowLine}>
                             <Text style={styles.small} numberOfLines={1}>{`${o.shell} · ${projectLabel(t)}`}</Text>
                             <Text style={[styles.state, styles.quiet]}>{o.computerOnly}</Text>

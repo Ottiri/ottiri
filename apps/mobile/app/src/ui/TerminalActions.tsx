@@ -48,6 +48,7 @@ import {
   closeError,
   closeLabel,
   ended,
+  reason,
   relaunchError,
   relaunchNote,
   relaunchState,
@@ -184,6 +185,13 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
   // Close's question, in the sheet: the operation it reserved.
   const closeAsk = useRef<{ token: number; key: OpKey } | null>(null);
   const [asking, setAsking] = useState(false);
+  // For a persistent Terminal: the user said that it may end anyway.
+  const [sure, setSure] = useState(false);
+  // What the user set the persistent switch to, until a list shows it.
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  // A computer that does not know the mark closes it like every other one.
+  const kept = t?.persistent === true && host?.features?.persistent === true;
+  useEffect(() => setWanted(null), [kept]);
   const { locked, isLocked } = useAppLock();
 
   const keyNow = useCallback(
@@ -248,6 +256,7 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
     const c = closeAsk.current;
     closeAsk.current = null;
     setAsking(false);
+    setSure(false);
     if (c) {
       fence.finish(c.token);
     }
@@ -527,7 +536,23 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
     void client.removeOfferedParameter(agent, entry).catch(() => undefined);
   };
 
-  const doClose = async (token: number, key: OpKey) => {
+  const onPersist = (on: boolean) => {
+    if (!t || state === 'offline' || phase !== 'idle' || wanted !== null || isLocked()) {
+      return;
+    }
+    setWanted(on);
+    setMessage(null);
+    client.persistTerminal(hostKey, terminalId, on, keyNow().epoch ?? 0).then(
+      // The list came before the answer, or comes soon.
+      () => setTimeout(() => setWanted(null), 1000),
+      (e: unknown) => {
+        setWanted(null);
+        setMessage(strings.terminalActions.persistentFailed(reason(failureOf(e))));
+      },
+    );
+  };
+
+  const doClose = async (token: number, key: OpKey, persistent = false) => {
     try {
       if (!fence.valid(token, key)) {
         return;
@@ -535,7 +560,7 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
       setPhase('closing');
       setMessage(null);
       try {
-        await client.closeTerminal(key.hostKey, key.terminalId, key.epoch ?? 0);
+        await client.closeTerminal(key.hostKey, key.terminalId, key.epoch ?? 0, persistent);
         setOpen(false);
         router.replace('/inbox');
       } catch (e) {
@@ -556,7 +581,7 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
     if (token === null) {
       return;
     }
-    if (ended(t)) {
+    if (ended(t) && !kept) {
       // Nothing left to stop: Remove needs no confirmation.
       void doClose(token, key);
       return;
@@ -566,15 +591,20 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
   };
 
   const confirmClose = () => {
+    // It can be marked while the usual question is open: that one is not enough then.
+    if (kept && !sure) {
+      return;
+    }
     const c = closeAsk.current;
     closeAsk.current = null;
     setAsking(false);
+    setSure(false);
     if (c && isLocked()) {
       fence.finish(c.token);
       return;
     }
     if (c) {
-      void doClose(c.token, c.key);
+      void doClose(c.token, c.key, kept);
     }
   };
 
@@ -696,6 +726,21 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
               {restore.error}
             </Text>
           ) : null}
+          {host?.features?.persistent ? (
+            <>
+              <View style={styles.row}>
+                <Text style={styles.label}>{strings.terminalActions.persistentSwitch}</Text>
+                <ThemedSwitch
+                  testID="persistent-switch"
+                  accessibilityLabel={strings.terminalActions.persistentSwitch}
+                  value={wanted ?? kept}
+                  disabled={state === 'offline' || busy || wanted !== null}
+                  onValueChange={onPersist}
+                />
+              </View>
+              <Text style={styles.hint}>{strings.terminalActions.persistentHint}</Text>
+            </>
+          ) : null}
           <View style={styles.row}>
             <Text style={styles.label}>{strings.terminalActions.skipPermissions}</Text>
             <ThemedSwitch
@@ -809,17 +854,34 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
           ) : null}
           {asking ? (
             <View testID="close-confirm" style={styles.confirm}>
-              <Text style={styles.label}>{strings.terminalActions.closeConfirmTitle}</Text>
-              <Text style={styles.hint}>
-                {strings.terminalActions.closeConfirmBody(agentName(t.agent), host?.member.name ?? '')}
+              <Text style={styles.label}>
+                {kept ? strings.terminalActions.persistentTitle(ended(t)) : strings.terminalActions.closeConfirmTitle}
               </Text>
+              <Text style={styles.hint}>
+                {kept
+                  ? strings.terminalActions.persistentBody(agentName(t.agent), host?.member.name ?? '', ended(t))
+                  : strings.terminalActions.closeConfirmBody(agentName(t.agent), host?.member.name ?? '')}
+              </Text>
+              {kept ? (
+                <View style={styles.row}>
+                  <Text style={styles.label}>{strings.terminalActions.persistentSure(ended(t))}</Text>
+                  <ThemedSwitch
+                    testID="close-persistent-sure"
+                    accessibilityLabel={strings.terminalActions.persistentSure(ended(t))}
+                    value={sure}
+                    onValueChange={setSure}
+                  />
+                </View>
+              ) : null}
               <Pressable
                 testID="close-confirm-ok"
                 accessibilityRole="button"
+                accessibilityState={{ disabled: kept && !sure }}
+                disabled={kept && !sure}
                 onPress={confirmClose}
-                style={styles.action}
+                style={[styles.action, kept && !sure ? styles.disabled : null]}
               >
-                <Text style={styles.destructive}>{strings.terminalActions.closeConfirm}</Text>
+                <Text style={styles.destructive}>{closeLabel(t)}</Text>
               </Pressable>
               <Pressable testID="close-confirm-cancel" accessibilityRole="button" onPress={endAsk} style={styles.action}>
                 <Text style={styles.cancel}>{strings.terminalActions.cancel}</Text>

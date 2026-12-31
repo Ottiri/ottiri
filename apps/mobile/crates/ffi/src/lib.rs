@@ -407,13 +407,32 @@ impl RingHandle {
     /// `session_epoch`: the Host's `session_epoch` the user confirmed in. A request goes out
     /// only on that session, for a Terminal its current list has; otherwise `Stale` and
     /// nothing is sent.
+    ///
+    /// `persistent`: the user confirmed that this ends a persistent Terminal. Without it the
+    /// Host refuses to close one. Needs the Host's `term.persistent`.
     pub async fn close_terminal(
         &self,
         host_sign_key: String,
         terminal_id: String,
+        persistent: bool,
         session_epoch: u64,
     ) -> Result<(), FfiError> {
-        control::close_terminal(self.core.clone(), host_sign_key, terminal_id, session_epoch).await
+        let core = self.core.clone();
+        control::close_terminal(core, host_sign_key, terminal_id, persistent, session_epoch).await
+    }
+
+    /// Marks a Terminal as persistent on every device (closing it then needs its own
+    /// confirmation), or removes the mark. Needs the Host's `term.persistent`.
+    /// `session_epoch` as for [`RingHandle::close_terminal`].
+    pub async fn persist_terminal(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+        on: bool,
+        session_epoch: u64,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        control::persist_terminal(core, host_sign_key, terminal_id, on, session_epoch).await
     }
 
     /// Restarts agent Terminal `terminal_id` of Host `host_sign_key` with skip-permissions

@@ -62,6 +62,7 @@ use ottiri_protocol::{
     artifact::meant,
     msg::{AgentStatus, OpenReply, TerminalInfo},
     startup_params::Refusal,
+    terminal_meta::persistent,
 };
 
 slint::slint! {
@@ -674,6 +675,7 @@ impl App {
                     tone,
                     selected: state.active.as_ref() == Some(&key),
                     folded: false,
+                    persistent: persistent(&info.meta),
                 });
                 order.push(key);
             }
@@ -1230,6 +1232,7 @@ impl App {
             ui.set_session_asks(access::waiting(info).is_some());
             ui.set_session_holds(access::holds(info));
             ui.set_session_older(agents::older(info).into());
+            ui.set_session_persistent(persistent(&info.meta));
             ui.set_session_ended(info.exit_code.is_some());
             let refused = info.input_refused.then(|| key.clone());
             if refused.is_some() && *self.input_refused.borrow() != refused {
@@ -1246,6 +1249,7 @@ impl App {
             ui.set_session_asks(false);
             ui.set_session_holds(false);
             ui.set_session_older(Default::default());
+            ui.set_session_persistent(false);
             ui.set_session_ended(false);
         }
         let online = host.is_some_and(|host| host.status.usable());
@@ -2024,14 +2028,38 @@ impl App {
         });
     }
 
-    fn end(&self) {
+    fn persist(&self, on: bool) {
         let Some(key) = self.about() else {
             return;
         };
         let host = key.0.clone();
-        self.hosts.end(&key.0, key.1, move |result| {
+        self.hosts.persist(&key.0, key.1, on, move |result| {
             if let Err(error) = result {
                 post(move |app| {
+                    let doubt = "The change may be saved: its menu shows it then.";
+                    app.not_done(&error, &host, "Not saved", doubt);
+                });
+            }
+        });
+    }
+
+    fn end(&self, confirmed: bool) {
+        let Some(key) = self.about() else {
+            return;
+        };
+        let (host, again) = (key.0.clone(), key.clone());
+        self.hosts.end(&key.0, key.1, confirmed, move |result| {
+            if let Err(error) = result {
+                post(move |app| {
+                    // Another device marked it while the usual question was open.
+                    if error.message == ottiri_protocol::msg::PERSISTENT
+                        && !app.ui.get_dialog_open()
+                        && app.aim(again)
+                    {
+                        app.ui.set_about_persistent(true);
+                        app.ui.invoke_ask_persistent();
+                        return;
+                    }
                     let doubt =
                         "The session may still run: look in the list before you end it again.";
                     app.not_done(&error, &host, "Not ended", doubt);
@@ -2855,7 +2883,9 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         app.ring.cancel();
         app.ring.dismiss();
     });
-    on!(on_end_session, |app| app.end());
+    on!(on_end_session, |app| app.end(false));
+    on!(on_end_persistent_session, |app| app.end(true));
+    on!(on_persist_session, |app, on| app.persist(on));
     on!(on_aim, |app, host, id| Uuid::parse_str(&id)
         .is_ok_and(|id| app.aim((host.into(), id))));
     on!(on_open_menu, |app, host, id, short| app.open_menu(

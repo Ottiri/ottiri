@@ -683,7 +683,7 @@ impl Daemon {
     }
 
     /// Relaunch every persisted Terminal under its UUID, ending leftovers of the previous
-    /// run first. A Terminal that fails to start is dropped. Of several records that run one
+    /// run first. A Terminal that fails to start is dropped, a persistent one is listed as ended. Of several records that run one
     /// agent session only one starts: the one with a recorded process, else the newest;
     /// the others are listed as ended. `false`:
     /// [`Config::abort`] fired, so restore stopped early and saved nothing (the state file
@@ -811,8 +811,8 @@ impl Daemon {
             match terminal::spawn(
                 self,
                 p.terminal,
-                p.spec,
-                p.meta,
+                p.spec.clone(),
+                p.meta.clone(),
                 p.cols,
                 p.rows,
                 p.created_at_ms,
@@ -821,6 +821,16 @@ impl Daemon {
                     // Prompt ids continue above the previous run's, whatever the clock says.
                     t.restore_prompt_floor(floor);
                     t.set_rights(p.rights);
+                    reg.terminals.insert(t.id, t);
+                }
+                Err(e) if ottiri_protocol::terminal_meta::persistent(&p.meta) => {
+                    // Its folder may be on a disk that is not there yet. Only a person removes it.
+                    crate::log!(
+                        "WARN",
+                        "not relaunching {}: {e}; listed as ended",
+                        p.terminal
+                    );
+                    let t = terminal::ended(self, p);
                     reg.terminals.insert(t.id, t);
                 }
                 Err(e) => {

@@ -602,6 +602,7 @@ impl Conn {
             reply(&self.ob, id, Err(e));
             return;
         }
+        let confirmed = matches!(m.msg, ClientMsg::TermEndPersistent { .. });
         match m.msg {
             ClientMsg::Hello(_) => reply(&self.ob, id, Err("already said hello".into())),
             ClientMsg::Call { method, params } => {
@@ -619,6 +620,14 @@ impl Conn {
                         id,
                         Err("customTitle is reserved for term.update".into()),
                     );
+                    return;
+                }
+                if spec
+                    .meta
+                    .contains_key(ottiri_protocol::terminal_meta::PERSISTENT_KEY)
+                {
+                    let e = "persistent is reserved for term.update";
+                    reply(&self.ob, id, Err(e.into()));
                     return;
                 }
                 // A first message is checked for every role, after the role's own checks and
@@ -852,8 +861,19 @@ impl Conn {
                     });
                 reply(&self.ob, id, r);
             }
-            ClientMsg::TermClose { terminal } => {
+            // One way to end a Terminal; only the confirmation differs.
+            ClientMsg::TermClose { terminal } | ClientMsg::TermEndPersistent { terminal } => {
                 let mut reg = d.reg.lock().unwrap();
+                let person = if confirmed {
+                    super::rights_person::check(&reg, self.ingress, self.peer_pid)
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = person {
+                    drop(reg);
+                    reply(&self.ob, id, Err(e.wire()));
+                    return;
+                }
                 // No Close is acknowledged that a restart could undo: once the registry is
                 // frozen (its last state saved) every Close is refused, and an accepted
                 // Close is in the state file before it is acknowledged.
@@ -864,7 +884,7 @@ impl Conn {
                     // stays a cleanup record (leader kept, its session held) until a start
                     // confirms it; another Close changes nothing.
                     Ok(t) if t.is_unresolved() && t.close_intent() => Ok(Value::Null),
-                    Ok(t) => close_listed(&d, &mut reg, t),
+                    Ok(t) => close_listed(&d, &mut reg, t, confirmed),
                 };
                 drop(reg);
                 reply(&self.ob, id, r);
@@ -881,10 +901,31 @@ impl Conn {
                         || ottiri_protocol::terminal_meta::is_mobile_custom_title_update(
                             session_id.as_deref(),
                             meta.as_ref(),
+                        )
+                        || ottiri_protocol::terminal_meta::is_mobile_persistent_update(
+                            session_id.as_deref(),
+                            meta.as_ref(),
                         ),
-                    "role::check admits only a Mobile rename"
+                    "role::check admits only a Mobile rename or mark"
                 );
+                let marked = match meta
+                    .as_mut()
+                    .map(ottiri_protocol::terminal_meta::normalize_persistent_patch)
+                    .transpose()
+                {
+                    Ok(marked) => marked.unwrap_or(false),
+                    Err(e) => {
+                        reply(&self.ob, id, Err(e.into()));
+                        return;
+                    }
+                };
+                if marked && !offered(&d.cfg, ottiri_protocol::cap::TERM_PERSISTENT) {
+                    let e = "this Host does not know persistent sessions; update it first";
+                    reply(&self.ob, id, Err(e.into()));
+                    return;
+                }
                 if self.role == Role::Mobile
+                    && !marked
                     && !offered(&d.cfg, ottiri_protocol::cap::TERM_CUSTOM_TITLE_MOBILE)
                 {
                     reply(&self.ob, id, Err(role::forbidden("term.update")));
@@ -902,9 +943,16 @@ impl Conn {
                     }
                 };
                 let reg = d.reg.lock().unwrap();
+                // Not an agent's: it could end the Terminal after that.
+                let person = match marked {
+                    true => super::rights_person::check(&reg, self.ingress, self.peer_pid),
+                    false => Ok(()),
+                };
+                let refused = person.err().map(|e| e.wire());
                 // Lookup and visibility on one lock: the instance judged is the one updated.
                 let r = match role::listed(&reg, self.role, &terminal) {
                     Err(e) => Err(e),
+                    Ok(_) if refused.is_some() => Err(refused.unwrap_or_default()),
                     Ok(t) => match (session_id.as_deref(), t.agent_session()) {
                         // The agent's own report wins: an update naming another session is
                         // refused as a whole, its metadata (a wrong session's title) too.
@@ -1353,12 +1401,17 @@ impl Conn {
 /// Close listed Terminal `t` (registry locked, not frozen, not already closing): an exited
 /// one is removed, a live one marked closing and ended. Its rights end with it, on both
 /// ends of every Link, in the same save; a save that did not take changes nothing.
+/// `confirmed`: a person said that it may end although it is persistent.
 pub(super) fn close_listed(
     d: &Arc<Daemon>,
     reg: &mut Registry,
     t: Arc<Terminal>,
+    confirmed: bool,
 ) -> Result<Value, String> {
     let terminal = t.id;
+    if t.persistent() && !confirmed {
+        return Err(ottiri_protocol::msg::PERSISTENT.into());
+    }
     let rights = t.rights();
     // The cleanup it owes other Hosts, durable before the close is.
     super::peer_rights::owe_before_close(d, reg, terminal, &rights)?;
