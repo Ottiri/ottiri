@@ -559,7 +559,7 @@ fn resume_reserved_until_the_list_shows_it() {
 fn past_sessions_unsupported_without_capability() {
     // Without Projects either: the phone would ask for their list at any time.
     let hidden = ["project.sessions", ottiri_protocol::cap::PROJECTS];
-    let w = World::with_daemon(|c| c.hide_capabilities = hidden.map(str::to_owned).to_vec());
+    let w = World::with_daemon(move |c| c.hide_capabilities = hidden.map(str::to_owned).to_vec());
     let web = w.home.project("web");
     let s = sid();
     claude_session(&w, &web, &s, "old daemon", mins(5));
