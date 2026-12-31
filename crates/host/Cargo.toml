@@ -1,6 +1,6 @@
 [package]
 name = "ottiri-host"
-version = "0.3.20"
+version = "0.3.21"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
@@ -22,6 +22,7 @@ ottiri-buildinfo = { path = "../buildinfo" }
 [dependencies]
 anyhow = "1"
 ottiri-pair = { path = "../../apps/desktop/pair" }
+ottiri-agent-updates = { path = "../agent-updates" }
 ottiri-profile = { path = "../../apps/desktop/profile" }
 ottiri-hostlink = { path = "../hostlink" }
 base64 = "=0.22.1"

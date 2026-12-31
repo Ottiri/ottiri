@@ -2689,6 +2689,7 @@ pub(crate) mod tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            older_agent: None,
         }
     }
 

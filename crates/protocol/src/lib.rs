@@ -4,6 +4,7 @@
 //! keys, the Roster and the Relay protocol; `relay-client` adds the Relay client.
 
 pub mod agent_control;
+pub mod agent_updates;
 pub mod artifact;
 pub mod backoff;
 pub mod build;
@@ -114,6 +115,9 @@ pub mod cap {
     /// A Desktop can move this Ottiri Host to a newer build, with the calls
     /// `host_update_*`. Listed like [`TERM_NATIVE_REPLIES`].
     pub const HOST_UPDATE: &str = "host.update";
+    /// This Host keeps its agents up to date: the calls `agent_updates_*`, for a Desktop, and
+    /// `TerminalInfo.olderAgent`. Listed like [`TERM_NATIVE_REPLIES`].
+    pub const AGENT_UPDATES: &str = "agent.updates";
     /// Followed by the kind of computer the Host was built for, as in
     /// `host.platform.windows-x86_64`. Hosts up to 0.3.18 do not say it.
     pub const HOST_PLATFORM: &str = "host.platform.";

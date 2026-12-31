@@ -1,5 +1,6 @@
 // The window Settings: how this one behaves, every computer with what can be done with it, and
 // the keys.
+import { AgentRow, AgentsState, AgentsPage, AgentCommands } from "agents.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Tone, Theme, Shortcut, Icons, Icon, Action, Buttons, Check, Choice, Dialog } from "parts.slint";
@@ -28,6 +29,8 @@ export struct ComputerRow {
     away: bool,
     // Added here over SSH.
     saved: bool,
+    // It says what its agents are.
+    agents: bool,
 }
 
 // A session that an update interrupts.
@@ -35,7 +38,7 @@ export struct Interruption { title: string, detail: string }
 
 export enum Page { general, computers, keys }
 // What the page Computers shows instead of the list.
-export enum Sub { list, add, by-hand, interrupts, disconnect, leave, code, given, line }
+export enum Sub { list, agents, commands, add, by-hand, interrupts, disconnect, leave, code, given, line }
 
 component Entry inherits Rectangle {
     in property <string> text;
@@ -119,6 +122,7 @@ export component SettingsDialog inherits Dialog {
     callback open-menu(ComputerRow, length, length);
 
     private property <GivenRow> line;
+    private property <AgentRow> agent-row;
     private property <bool> taking;
     private property <bool> waits: RingState.waits;
     private property <bool> may-give: RingState.may-give;
@@ -128,12 +132,12 @@ export component SettingsDialog inherits Dialog {
     body-width: 800px;
     body-height: min(root.height - 24px, 580px);
     body-padding: 0px;
-    click-away: !root.waits && (root.page != Page.computers || root.sub == Sub.list || root.sub == Sub.by-hand);
+    click-away: !root.waits && (root.page != Page.computers || root.sub == Sub.list || root.sub == Sub.agents || root.sub == Sub.by-hand);
     init => { pages.focus(); }
     dismiss => { if root.page == Page.computers && (root.waits ? RingState.words != "" : root.sub != Sub.list) { root.back(); } else { root.close(); } }
     away => { root.close(); }
     // What had the keyboard may be gone with the view. Without one, Escape stops working.
-    changed shown => { if root.shown == Sub.list || root.shown == Sub.by-hand || root.shown == Sub.given { root.take-keys(); } }
+    changed shown => { if root.shown == Sub.list || root.shown == Sub.agents || root.shown == Sub.by-hand || root.shown == Sub.given { root.take-keys(); } }
     changed waits => { root.take-keys(); }
     changed member => { root.take-keys(); }
     changed may-give => { if !root.may-give && (root.sub == Sub.given || root.sub == Sub.line) { root.sub = Sub.list; } }
@@ -147,6 +151,7 @@ export component SettingsDialog inherits Dialog {
     function back() {
         if root.waits { RingState.withdraw(); }
         else if root.sub == Sub.line { if root.taking { root.taking = false; root.take-keys(); } else { root.sub = Sub.given; } }
+        else if root.sub == Sub.commands { root.sub = Sub.agents; }
         else { if root.sub == Sub.interrupts { root.update-not(); } root.sub = Sub.list; }
     }
     function go(page: Page) {
@@ -191,6 +196,8 @@ export component SettingsDialog inherits Dialog {
                     text: root.page == Page.general ? "General" : root.page == Page.keys ? "Keys"
                         : root.waits ? (RingState.doing == RingDoing.phone ? "Add a phone" : RingState.doing == RingDoing.creating ? "Create a Ring" : "Join your other devices")
                         : root.sub == Sub.add ? "Add a computer or phone"
+                        : root.sub == Sub.agents ? "Agents on " + (root.about.this ? "this computer" : root.about.name)
+                        : root.sub == Sub.commands ? "Update " + root.agent-row.name + " with"
                         : root.sub == Sub.by-hand ? "Update " + root.about.name
                         : root.sub == Sub.interrupts ? (root.interrupts ? "Interrupt these sessions?" : "Update now?")
                         : root.sub == Sub.disconnect ? "Remove the SSH connection to " + root.about.name + "?"
@@ -328,7 +335,7 @@ export component SettingsDialog inherits Dialog {
                                 changed has-keys => { if self.has-keys { list.reveal(i); } }
                                 clicked => { root.take-keys(); root.revive(row.id); }
                             }
-                            if row.saved || row.key != "": more := Action {
+                            if row.saved || row.agents || row.key != "": more := Action {
                                 icon: Icons.more; name: "More for " + row.name; bare: true; about: row.id + row.key;
                                 changed has-keys => { if self.has-keys { list.reveal(i); } }
                                 clicked => { root.open-menu(row, self.absolute-position.x + self.width - 220px, self.absolute-position.y + self.height + 4px); }
@@ -386,6 +393,13 @@ export component SettingsDialog inherits Dialog {
                 }
             }
 
+            if root.page == Page.computers && !root.waits && root.sub == Sub.agents: AgentsPage {
+                host: root.about.id;
+                edit(row) => { root.agent-row = row; root.sub = Sub.commands; }
+                rest => { root.take-keys(); }
+            }
+            if root.page == Page.computers && !root.waits && root.sub == Sub.commands: AgentCommands { host: root.about.id; agent: root.agent-row; done => { root.back(); } }
+
             if root.page == Page.computers && !root.waits && root.sub == Sub.by-hand: TextInput { text: root.by-hand; read-only: true; color: Theme.fg; selection-background-color: #3f6d5f; font-size: 13px; wrap: word-wrap; accessible-role: text; }
 
             if root.page == Page.computers && !root.waits && root.sub == Sub.interrupts: VerticalLayout {
@@ -423,7 +437,7 @@ export component SettingsDialog inherits Dialog {
                 rest => { root.take-keys(); }
             }
             if root.page == Page.computers && !root.waits && root.sub == Sub.line: GivenLine { line: root.line; taking <=> root.taking; back => { root.back(); } }
-            if root.page == Page.computers && !root.waits && root.sub != Sub.list && root.sub != Sub.add && root.sub != Sub.given: Rectangle { vertical-stretch: 1000; }
+            if root.page == Page.computers && !root.waits && root.sub != Sub.list && root.sub != Sub.agents && root.sub != Sub.add && root.sub != Sub.given: Rectangle { vertical-stretch: 1000; }
         }
     }
 }

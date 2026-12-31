@@ -23,7 +23,7 @@ use ottiri_protocol::msg::{
 use ottiri_protocol::negotiate::negotiate;
 use ottiri_protocol::ring::Member;
 use ottiri_protocol::{
-    cap::{HOST_PLATFORM, HOST_UPDATE},
+    cap::{AGENT_UPDATES, HOST_PLATFORM, HOST_UPDATE},
     CAPABILITIES, OPEN_INDETERMINATE,
 };
 use serde_json::{json, Value};
@@ -202,6 +202,7 @@ pub(crate) fn handle_from(
             .filter(|c| offered(&d.cfg, c))
             .copied()
             .chain(super::host_update::enabled().then_some(HOST_UPDATE))
+            .chain(super::agent_updates::enabled().then_some(AGENT_UPDATES))
             .map(str::to_string)
             .chain([format!("{HOST_PLATFORM}{}", ottiri_pair::PLATFORM)])
             .collect(),
@@ -509,6 +510,8 @@ impl Conn {
                 .as_ref()
                 .filter(|_| self.ingress == Ingress::Relay)
                 .map(|p| p.sign_key),
+            ingress: self.ingress,
+            pid: self.peer_pid,
         }
     }
 

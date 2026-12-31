@@ -80,6 +80,10 @@ fn of_computer(
             true,
         ));
     }
+    if row.agents {
+        let icon = icons.get_terminal();
+        rows.push(entry(Deed::Agents, &icon, "Agents", !row.away));
+    }
     if row.saved {
         let text = "Remove SSH connection…";
         rows.push(entry(Deed::Disconnect, &icons.get_cross(), text, true));

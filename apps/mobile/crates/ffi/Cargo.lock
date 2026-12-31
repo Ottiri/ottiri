@@ -1023,6 +1023,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "ottiri-agent-updates"
+version = "0.0.0"
+dependencies = [
+ "ottiri-platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ottiri-artifact-view"
 version = "0.0.0"
 dependencies = [
@@ -1106,13 +1115,14 @@ dependencies = [
 
 [[package]]
 name = "ottiri-host"
-version = "0.3.20"
+version = "0.3.21"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "cc",
  "dirs",
  "libc",
+ "ottiri-agent-updates",
  "ottiri-buildinfo",
  "ottiri-core",
  "ottiri-hostlink",

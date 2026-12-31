@@ -1,4 +1,5 @@
 // Layout, colors and sizes follow the workspace prototype. Show only what a Host reports.
+import { AgentRow, AgentsState } from "agents.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Tone, Theme, Shortcut, Icons, Icon, Otter, Action, Buttons, Check, Dialog, Modal, Menu, MenuEntry, Deed } from "parts.slint";
@@ -16,7 +17,7 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState }
 
 export struct TreeRow {
     host-row: bool,
@@ -64,6 +65,8 @@ export component Workspace inherits Window {
     // With its day and commit.
     in property <string> own-build;
     in property <string> session-title;
+    // It runs an older agent than a new session would, in a sentence.
+    in property <string> session-older;
     in property <string> session-path;
     in property <string> session-kind;
     in property <string> session-host;
@@ -452,6 +455,7 @@ export component Workspace inherits Window {
         // These lead to Settings. Its page is chosen before the menu gives the keys back.
         if deed == Deed.update { root.show-computers(Sub.list); if root.update-asks(root.menu-host) { root.settings-sub = Sub.interrupts; } }
         if deed == Deed.by-hand { root.settings-about = root.computer(root.menu-host); root.show-computers(Sub.by-hand); root.explain-update(root.menu-host); }
+        if deed == Deed.agents { root.settings-about = root.computer(root.menu-host); root.show-computers(Sub.agents); }
         if deed == Deed.disconnect { root.settings-about = root.computer(root.menu-host); root.show-computers(Sub.disconnect); }
         if deed == Deed.leave { root.settings-about = root.computer(root.menu-host); root.show-computers(Sub.leave); }
         root.close-menu();
@@ -740,7 +744,9 @@ export component Workspace inherits Window {
                 private property <bool> has-host: self.spare >= self.state-room + self.kind-room + self.host-room;
                 private property <length> after-host: self.spare - self.state-room - self.kind-room - self.host-room;
                 private property <bool> long: self.after-host >= self.warned-long - self.warned;
-                private property <length> path-room: self.after-host - (self.long ? self.warned-long - self.warned : 0px) - self.gap;
+                private property <length> after-warnings: self.after-host - (self.long ? self.warned-long - self.warned : 0px) - self.gap;
+                private property <bool> has-older: self.has-host && root.session-older != "" && self.after-warnings >= older-text.preferred-width + 5px;
+                private property <length> path-room: self.after-warnings - (self.has-older ? older-text.preferred-width + 5px : 0px);
                 private property <bool> has-path: self.has-host && root.session-path != "" && self.path-room >= min(90px, path-text.preferred-width + 12px);
                 private property <length> warnings-end: state-dot.x - (self.has-state ? self.state-room : 0px) - self.gap;
                 // Only measured.
@@ -768,10 +774,11 @@ export component Workspace inherits Window {
                 }
                 kind-text := Text { visible: bar.has-kind; x: more.x + more.width + bar.gap; width: self.preferred-width; height: parent.height - 1px; text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                 host-text := Text { visible: bar.has-host; x: kind-text.x + kind-text.width + 5px; width: self.preferred-width; height: parent.height - 1px; text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                older-text := Text { visible: bar.has-older; x: host-text.x + host-text.width + 5px; width: self.preferred-width; height: parent.height - 1px; text: "· older version"; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-label: root.session-older; }
                 // Its end is the folder of the project, so the start goes.
                 path-box := Rectangle {
                     private property <bool> cut: path-text.preferred-width > path-box.width - 12px + 0.5px;
-                    visible: bar.has-path; x: host-text.x + host-text.width + 5px; width: max(0px, min(bar.path-room, path-text.preferred-width + 12px)); height: parent.height - 1px;
+                    visible: bar.has-path; x: host-text.x + host-text.width + 5px + (bar.has-older ? older-text.width + 5px : 0px); width: max(0px, min(bar.path-room, path-text.preferred-width + 12px)); height: parent.height - 1px;
                     Text { x: 0; width: self.preferred-width; height: parent.height; text: "·"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                     if path-box.cut: Text { x: 8px; width: self.preferred-width; height: parent.height; text: "…"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                     Rectangle {
@@ -1011,6 +1018,7 @@ export component Workspace inherits Window {
                     padding: 9px; padding-left: 12px; padding-right: 12px; spacing: 4px;
                     told-title := Text { text: root.session-title; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
                     told-place := Text { text: root.session-kind + " · " + root.session-host + " · " + root.session-state; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    if root.session-older != "": Text { text: root.session-older; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                     told-path := Text { text: root.session-path; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
                 }
             }

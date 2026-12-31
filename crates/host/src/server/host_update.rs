@@ -45,10 +45,13 @@ pub(crate) struct Requester {
     pub conn: super::ConnId,
     /// `None`: this machine's user, over the local socket or SSH.
     pub peer: Option<ottiri_protocol::ring::SignKey>,
+    /// How it came here, for what only a person may do.
+    pub ingress: super::conn::Ingress,
+    pub pid: Option<u32>,
 }
 
 /// Its connection is still there, and from the Ring only a Desktop may ask.
-fn authorized(d: &Daemon, who: Requester) -> Result<(), String> {
+pub(super) fn authorized(d: &Daemon, who: Requester) -> Result<(), String> {
     let reg = d.reg.lock().unwrap();
     if !reg.conns.contains_key(&who.conn) {
         return Err("the requesting connection is gone".into());

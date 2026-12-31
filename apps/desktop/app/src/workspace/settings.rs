@@ -8,7 +8,10 @@ use crate::{
     updates::{self, Asked, Found},
 };
 use ottiri_pair::change::is_newer;
-use ottiri_protocol::{build::BuildId, cap::HOST_UPDATE};
+use ottiri_protocol::{
+    build::BuildId,
+    cap::{AGENT_UPDATES, HOST_UPDATE},
+};
 
 /// Reading the programs costs a moment, so not every time the window gets the focus.
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
@@ -129,18 +132,18 @@ impl App {
             // Why it failed no longer matters once the Host runs the newest build.
             let step = step.filter(|step| !step.failed || old || !status.usable());
             let working = step.is_some_and(|step| !step.failed);
-            let can = this
-                || status
-                    .daemon_capabilities
-                    .iter()
-                    .any(|it| it == HOST_UPDATE);
+            let has = |cap| status.daemon_capabilities.iter().any(|it| it == cap);
+            let can = this || has(HOST_UPDATE);
             let (line, line_tone) = match (step, &status.last_error) {
                 (Some(step), _) if step.failed => (step.text.clone(), Tone::Amber),
                 (Some(step), _) => (step.text.clone(), Tone::Mint),
                 (None, Some(error)) if !status.usable() => (error.clone(), Tone::Muted),
                 (None, _) if !status.usable() && build.is_none() => Default::default(),
                 (None, _) if old => (runs, Tone::Mint),
-                (None, _) => (runs, Tone::Muted),
+                (None, _) => match self.agents_failed(id) {
+                    Some(failed) => (format!("{runs} · {failed}"), Tone::Amber),
+                    None => (runs, Tone::Muted),
+                },
             };
             let (state, tone) = connection(status);
             let saved = matches!(self.hosts.reach(id), Reach::Ssh);
@@ -161,6 +164,7 @@ impl App {
                 hand: old && !can && !working,
                 away: !status.usable(),
                 saved,
+                agents: has(AGENT_UPDATES),
             });
         }
         // A phone, or a computer that was not reached yet.
@@ -234,6 +238,7 @@ impl App {
             updates.asked = None;
         }
         self.look_for_builds();
+        self.look_at_agents();
         self.ui.set_change_message(Default::default());
     }
 

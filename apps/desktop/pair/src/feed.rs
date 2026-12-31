@@ -128,6 +128,30 @@ pub fn restrict(setting: Option<String>, tested: bool) {
     let _ = LOCAL.set(setting.or(tested.then(String::new)));
 }
 
+/// This process belongs to a test: it must not reach a public server by itself.
+pub fn tested() -> bool {
+    LOCAL.get().is_some_and(Option::is_some)
+}
+
+/// The newest version of a package at npm. A test names a server on this machine.
+pub fn newest_at_npm(package: &str, test: Option<&str>) -> Result<String, String> {
+    if test.is_some_and(|base| !base.starts_with("http://127.0.0.1:")) {
+        return Err("a test asks only this machine".into());
+    }
+    let base = test.unwrap_or("https://registry.npmjs.org");
+    let name = package.replace('/', "%2f");
+    let request = agent(test.is_some()).get(&format!("{base}/-/package/{name}/dist-tags"));
+    let answer = request.config().timeout_global(Some(ASK)).build().call();
+    let mut answer =
+        answer.map_err(|error| format!("npm cannot be asked for the newest version: {error}"))?;
+    let mut text = String::new();
+    let mut reader = answer.body_mut().as_reader().take(LATEST_MAX);
+    let odd = || "npm does not say the newest version".to_owned();
+    reader.read_to_string(&mut text).map_err(|_| odd())?;
+    let tags: serde_json::Value = serde_json::from_str(&text).map_err(|_| odd())?;
+    tags["latest"].as_str().map(str::to_owned).ok_or_else(odd)
+}
+
 /// A client for one of Ottiri's servers, or for a test server on this machine.
 pub(crate) fn agent(local: bool) -> ureq::Agent {
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());

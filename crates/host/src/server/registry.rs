@@ -254,6 +254,7 @@ impl Daemon {
                     info.completion_attention = None;
                 }
                 info.artifacts = super::artifacts::list(self, t);
+                info.older_agent = super::agent_updates::older(&info);
                 info
             })
             .collect()

@@ -48,6 +48,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+mod agents;
 mod browsing;
 mod conversing;
 mod finding;
@@ -65,7 +66,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -156,6 +157,8 @@ struct App {
     root: PathBuf,
     look: RefCell<Look>,
     updates: RefCell<settings::Updates>,
+    agents: RefCell<agents::Agents>,
+    agent_rows: Rc<VecModel<AgentRow>>,
     computer_rows: Rc<VecModel<ComputerRow>>,
     interrupt_rows: Rc<VecModel<Interruption>>,
     attention: RefCell<Attention>,
@@ -1226,6 +1229,7 @@ impl App {
             ui.set_session_controls(access::has_control(info));
             ui.set_session_asks(access::waiting(info).is_some());
             ui.set_session_holds(access::holds(info));
+            ui.set_session_older(agents::older(info).into());
             ui.set_session_ended(info.exit_code.is_some());
             let refused = info.input_refused.then(|| key.clone());
             if refused.is_some() && *self.input_refused.borrow() != refused {
@@ -1241,6 +1245,7 @@ impl App {
             ui.set_session_controls(false);
             ui.set_session_asks(false);
             ui.set_session_holds(false);
+            ui.set_session_older(Default::default());
             ui.set_session_ended(false);
         }
         let online = host.is_some_and(|host| host.status.usable());
@@ -2592,6 +2597,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         root: root.to_owned(),
         look: RefCell::new(look),
         updates: RefCell::default(),
+        agents: RefCell::default(),
+        agent_rows: Rc::default(),
         computer_rows: Rc::default(),
         interrupt_rows: Rc::default(),
         attention: RefCell::new(Attention::new(root)),
@@ -2656,6 +2663,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.global::<RingState>()
         .set_given(app.ring_given.clone().into());
     ui.set_computers(app.computer_rows.clone().into());
+    ui.global::<AgentsState>()
+        .set_rows(app.agent_rows.clone().into());
     ui.set_interrupted(app.interrupt_rows.clone().into());
     macro_rules! on {
         ($event:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {
@@ -2805,6 +2814,20 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_add_host, |app, target, name| app
         .add_host(&target, &name));
     on!(on_remove_host, |app, id| app.remove_host(&id));
+    let agents = ui.global::<AgentsState>();
+    on!(agents; on_look, |app, host| app.agents_ask(&host, "info", serde_json::json!({})));
+    on!(agents; on_flip, |app, host| app.flip_agents(&host));
+    on!(agents; on_now, |app, host, agent| {
+        let agent = (!agent.is_empty()).then(|| agent.as_str());
+        app.agents_ask(&host, "now", serde_json::json!({ "agent": agent }));
+    });
+    on!(agents; on_back, |app, host, agent| {
+        app.agents_ask(&host, "back", serde_json::json!({ "agent": agent.as_str() }));
+    });
+    on!(agents; on_set_commands, |app, host, agent, text| {
+        let commands: Vec<_> = text.lines().collect();
+        app.agents_ask(&host, "commands", serde_json::json!({ "agent": agent.as_str(), "commands": commands }));
+    });
     let ring = ui.global::<RingState>();
     on!(ring; on_create, |app| app
         .ring

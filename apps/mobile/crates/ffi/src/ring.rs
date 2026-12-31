@@ -2434,6 +2434,7 @@ mod completion_attention_tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            older_agent: None,
         };
         let mut t = TerminalView::from(&info);
         assert!(unread(&t, None), "without names the time decides");

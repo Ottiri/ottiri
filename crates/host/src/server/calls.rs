@@ -65,7 +65,9 @@ pub(crate) fn spawn_call(
     let artifacts = super::artifacts::CALLS
         .contains(&method.as_str())
         .then(|| d.clone());
-    let native = (role == Role::Desktop && super::host_update::is(&method)).then(|| d.clone());
+    let native = (role == Role::Desktop
+        && (super::host_update::is(&method) || super::agent_updates::is(&method)))
+    .then(|| d.clone());
     // A Mobile's results: every first prompt and message preview with the sender lines it
     // may not see replaced, before core clips them (ADR-0012).
     let shown = (role == Role::Mobile)
@@ -76,6 +78,12 @@ pub(crate) fn spawn_call(
             // Needs `panic = "unwind"`: ottirid release builds use the release-daemon profile.
             // The role's history checks run here, off the connection's reader.
             let res = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(d) = native
+                    .as_ref()
+                    .filter(|_| super::agent_updates::is(&method))
+                {
+                    return super::agent_updates::call(d, who, &method, params);
+                }
                 if let Some(d) = &native {
                     return super::host_update::call(d, who, &method, params);
                 }

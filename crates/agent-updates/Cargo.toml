@@ -1,0 +1,18 @@
+[package]
+name = "ottiri-agent-updates"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Finds out how an agent was installed on this computer, and updates it in that way"
+
+[lib]
+doctest = false
+
+[dependencies]
+ottiri-platform = { path = "../platform" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

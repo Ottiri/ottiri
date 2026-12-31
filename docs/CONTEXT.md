@@ -190,7 +190,8 @@ _Avoid_: repo, workspace, folder
 ### Versions
 
 - Devices of different versions keep working together. A feature one side lacks is not offered, or answers with a message (ADR-0014).
-- A **Desktop** can update any **Host** of its **Ring**. Nothing updates without being asked, and nothing is downgraded.
+- A **Desktop** can update any **Host** of its **Ring**. Ottiri never updates itself without being asked, and nothing is downgraded.
+- A **Host** keeps its agents at their newest version, in the way each was installed or with the commands a user set, unless a user switched that off (ADR-0017). Open sessions keep the version they started with.
 - A **Mobile** never updates, installs or starts a **Daemon**.
 
 ## Easily confused

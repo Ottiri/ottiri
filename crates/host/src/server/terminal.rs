@@ -4174,6 +4174,7 @@ impl Terminal {
             own_screen: exit_code.is_none() && self.unsent.lock().unwrap().screen,
             // Filled in where the list is made.
             artifacts: Vec::new(),
+            older_agent: None,
         }
     }
 
@@ -4814,6 +4815,7 @@ mod status_tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            older_agent: None,
         };
         let size = |i: &TerminalInfo| serde_json::to_vec(i).unwrap().len();
         // The widest character in JSON: four UTF-8 bytes, or two for an escaped `"`.

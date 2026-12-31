@@ -1,0 +1,114 @@
+// The page that says which agents a computer has, and how they stay up to date.
+import { Theme, Action, Check, Buttons } from "parts.slint";
+import { Note, Heading } from "ring.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct AgentRow {
+    id: string,
+    name: string,
+    // Its versions, and how it was installed.
+    line: string,
+    // What is going on, or why it was not updated.
+    detail: string,
+    warns: bool,
+    // It can be updated now.
+    offer: bool,
+    // The version before, when it is still there.
+    back: string,
+    // One in each line.
+    commands: string,
+}
+
+export global AgentsState {
+    // Nothing is known yet, or no longer.
+    in property <bool> known;
+    in property <bool> on;
+    in property <bool> looking;
+    in property <string> message;
+    in property <[AgentRow]> rows;
+    callback look(string);
+    callback flip(string);
+    // An empty agent: only look for new versions.
+    callback now(string, string);
+    callback back(string, string);
+    callback set-commands(string, string, string);
+}
+
+export component AgentsPage inherits VerticalLayout {
+    in property <string> host;
+    // The agent whose commands are on the screen.
+    in-out property <AgentRow> editing;
+    callback edit(AgentRow);
+    // What had the keyboard may go away.
+    callback rest();
+    spacing: 12px; vertical-stretch: 1;
+    init => { AgentsState.look(root.host); root.rest(); }
+    Timer { interval: 1.5s; running: true; triggered => { AgentsState.look(root.host); } }
+    if AgentsState.known: Check {
+        text: "Keep agents updated"; detail: "Open sessions keep the version they started with";
+        checked: AgentsState.on; controlled: true; flipped => { AgentsState.flip(root.host); }
+    }
+    if AgentsState.known: ScrollView {
+        vertical-stretch: 1000; min-height: 60px;
+        content-width: self.visible-width; content-height: max(self.visible-height, all.preferred-height);
+        all := VerticalLayout {
+            x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; alignment: start;
+            for row in AgentsState.rows: VerticalLayout {
+                padding-top: 12px; padding-bottom: 12px; spacing: 4px;
+                accessible-role: list-item; accessible-label: row.name + ", " + row.line + (row.detail == "" ? "" : ", " + row.detail);
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center; spacing: 3px; horizontal-stretch: 1;
+                        Heading { text: row.name; }
+                        Note { text: row.line; }
+                    }
+                    if row.back != "": Action { text: "Back to " + row.back; name: "Take " + row.name + " back to " + row.back; about: row.id; enabled: !AgentsState.looking; clicked => { root.rest(); AgentsState.back(root.host, row.id); } }
+                    if row.offer: Action { text: "Update"; name: "Update " + row.name; primary: true; about: row.id; enabled: !AgentsState.looking; clicked => { root.rest(); AgentsState.now(root.host, row.id); } }
+                    // The last one: it is always there, so it stays in its place.
+                    Action { text: "Command"; name: "Set how " + row.name + " is updated"; about: row.id; clicked => { root.edit(row); } }
+                }
+                if row.detail != "": Text { text: row.detail; color: row.warns ? Theme.amber : Theme.muted; font-size: 12px; wrap: word-wrap; }
+            }
+            if AgentsState.rows.length == 0 && !AgentsState.looking: Note { text: "Claude, Codex and Pi are not installed there."; }
+        }
+    }
+    if AgentsState.message != "": Text { text: AgentsState.message; accessible-role: text; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+    if !AgentsState.known && AgentsState.message == "": Note { text: "Asking…"; }
+    if AgentsState.known: HorizontalLayout {
+        alignment: start; vertical-stretch: 0;
+        Action { text: AgentsState.looking ? "Looking…" : "Look for new versions"; enabled: !AgentsState.looking; clicked => { AgentsState.now(root.host, ""); } }
+    }
+}
+
+/// The commands that a person gives for one agent.
+export component AgentCommands inherits VerticalLayout {
+    in property <string> host;
+    in property <AgentRow> agent;
+    callback done();
+    spacing: 12px; vertical-stretch: 0;
+    init => { input.text = root.agent.commands; input.focus(); }
+    Note { text: "One command in each line, run in order in the home folder of that computer. The first that fails ends the update. Without any, Ottiri updates " + root.agent.name + " in the way it was installed."; }
+    Rectangle {
+        height: 150px; border-radius: 8px; border-width: 1px; border-color: input.has-focus ? Theme.mint : Theme.line; background: Theme.bg; clip: true;
+        TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+        flick := Flickable {
+            x: 12px; y: 9px; width: parent.width - 24px; height: parent.height - 18px;
+            content-width: self.width; content-height: max(self.height, input.preferred-height);
+            input := TextInput {
+                width: flick.width; height: max(flick.height, self.preferred-height);
+                single-line: false; wrap: char-wrap; color: Theme.fg; font-size: 13px;
+                selection-background-color: #3f6d5f; selection-foreground-color: Theme.fg;
+                accessible-role: text-input; accessible-label: "Commands that update " + root.agent.name;
+                cursor-position-changed(at) => {
+                    if at.y + flick.content-y < 0px { flick.content-y = -at.y; }
+                    else if at.y + 20px + flick.content-y > flick.height { flick.content-y = min(0px, flick.height - at.y - 20px); }
+                }
+            }
+        }
+    }
+    Buttons {
+        Action { text: "Cancel"; clicked => { root.done(); } }
+        Action { text: "Save"; primary: true; clicked => { AgentsState.set-commands(root.host, root.agent.id, input.text); root.done(); } }
+    }
+}

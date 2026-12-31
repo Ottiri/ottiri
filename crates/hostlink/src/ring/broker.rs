@@ -1252,7 +1252,9 @@ impl Session {
                         "broker Call cannot manage membership or Daemon lifecycle",
                     ));
                 }
-                h.call(method, params, done);
+                let person_only = ottiri_protocol::agent_updates::person_only(&method);
+                let forward = move || h.call(method, params, done);
+                self.person_gate(broker, id, person_only, Box::new(forward));
             }
             BrokerOperation::Open { spec, subscription } => {
                 let terminal = spec.terminal;

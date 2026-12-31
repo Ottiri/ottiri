@@ -1,6 +1,6 @@
 [package]
 name = "ottiri"
-version = "0.3.20"
+version = "0.3.21"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -25,6 +25,7 @@ ottiri-platform = { path = "../../../crates/platform" }
 ottiri-protocol = { path = "../../../crates/protocol" }
 ottiri-terminal = { path = "../terminal" }
 ottiri-pair = { path = "../pair" }
+ottiri-agent-updates = { path = "../../../crates/agent-updates" }
 ottiri-profile = { path = "../profile" }
 uuid = { version = "1", features = ["v4"] }
 

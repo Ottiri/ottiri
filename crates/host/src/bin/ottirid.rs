@@ -461,6 +461,7 @@ fn start(root: PathBuf, user: bool, original: OriginalEnvironment) -> i32 {
         return 1;
     }
     ottiri_host::server::host_update::enable(&root);
+    ottiri_host::server::agent_updates::enable(&prepared.paths().xdg_config);
     let code = ottiri_host::serve(&ottiri_host::cli::Opts {
         home: Some(prepared.paths().home.clone()),
         socket: Some(prepared.paths().daemon_socket.clone()),

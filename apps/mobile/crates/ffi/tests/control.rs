@@ -592,6 +592,7 @@ fn terminal_view_skip_and_session_fields() {
         input_refused: false,
         input_held: false,
         own_screen: false,
+        older_agent: None,
     };
     let v = |skip, sid| TerminalView::from(&info(skip, sid));
     assert!(v(Some(true), Some("s")).skip_permissions);

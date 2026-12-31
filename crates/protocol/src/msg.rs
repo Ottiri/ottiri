@@ -1276,6 +1276,13 @@ pub struct TerminalInfo {
         deserialize_with = "crate::artifact::lenient_list"
     )]
     pub artifacts: Vec<crate::artifact::ArtifactInfo>,
+    /// The agent runs an older version than a new session would (capability `agent.updates`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub older_agent: Option<crate::agent_updates::OlderAgent>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -1905,6 +1912,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                older_agent: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2048,6 +2056,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                older_agent: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2077,6 +2086,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                older_agent: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2186,6 +2196,7 @@ mod tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            older_agent: None,
         }
     }
 

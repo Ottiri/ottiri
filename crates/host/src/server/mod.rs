@@ -20,6 +20,7 @@
 
 pub mod adoption;
 mod agent;
+pub mod agent_updates;
 mod artifacts;
 mod attribution;
 mod calls;
@@ -1323,6 +1324,11 @@ impl DaemonProbe {
     pub fn exiting(&self) -> bool {
         self.0.exiting.load(Ordering::SeqCst)
     }
+
+    /// Something in the list of Terminals changed.
+    fn tell(&self) {
+        artifacts::changed(&self.0);
+    }
 }
 
 /// Whether `d` is connected to its Ring's Relay now (`ring.identity`'s state).
@@ -1359,6 +1365,7 @@ pub fn run_serve(mut cfg: Config, stop: Arc<StopLatch>) -> i32 {
     };
     stop.arm(&h);
     host_update::serving(h.probe());
+    agent_updates::serving(h.probe());
     let reason = h.wait();
     crate::log!("INFO", "exiting: {reason:?}");
     0

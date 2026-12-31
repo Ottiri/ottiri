@@ -354,7 +354,7 @@ def hosts(tmp, viewer, daemon, shots):
         print('PASS: a Host known by SSH and in the Ring is one entry with the same shell')
 
         two.ring()
-        device_menu(two, 0, 1, danger=True)
+        device_menu(two, 0, 2, danger=True)
         two.xd('key', 'Tab', 'Return')
         wait_for(lambda: two.members() == 0, 'the Host has left', two.window)
         time.sleep(3)
@@ -447,7 +447,7 @@ def aliases(tmp, viewer, daemon, shots):
         one.shot('l5-before-remove')
         one.xd('mousemove', 607, 299, 'sleep', 1)
         one.shot('l5-label')
-        device_menu(one, 1, 1, danger=True)
+        device_menu(one, 1, 2, danger=True)
         one.shot('l6-asked')
         one.xd('key', 'Tab', 'Return', 'sleep', 1, 'key', 'Escape', 'sleep', 5)
         one.shot('l7-removed')
@@ -1584,7 +1584,7 @@ def membership(tmp, viewer, daemon, shots):
             assert one.members() == two.members() == 4
             print('PASS: membership survives a restart of windows, Hosts and Relay')
 
-            device_menu(two, 0, 1, danger=True)
+            device_menu(two, 0, 2, danger=True)
             two.shot('6-leave')
             two.xd('key', 'Tab', 'Return')
             wait_for(lambda: two.members() == 0, 'the Host has left', two.window)
@@ -1598,7 +1598,7 @@ def membership(tmp, viewer, daemon, shots):
             # A menu closes when its row changes, as when that computer comes online.
             time.sleep(4 if WINDOWS else 1)
             # The other computer is the second row.
-            device_menu(one, 1, 1, danger=True)
+            device_menu(one, 1, 2, danger=True)
             one.shot('7-remove')
             one.xd('key', 'Tab', 'Return')
             wait_for(lambda: one.members() == 2 and two.members() == 0, 'removed', one.window, two.window)

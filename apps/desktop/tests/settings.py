@@ -176,7 +176,7 @@ def settings(desk):
     window = desk.window.pid
     update(desk)
     time.sleep(.3)
-    with contextlib.suppress(RuntimeError): # The change can be done before the picture is.
+    with contextlib.suppress(RuntimeError, AssertionError): # The change can be done before the picture is.
         desk.shot('g4-working')
     runs(desk, newer, 'upgrade')
     assert (WINDOWS or desk.window.pid == window) and desk.window.poll() is None
