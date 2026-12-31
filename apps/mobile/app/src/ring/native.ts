@@ -38,6 +38,7 @@ import {
   StepKind as FfiStepKind,
   UpdateSide,
   checkDeviceCode as ffiCheckDeviceCode,
+  checkProjectName as ffiCheckProjectName,
   checkTerminalName as ffiCheckTerminalName,
   checkStartupParameter as ffiCheckStartupParameter,
   newReplyId as ffiNewReplyId,
@@ -384,7 +385,9 @@ function terminal(t: TerminalView): Terminal {
     title: t.title,
     customTitle: t.customTitle,
     persistent: t.persistent,
+    project: t.project,
     projectName: t.projectName,
+    suggestedProject: t.suggestedProject ? { ...t.suggestedProject } : undefined,
     agentStatus: t.agentStatus === undefined ? undefined : agentStates[t.agentStatus],
     statusAtMs: num(t.statusAtMs),
     ...(t.background ? { background: { works: t.background.works, label: t.background.label, more: Number(t.background.more) } } : {}),
@@ -598,6 +601,7 @@ export function snapshot(s: RingSnapshot): Snapshot {
     relayHosted: s.relayHosted,
     notice: s.notice ? relayNotice(s.notice) : undefined,
     ringId: s.ringId,
+    projects: (s.projects ?? []).map((p) => ({ id: p.id, name: p.name, changeable: p.changeable, parts: p.parts.map((x) => ({ ...x })) })),
   };
 }
 
@@ -1171,7 +1175,7 @@ export function createNativeRingClient(): RingClient {
     listProjects: (hostKey, signal) =>
       guarded(async () => (await h().listProjects(hostKey, signal ? { signal } : undefined)).map(project)),
     startChat: (req) =>
-      guarded(() => h().startChat(req.hostKey, req.cwd, req.agent, req.message, req.projectName)),
+      guarded(() => h().startChat(req.hostKey, req.cwd, req.agent, req.message, req.projectName, req.project)),
     lastChatHost: () => h().lastChatHost(),
     listPastSessions: (hostKey, cwd, before, signal) =>
       guarded(async () =>
@@ -1274,6 +1278,25 @@ export function createNativeRingClient(): RingClient {
       guarded(() => h().closeTerminal(hostKey, terminalId, persistent, epochArg(sessionEpoch))),
     persistTerminal: (hostKey, terminalId, on, sessionEpoch) =>
       guarded(() => h().persistTerminal(hostKey, terminalId, on, epochArg(sessionEpoch))),
+    moveTerminal: (hostKey, terminalId, project, sessionEpoch) =>
+      guarded(() => h().moveTerminal(hostKey, terminalId, project, epochArg(sessionEpoch))),
+    projectsAt: (hostKey, folders, signal) =>
+      guarded(async () => (await h().projectsAt(hostKey, folders, signal ? { signal } : undefined)).map((p) => (p ? { ...p } : undefined))),
+    checkProjectName: (text) => nameCheck(() => ffiCheckProjectName(text)),
+    createProject: (name) => guarded(async () => h().createProject(name)),
+    changeProject: (c) =>
+      guarded(async () => {
+        switch (c.kind) {
+          case 'rename':
+            return h().renameProject(c.project, c.name);
+          case 'join':
+            return h().joinProject(c.project, c.into);
+          case 'separate':
+            return h().separateProject(c.part);
+          case 'delete':
+            return h().deleteProject(c.project);
+        }
+      }),
     relaunch: (hostKey, terminalId, skip, sessionEpoch) =>
       guarded(() => h().relaunchTerminal(hostKey, terminalId, skip, epochArg(sessionEpoch))),
     checkTerminalName: (text) => nameCheck(() => ffiCheckTerminalName(text)),

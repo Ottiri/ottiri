@@ -37,7 +37,7 @@ def interrupts(desk):
         before = {info['terminal'] for info in reported(desk)}
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new session', desk.window)
         id = next(info for info in reported(desk) if info['terminal'] not in before)['terminal']
         time.sleep(5)

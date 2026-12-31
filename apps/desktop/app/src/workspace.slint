@@ -9,6 +9,7 @@ import { Tools } from "tools.slint";
 import { FilesPanel, FileRow, FileLine } from "files.slint";
 import { SettingsDialog, ComputerRow, Interruption, Page, Sub } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
+import { WorkRow, WorkRows, WorkAsk, WorkDialog } from "projects.slint";
 import { RingState, RingStanding, RingDoing, GivenRow } from "ring.slint";
 import { Conversation, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon } from "conversation.slint";
 import { TerminalView, CellRun, CellPart } from "../../terminal/src/terminal.slint";
@@ -17,11 +18,14 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, WorkRow, WorkAsk }
+
+export enum Row { session, host, project }
 
 export struct TreeRow {
-    host-row: bool,
+    kind: Row,
     host: string,
+    // Of a session or a Project.
     id: string,
     title: string,
     // Of a Host: how this window reaches it.
@@ -29,7 +33,7 @@ export struct TreeRow {
     state: string,
     tone: Tone,
     selected: bool,
-    // Of a Host: its sessions are not shown.
+    // Of a Host or a Project: its sessions are not shown.
     folded: bool,
     // Of a session: ending it needs its own confirmation.
     persistent: bool,
@@ -370,6 +374,9 @@ export component Workspace inherits Window {
     in property <string> session-host-id;
     in property <string> session-id;
     callback fold(string);
+    // The list is by Project and not by Host. Only in the windows of this computer.
+    in property <bool> by-project;
+    callback group-by(bool);
     // Where the open session is in the list. `bring` changes when it has to be visible.
     in property <length> active-top;
     in-out property <int> bring;
@@ -384,6 +391,24 @@ export component Workspace inherits Window {
     callback add-host(string, string) -> bool;
     callback remove-host(string);
     in-out property <string> new-project;
+    // The Project that the dialog was opened for. Empty: the folder suggests one.
+    in-out property <string> new-work;
+    // The Host can put a session into a Project.
+    in property <bool> new-sorts;
+    // The Project of a new session, or in the dialog about a Project.
+    in-out property <string> work-text;
+    in property <[WorkRow]> work-rows;
+    in property <bool> work-ready;
+    in property <string> work-about;
+    in property <string> work-error;
+    private property <WorkAsk> work-ask: WorkAsk.none;
+    callback host-for(string) -> string;
+    callback type-project(string);
+    callback pick-project(string);
+    callback step-project(int) -> int;
+    callback ask-project(WorkAsk, string) -> bool;
+    callback do-project() -> bool;
+    function start-ask(ask: WorkAsk, id: string) { if root.ask-project(ask, id) { root.work-ask = ask; } }
     in-out property <string> new-shell;
     // "claude", "codex", "pi", or empty for a shell. Kept for the next session.
     in-out property <string> new-agent: "claude";
@@ -403,6 +428,8 @@ export component Workspace inherits Window {
     // Not bound to the height: the height of a dialog belongs to the layout that it would change.
     private property <length> tall: 800px;
     changed height => { root.tall = root.height; }
+    // With several Hosts, New session leaves out what it can spare in a low window.
+    private property <bool> low: root.tall < 600px && root.hosts.length > 1;
     // The buttons of a prompt or request go away with it. One that had the focus would leave
     // the window without a keyboard.
     private property <string> asked: root.reading.id + root.reading.prompt-id + root.reading.request;
@@ -411,7 +438,7 @@ export component Workspace inherits Window {
     changed asked => { if root.view == 1 && !root.dialog-open { shortcuts.focus(); } }
     private property <bool> ending;
     private property <bool> ending-persistent;
-    out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project;
+    out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project || root.work-ask != WorkAsk.none;
 
     callback select(string, string);
     callback step(int);
@@ -442,16 +469,22 @@ export component Workspace inherits Window {
     callback close-menu();
     private property <string> menu-host;
     private property <string> menu-id;
+    private property <string> menu-project;
+    callback open-project-menu(string);
     private property <length> menu-x;
     private property <length> menu-y;
     function show-title-menu() {
-        root.menu-host = root.session-host-id; root.menu-id = root.session-id;
+        root.menu-host = root.session-host-id; root.menu-id = root.session-id; root.menu-project = "";
         root.menu-x = more.absolute-position.x; root.menu-y = more.absolute-position.y + more.height + 4px;
         root.open-menu(root.session-host-id, root.session-id, true);
     }
     function show-menu(host: string, id: string, x: length, y: length) {
-        root.menu-host = host; root.menu-id = id; root.menu-x = x; root.menu-y = y;
+        root.menu-host = host; root.menu-id = id; root.menu-project = ""; root.menu-x = x; root.menu-y = y;
         root.open-menu(host, id, false);
+    }
+    function show-project-menu(id: string, x: length, y: length) {
+        root.menu-host = ""; root.menu-id = ""; root.menu-project = id; root.menu-x = x; root.menu-y = y;
+        root.open-project-menu(id);
     }
     // Over Settings the keys go back to it. A question that the menu led to has taken them already.
     public function menu-closed() { if root.in-settings { if root.settings-sub == Sub.list { Modal.recall += 1; } } else if !root.dialog-open { root.focus-terminal(); } }
@@ -477,7 +510,13 @@ export component Workspace inherits Window {
         }
         if deed == Deed.persist && root.aim(root.menu-host, root.menu-id) { root.persist-session(!root.about-persistent); }
         if deed == Deed.end { root.start-ending(root.menu-host, root.menu-id); }
-        if deed == Deed.create { if root.in-settings { root.leave-dialog(); } root.new-host = root.menu-host; root.open-create(); }
+        if deed == Deed.create && root.menu-project != "" { root.new-host = root.host-for(root.menu-project); root.open-create-for(root.menu-project); }
+        if deed == Deed.create && root.menu-project == "" { if root.in-settings { root.leave-dialog(); } root.new-host = root.menu-host; root.open-create(); }
+        if deed == Deed.move && root.aim(root.menu-host, root.menu-id) { root.start-ask(WorkAsk.move, ""); }
+        if deed == Deed.join { root.start-ask(WorkAsk.join, root.menu-project); }
+        if deed == Deed.separate { root.start-ask(WorkAsk.separate, root.menu-project); }
+        if deed == Deed.rename-project { root.start-ask(WorkAsk.rename, root.menu-project); }
+        if deed == Deed.delete-project { root.start-ask(WorkAsk.delete, root.menu-project); }
         if deed == Deed.revive { root.revive(root.menu-host); }
     }
     callback dismiss-notice();
@@ -498,9 +537,10 @@ export component Workspace inherits Window {
     public function rescue-focus() { if root.access-docked { root.access-called += 1; } else { root.focus-terminal(); } }
     public function focus-files() { if root.files-open && root.view == 2 { files.take-keys(); } }
     function start-settings(page: Page) { root.host-error = ""; root.settings-page = page; root.settings-sub = Sub.list; root.open-settings(); root.in-settings = true; }
-    function open-create() { if root.can-create { root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
+    function open-create() { root.open-create-for(""); }
+    function open-create-for(project: string) { if root.can-create { root.new-work = project; root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
     function start-search() { root.open-search(); root.searching = true; }
-    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.ending-persistent = false; root.renaming = false; root.changing = false; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
+    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.ending-persistent = false; root.renaming = false; root.changing = false; root.work-ask = WorkAsk.none; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
 
     shortcuts := FocusScope {
         capture-key-pressed(event) => {
@@ -650,35 +690,63 @@ export component Workspace inherits Window {
                     count := Text { text: root.session-count; color: Theme.muted; font-size: 12px; }
                 }
             }
+            Rectangle {
+                x: parent.width - self.width - 11px; y: 18px; width: by.preferred-width; height: 26px; border-radius: 7px; border-width: 1px; border-color: Theme.line;
+                by := HorizontalLayout {
+                    for name[i] in ["Host", "Project"]: by-one := Rectangle {
+                        private property <bool> chosen: root.by-project == (i == 1);
+                        border-radius: 7px; background: self.chosen ? Theme.raised : transparent;
+                        accessible-role: radio-button; accessible-label: "List by " + name; accessible-checked: self.chosen;
+                        accessible-action-default => { root.group-by(i == 1); }
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px;
+                            Text { text: name; color: by-one.chosen ? Theme.fg : by-touch.has-hover ? Theme.fg : Theme.muted; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                        }
+                        by-touch := TouchArea { mouse-cursor: pointer; clicked => { root.group-by(i == 1); root.focus-terminal(); } }
+                    }
+                }
+            }
             sessions := ListView {
                 x: 10px; y: 56px; width: parent.width - 21px; height: parent.height - self.y;
                 for row in root.tree: Rectangle {
-                    height: row.host-row ? 40px : 56px;
-                    if row.host-row: Rectangle {
+                    height: row.kind == Row.session ? 56px : 40px;
+                    if row.kind != Row.session: Rectangle {
+                        private property <bool> of-host: row.kind == Row.host;
                         border-radius: 7px; background: host-touch.has-hover ? Theme.raised : transparent;
-                        accessible-role: button; accessible-label: row.title + ", " + row.detail + ", " + row.state + (row.folded ? ", show its sessions" : ", hide its sessions");
-                        accessible-action-default => { root.fold(row.host); }
+                        accessible-role: button; accessible-label: row.title + ", " + (self.of-host ? row.detail + ", " : "") + row.state + (row.folded ? ", show its sessions" : ", hide its sessions");
+                        accessible-action-default => { root.fold(self.of-host ? row.host : row.id); }
                         host-touch := TouchArea {
                             pointer-event(event) => {
-                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.show-menu(row.host, "", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                    if row.kind == Row.host { root.show-menu(row.host, "", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                    else { root.show-project-menu(row.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                }
                             }
-                            clicked => { root.fold(row.host); root.focus-terminal(); } }
+                            clicked => { root.fold(row.kind == Row.host ? row.host : row.id); root.focus-terminal(); } }
                       HorizontalLayout {
                         padding-left: 8px; padding-right: 8px; spacing: 7px;
                         VerticalLayout { alignment: center; Icon { commands: row.folded ? Icons.closed : Icons.chevron; size: 14px; } }
-                        VerticalLayout { alignment: center; Icon { commands: Icons.laptop; tint: Theme.fg; } }
+                        VerticalLayout { alignment: center; Icon { commands: row.kind == Row.host ? Icons.laptop : Icons.folder; tint: Theme.fg; } }
                         Text { text: row.title; color: Theme.fg; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; min-width: min(40px, self.preferred-width); }
-                        Rectangle {
+                        if row.kind == Row.host: Rectangle {
                             width: reach.preferred-width + 10px; horizontal-stretch: 0;
                             Rectangle { height: 17px; border-radius: 5px; border-width: 1px; border-color: Theme.line; }
                             reach := Text { text: row.detail; color: Theme.muted; font-size: 10.5px; }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
+                        if row.kind == Row.host: VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.tone(row.tone); } }
                         Text { text: row.state; color: row.tone == Tone.amber ? Theme.amber : Theme.muted; font-size: 11px; vertical-alignment: center; }
+                        // The place for the button, which must be in front of what folds it.
+                        if row.kind == Row.project && (host-touch.has-hover || dots-touch.has-hover): Rectangle { width: 20px; }
                       }
+                        dots := Rectangle {
+                            visible: row.kind == Row.project && (host-touch.has-hover || dots-touch.has-hover);
+                            x: parent.width - self.width - 5px; y: 9px; width: 24px; height: 22px; border-radius: 6px; background: dots-touch.has-hover ? Theme.line : transparent;
+                            for dot in 3: Rectangle { x: 5px + dot * 5px; width: 3px; height: 3px; border-radius: 1.5px; background: Theme.fg; }
+                            dots-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-project-menu(row.id, dots.absolute-position.x, dots.absolute-position.y + dots.height + 4px); } }
+                        }
                     }
-                    if !row.host-row: Rectangle {
+                    if row.kind == Row.session: Rectangle {
                         y: 1px; height: parent.height - 2px; border-radius: 7px; clip: true;
                         background: row.selected ? #243e38 : row-touch.has-hover ? Theme.raised : transparent;
                         accessible-role: list-item;
@@ -1096,11 +1164,11 @@ export component Workspace inherits Window {
         close => { if !root.changing-build { root.update-not(); root.leave-dialog(); } }
     }
     if root.creating: Dialog {
-        width: root.width; height: root.height; title: "New session"; steady: true;
+        width: root.width; height: root.height; title: root.low ? "" : "New session"; steady: true; body-padding: root.low ? 14px : 22px; body-spacing: root.low ? 8px : 12px;
         dismiss => { root.leave-dialog(); }
         init => { path.focus(); path.select-all(); }
         typing := Timer { interval: 200ms; running: false; triggered => { self.running = false; root.look(root.new-project); } }
-        if root.hosts.length > 1: Text { text: "Host"; color: Theme.muted; font-size: 12px; }
+        if root.hosts.length > 1 && !root.low: Text { text: "Host"; color: Theme.muted; font-size: 12px; }
         choices := Rectangle {
             height: root.hosts.length > 1 ? min(root.hosts.length, max(2, root.fitting - 1)) * 34px : 0px; visible: root.hosts.length > 1;
             // Not a ListView: Tab must reach the rows that are scrolled away too.
@@ -1126,21 +1194,52 @@ export component Workspace inherits Window {
                 }
             }
         }
-        Text { text: "Project folder"; color: Theme.muted; font-size: 12px; }
-        path := Field {
-            text <=> root.new-project; placeholder-text: "/path/to/project";
-            edited => { typing.running = false; typing.running = true; }
-            accepted => { start.clicked(); }
-        }
-        found := Rectangle {
-            height: root.suggestions.length * 26px;
+        HorizontalLayout {
+            spacing: 10px;
             VerticalLayout {
-                for item in root.suggestions: Rectangle {
-                    height: 26px; border-radius: 5px;
-                    background: pick.has-hover ? Theme.raised : transparent;
-                    accessible-role: button; accessible-label: "Use " + item.name;
-                    Text { x: 10px; width: parent.width - 20px; height: parent.height; text: item.name; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; }
-                    pick := TouchArea { clicked => { root.new-project = item.path; root.look(item.path); path.focus(); } }
+                spacing: 6px; horizontal-stretch: 3;
+                Text { text: "Folder"; color: Theme.muted; font-size: 12px; }
+                path := Field {
+                    text <=> root.new-project; placeholder-text: "/path/to/project"; preferred-width: 300px;
+                    edited => { typing.running = false; typing.running = true; }
+                    accepted => { start.clicked(); }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px; horizontal-stretch: 2;
+                Text { text: "Project"; color: Theme.muted; font-size: 12px; }
+                work := Field {
+                    text <=> root.work-text; placeholder-text: root.new-sorts ? "No project" : "Update its Host first"; enabled: root.new-sorts; preferred-width: 180px;
+                    edited(text) => { root.type-project(text); }
+                    accepted => { start.clicked(); }
+                    key-pressed(event) => {
+                        if event.text == Key.DownArrow || event.text == Key.UpArrow { works.reveal(root.step-project(event.text == Key.DownArrow ? 1 : -1)); return accept; }
+                        reject
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: found.height; z: 1;
+            // Over what is below, so that nothing moves while one is chosen.
+            Rectangle {
+                y: -6px; height: works.height + 8px; visible: work.has-focus;
+                background: Theme.raised; border-width: 1px; border-color: Theme.line; border-radius: 8px;
+                works := WorkRows {
+                    x: 4px; y: 4px; width: parent.width - 8px; rows: root.work-rows; most: 5;
+                    pick(id) => { root.pick-project(id); work.focus(); }
+                }
+            }
+            found := Rectangle {
+                y: 0; visible: !work.has-focus && !root.low; height: root.low ? 0px : root.suggestions.length * 26px; clip: true;
+                VerticalLayout {
+                    for item in root.suggestions: Rectangle {
+                        height: 26px; border-radius: 5px;
+                        background: pick.has-hover ? Theme.raised : transparent;
+                        accessible-role: button; accessible-label: "Use " + item.name;
+                        Text { x: 10px; width: parent.width - 20px; height: parent.height; text: item.name; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                        pick := TouchArea { clicked => { root.new-project = item.path; root.look(item.path); path.focus(); } }
+                    }
                 }
             }
         }
@@ -1220,6 +1319,7 @@ export component Workspace inherits Window {
             text <=> root.new-parameters; accepted => { start.clicked(); }
             placeholder-text: root.new-agent == "claude" ? "Startup parameters, such as --model opus" : "Startup parameters (optional)";
         }
+        if root.new-sorts && root.new-agent != "" && root.new-past != "": Text { text: "It also keeps the project it had, unless you choose one."; color: Theme.muted; font-size: 12px; }
         if root.new-error != "": Text { text: root.new-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
         Buttons {
             Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
@@ -1275,6 +1375,15 @@ export component Workspace inherits Window {
             Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
             save := Action { text: "Save"; primary: true; clicked => { root.rename-session(name.text); root.leave-dialog(); } }
         }
+    }
+    if root.work-ask != WorkAsk.none: WorkDialog {
+        width: root.width; height: root.height; ask: root.work-ask; about: root.work-about; rows: root.work-rows; most: root.fitting + 2;
+        text <=> root.work-text; error: root.work-error; ready: root.work-ready; click-away: root.work-ask == WorkAsk.delete;
+        typed(text) => { root.type-project(text); }
+        pick(id) => { root.pick-project(id); }
+        step(by) => { root.step-project(by) }
+        done => { root.do-project() }
+        dismiss => { root.leave-dialog(); }
     }
     if root.ending: Dialog {
         width: root.width; height: root.height; title: "End this session?"; click-away: true;

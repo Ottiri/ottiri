@@ -118,6 +118,7 @@ pub(crate) fn remote(d: &Daemon, op: AgentOp) -> Result<Route, AgentError> {
         | AgentOp::Answer { target, .. } => split(d, target)?,
         AgentOp::Close { terminal }
         | AgentOp::Name { terminal, .. }
+        | AgentOp::ProjectMove { terminal, .. }
         | AgentOp::Relaunch { terminal, .. } => split(d, terminal)?,
         _ => None,
     };
@@ -137,6 +138,7 @@ fn named(op: &AgentOp) -> Option<&str> {
         | AgentOp::Answer { target, .. } => Some(&target.terminal),
         AgentOp::Close { terminal }
         | AgentOp::Name { terminal, .. }
+        | AgentOp::ProjectMove { terminal, .. }
         | AgentOp::Relaunch { terminal, .. } => Some(&terminal.terminal),
         _ => None,
     }
@@ -403,6 +405,7 @@ pub(crate) fn ring_projects(
     mut projects: Vec<ProjectEntry>,
     cancel: &AtomicBool,
 ) -> ProjectList {
+    let mut named = d.projects.named(d);
     let mut hosts = Vec::new();
     for (h, r) in ask_all(d, caller, AgentOp::Projects, cancel) {
         let r = r.and_then(|v| {
@@ -412,6 +415,11 @@ pub(crate) fn ring_projects(
         match r {
             Ok(list) => {
                 hosts.push(status(&h, Ok(())));
+                for one in list.named {
+                    if !named.iter().any(|it| it.id == one.id) {
+                        named.push(one);
+                    }
+                }
                 projects.extend(list.projects.into_iter().map(|mut p| {
                     p.host = Some(h.key.to_b64());
                     p
@@ -423,7 +431,11 @@ pub(crate) fn ring_projects(
             Err(e) => hosts.push(status(&h, Err(&e))),
         }
     }
-    ProjectList { projects, hosts }
+    ProjectList {
+        projects,
+        named,
+        hosts,
+    }
 }
 
 #[cfg(test)]

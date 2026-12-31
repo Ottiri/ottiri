@@ -65,6 +65,9 @@ pub(crate) fn spawn_call(
     let artifacts = super::artifacts::CALLS
         .contains(&method.as_str())
         .then(|| d.clone());
+    let projects = super::projects::CALLS
+        .contains(&method.as_str())
+        .then(|| d.clone());
     let native = (role == Role::Desktop
         && (super::host_update::is(&method) || super::agent_updates::is(&method)))
     .then(|| d.clone());
@@ -86,6 +89,9 @@ pub(crate) fn spawn_call(
                 }
                 if let Some(d) = &native {
                     return super::host_update::call(d, who, &method, params);
+                }
+                if let Some(d) = &projects {
+                    return super::projects::call(d, role, who, &method, params);
                 }
                 if let Some(d) = &artifacts {
                     return super::artifacts::call(d, role, &method, params);

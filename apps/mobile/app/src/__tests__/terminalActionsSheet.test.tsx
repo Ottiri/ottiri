@@ -525,6 +525,33 @@ describe('Terminal actions', () => {
     expect(screen.getByText('inbox screen')).toBeTruthy();
   });
 
+  it('moves a Terminal to a Project: the suggested one is always there, also when it was deleted', async () => {
+    const suggestedProject = { id: 'git:x/api', name: 'api' };
+    const fake = start(hosts({ projectName: undefined, suggestedProject }));
+    openSheet();
+    expect(screen.getByTestId('move-current').props.children).toBe(strings.project.none);
+    fireEvent.press(screen.getByTestId('move-open'));
+    expect(screen.getByTestId('pick-none').props.accessibilityState.selected).toBe(true);
+    fake.failProject = { kind: 'host-offline' };
+    await act(async () => { fireEvent.press(screen.getByTestId('pick-git:x/api')); });
+    expect(screen.getByTestId('project-error').props.children).toBe(strings.project.offline('h'));
+    await act(async () => { fireEvent.press(screen.getByTestId('pick-git:x/api')); });
+    expect(screen.queryByTestId('terminal-actions-sheet')).toBeNull();
+    openSheet();
+    fireEvent.press(screen.getByTestId('move-open'));
+    fireEvent.press(screen.getByTestId('pick-new'));
+    fireEvent.changeText(screen.getByTestId('project-name-input'), 'Launch');
+    await act(async () => { fireEvent.press(screen.getByTestId('project-name-save')); });
+    expect(fake.calls.filter((c) => /^(move|createProject)/.test(c))).toEqual([
+      'move:key-h:t1:git:x/api', 'move:key-h:t1:git:x/api', 'createProject:Launch', 'move:key-h:t1:new-Launch',
+    ]);
+    // An older computer: said, not offered.
+    act(() => fake.emit(snap(hosts({}, { features: featuresWithout('projects') }))));
+    openSheet();
+    expect(screen.getByTestId('move-open').props.accessibilityState.disabled).toBe(true);
+    expect(screen.getByTestId('move-current').props.children).toBe(strings.project.oldHost('h'));
+  });
+
   it('a persistent Terminal, running or ended, closes only after its own confirmation', async () => {
     for (const exitCode of [undefined, 0]) {
       const features = { ...featuresWithout(), persistent: true };

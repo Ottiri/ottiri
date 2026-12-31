@@ -181,6 +181,11 @@ pub struct Look {
     /// Hosts whose sessions are not shown in the list.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub folded: BTreeSet<String>,
+    /// The same for Projects.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded_projects: BTreeSet<String>,
+    /// The list is by Project and not by Host.
+    pub by_project: bool,
 }
 
 impl Default for Look {
@@ -196,6 +201,8 @@ impl Default for Look {
             maximized: false,
             session: None,
             folded: BTreeSet::new(),
+            folded_projects: BTreeSet::new(),
+            by_project: false,
         }
     }
 }

@@ -81,6 +81,8 @@ pub(crate) struct Daemon {
     pub drops: Arc<super::drops::Drops>,
     /// The Artifacts that agents of this Host made.
     pub artifacts: ottiri_core::artifacts::Store,
+    /// The list of Projects and the repositories of folders.
+    pub projects: super::projects::Store,
     /// The user's messages to Pi Terminals.
     pub inbox: super::inbox::Inbox,
     /// The Chat View replies waiting for their Terminals, and their worker.
@@ -255,6 +257,9 @@ impl Daemon {
                 }
                 info.artifacts = super::artifacts::list(self, t);
                 info.older_agent = super::agent_updates::older(&info);
+                if super::conn::offered(&self.cfg, ottiri_protocol::cap::PROJECTS) {
+                    self.projects.tell(&mut info);
+                }
                 info
             })
             .collect()
@@ -416,8 +421,9 @@ impl Daemon {
             }
         }
         let mut staged = self.stage_settings();
-        if relinked {
-            staged.remember(&spec);
+        let project = super::projects::kept(&meta);
+        if relinked || project != super::projects::kept(&t.info().meta) {
+            staged.remember_in(&spec, project);
         }
         let saved = self.commit_staged(reg, Some((t, &spec, &meta)), staged);
         if let Err(SaveError::NotSaved(e)) = saved {

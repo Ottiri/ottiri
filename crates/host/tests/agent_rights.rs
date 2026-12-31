@@ -15,6 +15,7 @@ use ottiri_protocol::agent_control::{
 use ottiri_protocol::msg::{ClientMsg, TerminalInfo};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 struct Env {
@@ -311,6 +312,117 @@ fn rights_survive_relaunch_and_restart() {
     assert_eq!(e.listed(b, |r| r.control), before.1);
 }
 
+fn in_project(terminal: Uuid, id: Value) -> ClientMsg {
+    ClientMsg::TermUpdate {
+        terminal,
+        session_id: None,
+        meta: json!({ "project": id }).as_object().cloned(),
+    }
+}
+
+/// The folder suggests the Project and a person decides, on a computer or a phone: two sessions
+/// in one folder can have different ones. The choice outlives a restart and comes back when the
+/// session is resumed, and every device hears that the list of Projects changed.
+#[test]
+fn a_session_keeps_the_project_a_person_chose() {
+    use ottiri_protocol::projects::{Held, Projects};
+    let mut e = env();
+    assert!(git_fixture(&e.cwd));
+    let sid = "11111111-2222-3333-4444-555555555555";
+    claude_history(&e.h, &e.cwd, sid);
+    let (follows, chosen) = (e.claude(), Uuid::new_v4());
+    let resume = claude_spec(&e.cwd, Some(sid));
+    e.desk.open(chosen, resume.clone());
+    let mut phone = Client::in_process(&e.srv, Role::Mobile);
+    // Asked for again and again: the folder can be known before a client is there to be told.
+    let placed = |srv: &ServerHandle| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut now = Client::in_process_raw(srv, Role::Mobile);
+            let list = now.hello(range(1, 1)).1;
+            if !list.is_empty() && list.iter().all(|it| it.place.is_some()) {
+                return list;
+            }
+            assert!(Instant::now() < end, "{list:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let list = placed(&e.srv);
+    let place = list[0].place.clone().unwrap();
+    assert_eq!(place.name, e.cwd.file_name().unwrap().to_str().unwrap());
+    assert_eq!(list[0].projects, None);
+
+    let mut mine = Projects::default();
+    mine.create("one", "Website", 5).unwrap();
+    let held = phone.call("projects_merge", json!({ "list": mine }));
+    let held: Held = serde_json::from_value(held.unwrap()).unwrap();
+    assert_eq!((&held.list, held.digest.clone()), (&mine, mine.digest()));
+    let told = |l: &[TerminalInfo]| {
+        l.iter()
+            .all(|it| it.projects.as_ref() == Some(&held.digest))
+    };
+    e.desk.terminals_where(told);
+    phone.request(&in_project(chosen, json!("one"))).unwrap();
+    assert!(phone.request(&in_project(chosen, json!(7))).is_err());
+    let of = |list: &[TerminalInfo], t: Uuid| {
+        let info = list.iter().find(|it| it.terminal == t).unwrap().clone();
+        let id = mine.of(&info.meta, &info.spec.cwd, info.place.as_ref());
+        id.map(str::to_owned)
+    };
+    let check = |list: Vec<TerminalInfo>| {
+        assert_eq!(of(&list, chosen).as_deref(), Some("one"));
+        assert_eq!(of(&list, follows).as_ref(), Some(&place.id));
+    };
+    check(
+        e.desk
+            .terminals_where(|l| l.iter().any(|it| !it.meta.is_empty())),
+    );
+
+    // A phone learns nothing about a folder in which no agent worked.
+    let other = e.h.project("other");
+    assert!(git_fixture(&other));
+    let ask = json!({ "folders": [e.cwd, other, "/"] });
+    let said = phone.call("projects_at", ask.clone()).unwrap();
+    assert_eq!(
+        (&said[0]["id"], &said[1], &said[2]),
+        (&json!(place.id), &Value::Null, &Value::Null)
+    );
+    assert!(e.desk.call("projects_at", ask).unwrap()[1]["id"].is_string());
+
+    drop(phone);
+    let Env { desk, srv, h, .. } = e;
+    drop(desk);
+    srv.shutdown();
+    let mut e = env_in(h);
+    let mut desk = Client::in_process_raw(&e.srv, Role::Desktop);
+    desk.hello(range(1, 1));
+    check(placed(&e.srv));
+    let held: Held = serde_json::from_value(desk.call("projects_get", json!({})).unwrap()).unwrap();
+    assert_eq!(held.list, mine);
+
+    // Ended, and resumed later: with nothing said about a Project.
+    desk.request(&ClientMsg::TermClose { terminal: chosen })
+        .unwrap();
+    let again = Uuid::new_v4();
+    desk.terminals_where(|l| l.iter().all(|it| it.terminal != chosen));
+    e.desk.open(again, resume.clone());
+    let list = desk.terminals_where(|l| l.iter().any(|it| it.terminal == again));
+    assert_eq!(of(&list, again).as_deref(), Some("one"));
+
+    // What a person chooses when it is resumed counts more than what it had.
+    desk.request(&ClientMsg::TermClose { terminal: again })
+        .unwrap();
+    desk.terminals_where(|l| l.iter().all(|it| it.terminal != again));
+    let last = Uuid::new_v4();
+    let mut open = open_msg(last, resume);
+    if let ClientMsg::TermOpen { spec } = &mut open {
+        spec.meta.insert("project".into(), json!(""));
+    }
+    e.desk.request(&open).unwrap();
+    let list = desk.terminals_where(|l| l.iter().any(|it| it.terminal == last));
+    assert_eq!(of(&list, last), None);
+}
+
 /// Whatever asks, a persistent Terminal, running or ended, goes only after a person confirmed
 /// exactly that. The mark is a person's too, and outlives a relaunch and a restart.
 #[test]
@@ -379,6 +491,12 @@ fn a_persistent_terminal_ends_only_when_a_person_confirms_it() {
         for msg in [
             mark(terminal, Value::Null),
             ClientMsg::TermEndPersistent { terminal },
+            // No agent puts itself or another one into a Project this way (ADR-0018).
+            in_project(terminal, json!("one")),
+            ClientMsg::Call {
+                method: "projects_merge".into(),
+                params: json!({ "list": {} }),
+            },
         ] {
             let said = inside.request(&msg).unwrap_err();
             assert_eq!(code(&said), "person_only", "{said}");

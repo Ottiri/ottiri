@@ -442,6 +442,7 @@ fn enforcement_matrix() {
         (
             "open outside a directory",
             Box::new(move |_| AgentOp::Open {
+                in_project: None,
                 agent: "claude".into(),
                 project: not_a_dir.clone(),
                 params: vec![],
@@ -460,6 +461,7 @@ fn enforcement_matrix() {
         (
             "open a shell",
             Box::new(|_| AgentOp::Open {
+                in_project: None,
                 agent: "shell".into(),
                 project: "relative".into(),
                 params: vec![],
@@ -478,6 +480,7 @@ fn enforcement_matrix() {
         (
             "open skipping permissions",
             Box::new(move |_| AgentOp::Open {
+                in_project: None,
                 agent: "claude".into(),
                 project: "relative".into(),
                 params: vec![],
@@ -1130,6 +1133,111 @@ fn control_does_not_close_a_persistent_terminal() {
         .unwrap();
 }
 
+/// An agent with Control starts sessions in every Project or in none, and organises them. It
+/// never moves itself, and one without Control does nothing of it.
+#[test]
+fn control_works_with_projects_but_never_moves_itself() {
+    use ottiri_protocol::agent_control::ProjectAction;
+    let mut e = env();
+    let (ctl, other) = (e.open("claude"), e.open("claude"));
+    // This one has the Project of its repository, which nobody chose.
+    let repo = e.h.project(&format!("p{}", e.reapers.len()));
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://example.org/me/tool"],
+    ] {
+        let mut git = std::process::Command::new("git");
+        let made = git.args(args).current_dir(&repo).status();
+        assert!(made.unwrap().success());
+    }
+    let follows = e.open("claude");
+    assert_eq!(follows.cwd, repo);
+    e.rights(&follows, RightsChange::Control { on: true });
+    e.rights(&ctl, RightsChange::Control { on: true });
+    let edit = |action| AgentOp::ProjectEdit { action };
+    let create = |name: &str| edit(ProjectAction::Create { name: name.into() });
+    let go = |t: &Term, to: &str| AgentOp::ProjectMove {
+        terminal: t.arg(),
+        project: to.into(),
+        chosen: None,
+    };
+    for op in [create("No"), go(&ctl, "none")] {
+        let said = e.op(Some(&other), op).unwrap_err();
+        assert_eq!(code(&said), "no_right", "{said}");
+    }
+    let site = e.op(Some(&ctl), create("Website")).unwrap();
+    e.op(Some(&ctl), create("Shop")).unwrap();
+    let said = e.op(Some(&ctl), go(&other, "nowhere")).unwrap_err();
+    assert_eq!(code(&said), "not_found", "{said}");
+    assert_eq!(
+        e.op(Some(&ctl), go(&other, "website")).unwrap()["inProject"],
+        "Website"
+    );
+    let said = e.op(Some(&ctl), go(&ctl, "Shop")).unwrap_err();
+    assert_eq!(code(&said), "self_target", "{said}");
+
+    let project = e.h.project("opened");
+    let open = |e: &mut Env, who: &Term, to: Option<&str>| {
+        let op = AgentOp::Open {
+            agent: "claude".into(),
+            project: project.to_string_lossy().into_owned(),
+            params: vec![],
+            first_message: None,
+            shell: false,
+            skip_permissions: None,
+            in_project: to.map(str::to_owned),
+        };
+        e.op(Some(who), op).unwrap()["inProject"].clone()
+    };
+    // Named, none, and its own when it names nothing.
+    assert_eq!(open(&mut e, &ctl, Some("Shop")), "Shop");
+    assert_eq!(open(&mut e, &ctl, Some("none")), Value::Null);
+    assert_eq!(open(&mut e, &ctl, None), Value::Null);
+    e.rights(&other, RightsChange::Control { on: true });
+    assert_eq!(open(&mut e, &other, None), "Website");
+    e.reapers.push(FakeReaper(project.join("pids.log")));
+
+    let join = ProjectAction::Join {
+        project: "Shop".into(),
+        into: "Website".into(),
+    };
+    let joined = e.op(Some(&ctl), edit(join)).unwrap();
+    assert_eq!(
+        (&joined["id"], joined["parts"].as_array().unwrap().len()),
+        (&site["id"], 1)
+    );
+    let list = e.op(Some(&ctl), AgentOp::Projects).unwrap();
+    // The Website and the repository.
+    assert_eq!(list["named"].as_array().unwrap().len(), 2, "{list}");
+    // Not itself by way of the list either: `other` is in the Website, and `ctl` in none.
+    let delete = ProjectAction::Delete {
+        project: "Website".into(),
+    };
+    let join = ProjectAction::AddFolder {
+        folder: ctl.cwd.to_string_lossy().into_owned(),
+        into: "Website".into(),
+    };
+    let own = ProjectAction::Join {
+        project: "tool".into(),
+        into: "Website".into(),
+    };
+    for (who, action) in [(&other, delete), (&ctl, join), (&follows, own)] {
+        let said = e.op(Some(who), edit(action)).unwrap_err();
+        assert_eq!(code(&said), "self_target", "{said}");
+    }
+    let delete = ProjectAction::Delete {
+        project: "Website".into(),
+    };
+    e.op(Some(&ctl), edit(delete)).unwrap();
+    let list = e.op(Some(&ctl), AgentOp::Terminals).unwrap();
+    let list = list["terminals"].as_array().unwrap().clone();
+    assert!(
+        list.iter()
+            .all(|it| it.get("inProject").is_none() || it["terminal"] == json!(follows.id)),
+        "{list:?}"
+    );
+}
+
 // ── Open and relaunch ────────────────────────────────────────────────────
 
 fn argv(cwd: &Path) -> Vec<Vec<String>> {
@@ -1146,6 +1254,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
         e.op(
             who,
             AgentOp::Open {
+                in_project: None,
                 agent: "claude".into(),
                 project: project.to_string_lossy().into_owned(),
                 params: params.iter().map(|s| s.to_string()).collect(),
@@ -1185,6 +1294,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
         .op(
             None,
             AgentOp::Open {
+                in_project: None,
                 agent: "shell".into(),
                 project: project.to_string_lossy().into_owned(),
                 params: vec![],
@@ -1271,6 +1381,7 @@ fn a_terminal_caller_cannot_replace_the_ottiri_mcp_server() {
     ];
     for (agent, bad) in cases {
         let open = AgentOp::Open {
+            in_project: None,
             agent: agent.into(),
             project: project.to_string_lossy().into_owned(),
             params: vec![bad.into()],
@@ -2092,7 +2203,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ("user", None),
     ];
     // tool → the answer per caller, in the order above; `*` marks a listed tool.
-    let want: [(&str, [&str; 5]); 23] = [
+    let want: [(&str, [&str; 5]); 25] = [
         ("ottiri_whoami", ["*ok", "*ok", "*ok", "*ok", "*ok"]),
         (
             "ottiri_rights",
@@ -2116,6 +2227,14 @@ fn listed_tools_are_the_ones_enforcement_allows() {
                 "*not_a_directory",
                 "*not_a_directory",
             ],
+        ),
+        (
+            "ottiri_project_edit",
+            ["no_right", "no_right", "no_right", "*ok", "*ok"],
+        ),
+        (
+            "ottiri_project_move",
+            ["no_right", "no_right", "no_right", "*ok", "*ok"],
         ),
         (
             "ottiri_close",
@@ -2242,6 +2361,8 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         for (name, codes) in &want {
             let args = match (*name, who) {
                 ("ottiri_rights", _) => json!({"of": t}),
+                ("ottiri_project_edit", _) => json!({"action": "create", "name": "One"}),
+                ("ottiri_project_move", _) => json!({"terminal": t, "project": "none"}),
                 ("ottiri_request", _) => json!({"right": "link", "targetHint": "the target"}),
                 ("ottiri_open", _) => json!({"agent": "claude", "project": not_a_dir}),
                 ("ottiri_close", _) => json!({"terminal": victim}),

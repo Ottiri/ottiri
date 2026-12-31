@@ -14,7 +14,7 @@ import time
 from agents import Model, configure, reported
 from files import project as repository
 from pair import stop, wait_for
-from workspace import ACCESS, CHANGES, FILES, OPTIONS, Desk, add_host, device_menu, folders, second_host
+from workspace import ACCESS, CHANGES, FILES, OPTIONS, Desk, add_host, device_menu, folders, repositories, second_host
 
 # The middle of a menu's first entry, seen from where the menu was opened, and the step to the next.
 FIRST, STEP = 23, 34
@@ -41,7 +41,7 @@ def rename(desk, name):
 
 def top(desk):
     """The views stay in the middle and everything stays inside, at every width."""
-    project, = folders(desk.tmp, 'a-project-with-a-really-long-name')
+    project, = repositories(desk.tmp, 'a-project-with-a-really-long-name')
     desk.open()
     desk.create(project)
     window = desk.windows()[0]
@@ -63,7 +63,8 @@ def top(desk):
 
 
 def menus(desk):
-    first, second, tower, tools = folders(desk.tmp, 'riverbank', 'beacon', 'tower', 'tools')
+    first, second = repositories(desk.tmp, 'riverbank', 'beacon')
+    tower, tools = folders(desk.tmp, 'tower', 'tools')
     host = second_host(desk, tower, tools)
     try:
         desk.open()
@@ -87,7 +88,7 @@ def menus(desk):
         print('PASS: the menu of a session that is not on the screen renames that one')
 
         menu(desk, 150, 190)
-        desk.xd('key', 'Down', 'Down', 'Down', 'Return', 'sleep', '.4')
+        desk.xd('key', 'Down', 'Down', 'Down', 'Down', 'Return', 'sleep', '.4')
         desk.shot('menu-end')
         desk.xd('key', 'Return', 'sleep', '.5')
         assert len(names(desk)) == 2, 'Return ended a session'
@@ -117,7 +118,7 @@ def menus(desk):
         desk.shot('new-there')
         desk.xd('key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', tower)
-        desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 1.5)
+        desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 1.5)
         assert desk.shell()[0] == tower
         menu(desk, 150, 286, 0)
         rename(desk, 'Lighthouse')
@@ -333,7 +334,7 @@ def bar(desk):
 
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', river)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: len(names(desk)) == 2, 'an agent', desk.window)
         agent, = set(names(desk)) - {shell}
         time.sleep(5)

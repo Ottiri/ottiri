@@ -37,6 +37,21 @@ export function defaultHost(choices: HostChoice[], last: string | undefined): st
   return (usable.find((c) => c.host.member.signKey === last) ?? usable[0])?.host.member.signKey;
 }
 
+/**
+ * The computers offered for a new chat in `project`: those that have it, unless none of them
+ * can start one.
+ */
+export function projectHosts(choices: HostChoice[], project: string): HostChoice[] {
+  const has = choices.filter((c) => c.host.terminals.some((t) => t.project === project));
+  return has.some((c) => c.enabled) ? has : choices;
+}
+
+/** The folder of the newest session of `project` on `host` in which a chat can start. */
+export function projectFolder(host: Host | undefined, project: string, list: ProjectChoice[]): ProjectChoice | undefined {
+  const newest = [...(host?.terminals ?? [])].filter((t) => t.project === project).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  return newest.map((t) => list.find((p) => p.path === t.cwd)).find((p) => p !== undefined);
+}
+
 /** The agent that used the Project most recently; Claude Code when none did. */
 export function defaultAgent(project: ProjectChoice | undefined): string {
   const a = project?.agents.find((x) => (NEW_CHAT_AGENTS as readonly string[]).includes(x));

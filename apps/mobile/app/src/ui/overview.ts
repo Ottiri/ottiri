@@ -2,7 +2,7 @@
 // The stages are the native desktop's (overview.rs): a session needs the person, works, is
 // ready, or is none of these (offline, ended, no status).
 import { strings } from '../strings';
-import type { Host, Snapshot, Terminal } from '../ring/types';
+import type { Host, Project, Snapshot, Terminal } from '../ring/types';
 import type { Palette } from '../theme/palette';
 import type { IconName } from './Icon';
 import { agentName, inboxRows, inboxRowAt, lastLineText, priorityRequestText, projectLabel, type InboxRow } from './inbox';
@@ -85,14 +85,14 @@ export function requestLine(row: InboxRow): string | null {
 // ---- What is shown -------------------------------------------------------------------------
 
 export interface Shown {
-  /** A Project's name; `null`: all of them. */
+  /** A Project's id, empty for the sessions without one; `null`: all of them. */
   project: string | null;
   query: string;
 }
 
 export function matches(row: { terminal: Terminal; hostName: string }, shown: Shown, more = ''): boolean {
   const t = row.terminal;
-  if (shown.project !== null && projectLabel(t) !== shown.project) return false;
+  if (shown.project !== null && (t.project ?? '') !== shown.project) return false;
   const words = shown.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
   const text = [terminalName(t), t.title, agentName(t.agent), projectLabel(t), t.cwd, row.hostName, more].join(' ').toLowerCase();
@@ -103,14 +103,16 @@ export function shownRows(rows: InboxRow[], shown: Shown): InboxRow[] {
   return rows.filter((r) => matches(r, shown, `${lastLineText(r.terminal)} ${priorityRequestText(r) ?? ''}`));
 }
 
-/** The Projects with a session, by name. */
-export function projectNames(snapshot: Snapshot): { name: string; count: number }[] {
+/** The Projects with a session, in the order they are shown; the sessions without one last. */
+export function projectCounts(snapshot: Snapshot): { id: string; name: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const r of inboxRows(snapshot)) {
-    const name = projectLabel(r.terminal);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+    const id = r.terminal.project ?? '';
+    counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  return [...(snapshot.projects ?? []), { id: '', name: strings.project.none }]
+    .map(({ id, name }) => ({ id, name, count: counts.get(id) ?? 0 }))
+    .filter((p) => p.count > 0);
 }
 
 /** The latest change first. */
@@ -171,11 +173,13 @@ export interface HostGroup {
   shells: Terminal[];
 }
 
-/** Every computer with its terminals, oldest first (they keep their place). */
+/** They keep their place. */
+const oldest = (a: Terminal, b: Terminal) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : 1);
+
+/** Every computer with its terminals, oldest first. */
 export function hostGroups(snapshot: Snapshot, shown: Shown): HostGroup[] {
   const rows = shownRows(inboxRows(snapshot), shown);
   const filtered = shown.project !== null || shown.query.trim() !== '';
-  const oldest = (a: Terminal, b: Terminal) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : 1);
   return snapshot.hosts
     .map((host) => ({
       host,
@@ -184,4 +188,31 @@ export function hostGroups(snapshot: Snapshot, shown: Shown): HostGroup[] {
         .filter((t) => !t.agent && matches({ terminal: t, hostName: host.member.name }, shown)).sort(oldest),
     }))
     .filter((g) => !filtered || g.rows.length + g.shells.length > 0);
+}
+
+export interface ProjectGroup {
+  /** `null`: the sessions without one. */
+  project: Project | null;
+  rows: InboxRow[];
+  shells: { terminal: Terminal; hostKey: string; hostName: string }[];
+}
+
+/**
+ * Every Project with its terminals on all computers: computer by computer, oldest first. A
+ * computer that is offline changes nothing about their place. Those without a Project come last.
+ */
+export function projectGroups(snapshot: Snapshot, shown: Shown): ProjectGroup[] {
+  const hosts = hostGroups(snapshot, shown);
+  const filtered = shown.project !== null || shown.query.trim() !== '';
+  return [...(snapshot.projects ?? []), null]
+    .map((project) => {
+      const has = (t: Terminal) => (t.project ?? '') === (project?.id ?? '');
+      return {
+        project,
+        rows: hosts.flatMap((g) => g.rows.filter((r) => has(r.terminal))),
+        shells: hosts.flatMap((g) => g.shells.filter(has)
+          .map((terminal) => ({ terminal, hostKey: g.host.member.signKey, hostName: g.host.member.name }))),
+      };
+    })
+    .filter((g) => g.rows.length + g.shells.length > 0 || (g.project !== null && !filtered));
 }

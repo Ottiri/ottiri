@@ -12,6 +12,9 @@ describe('the lock-guarded RingClient', () => {
     await expect(c.relaunch('h', 't', true, 1)).rejects.toEqual(stale);
     await expect(c.closeTerminal('h', 't', 1)).rejects.toEqual(stale);
     await expect(c.persistTerminal('h', 't', true, 1)).rejects.toEqual(stale);
+    await expect(c.moveTerminal('h', 't', 'one', 1)).rejects.toEqual(stale);
+    await expect(c.createProject('One')).rejects.toEqual(stale);
+    await expect(c.changeProject({ kind: 'delete', project: 'one' })).rejects.toEqual(stale);
     await expect(c.renameTerminal('h', 't', 'name', 1)).rejects.toEqual(stale);
     await expect(c.renameTerminal('h', 't', null, 1)).rejects.toEqual(stale);
     await expect(c.answerPrompt('h', 't', 7, 0, 1)).rejects.toEqual(stale);
@@ -32,7 +35,7 @@ describe('the lock-guarded RingClient', () => {
     c.markRead('h', 't', 1);
     const live = c.openLive('h', 't', () => {});
     expect(live.input('x')).toBe(false);
-    expect(fake.calls.filter((x) => /^(rename|relaunch|close|startChat|forget|setAppLock|input|markRead|answerPrompt|stop|reply|reply-cancel|resumeSession|setFavourite|acknowledgeInput)/.test(x))).toEqual([]);
+    expect(fake.calls.filter((x) => /^(move|createProject|deleteProject|rename|relaunch|close|startChat|forget|setAppLock|input|markRead|answerPrompt|stop|reply|reply-cancel|resumeSession|setFavourite|acknowledgeInput)/.test(x))).toEqual([]);
     // Locked in the middle of a handler: the check is at the call.
     locked = false;
     expect(live.input('y', 'observed-f', 7)).toBe(true);

@@ -630,6 +630,12 @@ impl Conn {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
+                if let Err(e) = ottiri_protocol::projects::check_patch(&spec.meta) {
+                    reply(&self.ob, id, Err(e.into()));
+                    return;
+                }
+                spec.meta
+                    .retain(|key, it| key != ottiri_protocol::projects::META || !it.is_null());
                 // A first message is checked for every role, after the role's own checks and
                 // before the registry is locked: a refusal here starts nothing.
                 if let Some(msg) = spec.first_message.as_deref() {
@@ -671,6 +677,10 @@ impl Conn {
                             spec.launch.skip_permissions = e.skip_permissions.then_some(true);
                             spec.launch.startup_parameters =
                                 (!e.startup_parameters.is_empty()).then_some(e.startup_parameters);
+                            if let Some(project) = e.project {
+                                let key = ottiri_protocol::projects::META.to_owned();
+                                spec.meta.entry(key).or_insert(project.into());
+                            }
                         }
                     }
                 }
@@ -705,7 +715,8 @@ impl Conn {
                         // Otherwise it is ended unlisted (its exit is then not published).
                         // Its session's settings are saved with it.
                         let mut staged = d.stage_settings();
-                        staged.remember(&t.spec());
+                        let project = super::projects::kept(&t.info().meta);
+                        staged.remember_in(&t.spec(), project);
                         // Put in place but not confirmed durable: the record may start at
                         // the next boot, so the Terminal stays listed and the reply says so
                         // (never reported as failed).
@@ -905,6 +916,10 @@ impl Conn {
                         || ottiri_protocol::terminal_meta::is_mobile_persistent_update(
                             session_id.as_deref(),
                             meta.as_ref(),
+                        )
+                        || ottiri_protocol::projects::is_mobile_update(
+                            session_id.as_deref(),
+                            meta.as_ref(),
                         ),
                     "role::check admits only a Mobile rename or mark"
                 );
@@ -924,8 +939,22 @@ impl Conn {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
+                let moved = match meta.as_ref().map(ottiri_protocol::projects::check_patch) {
+                    None => false,
+                    Some(Ok(moved)) => moved,
+                    Some(Err(e)) => {
+                        reply(&self.ob, id, Err(e.into()));
+                        return;
+                    }
+                };
+                if moved && !offered(&d.cfg, ottiri_protocol::cap::PROJECTS) {
+                    let e = "this Host does not know projects; update it first";
+                    reply(&self.ob, id, Err(e.into()));
+                    return;
+                }
                 if self.role == Role::Mobile
                     && !marked
+                    && !moved
                     && !offered(&d.cfg, ottiri_protocol::cap::TERM_CUSTOM_TITLE_MOBILE)
                 {
                     reply(&self.ob, id, Err(role::forbidden("term.update")));
@@ -943,8 +972,8 @@ impl Conn {
                     }
                 };
                 let reg = d.reg.lock().unwrap();
-                // Not an agent's: it could end the Terminal after that.
-                let person = match marked {
+                // Not an agent's: it could end the Terminal after that, or join a Project.
+                let person = match marked || moved {
                     true => super::rights_person::check(&reg, self.ingress, self.peer_pid),
                     false => Ok(()),
                 };

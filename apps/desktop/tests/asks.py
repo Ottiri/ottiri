@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agents import YES, Model, configure, reported
 from pair import wait_for
-from workspace import Desk, folders
+from workspace import Desk, repositories
 
 # Exactly the room a prompt has, so that nothing is left for the last line.
 ROOM = 500 - len('Do you want to proceed?') - len('Bash command\nMake a file\n')
@@ -26,7 +26,7 @@ COMMANDS = {
 
 
 def asks(desk):
-    project, = folders(desk.tmp, 'riverbank')
+    project, = repositories(desk.tmp, 'riverbank')
     server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Model.commands = COMMANDS
@@ -44,7 +44,7 @@ def asks(desk):
         before = {info['terminal'] for info in reported(desk)}
         desk.xd('key', 'ctrl+3', 'sleep', '.3', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', *['Tab'] * tabs, 'space', 'Return')
+        desk.xd('sleep', 1, 'key', *['Tab'] * (tabs + 1), 'space', 'Return')
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new session', desk.window)
         return next(info for info in reported(desk) if info['terminal'] not in before)['terminal']
 
@@ -102,7 +102,7 @@ def asks(desk):
     desk.xd('key', 'ctrl+2', 'sleep', '1')
     desk.shot('exact-inbox')
     # A filter for another project must still say that something waits.
-    other, = folders(desk.tmp, 'beacon')
+    other, = repositories(desk.tmp, 'beacon')
     desk.new_shell(other)
     time.sleep(1)
     desk.click(235, 34)

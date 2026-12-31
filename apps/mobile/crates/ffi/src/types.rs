@@ -606,7 +606,11 @@ pub struct TerminalView {
     pub custom_title: Option<String>,
     /// Closing it needs its own confirmation.
     pub persistent: bool,
+    /// The id of its Project ([`RingSnapshot::projects`]); `None`: it has none.
+    pub project: Option<String>,
     pub project_name: Option<String>,
+    /// The Project of its folder's repository, also one that was deleted.
+    pub suggested_project: Option<NamedProject>,
     pub agent_status: Option<AgentState>,
     /// Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
     /// `agent_status` is, from Daemons with `agent.status` that send it.
@@ -690,7 +694,10 @@ impl From<&TerminalInfo> for TerminalView {
             title: meta("title"),
             custom_title: ottiri_protocol::terminal_meta::custom_title(&t.meta).map(str::to_string),
             persistent: ottiri_protocol::terminal_meta::persistent(&t.meta),
-            project_name: meta("projectName"),
+            // Filled in with the Ring's list (projects.rs).
+            project: None,
+            project_name: None,
+            suggested_project: None,
             agent_status: t.agent_status.map(Into::into),
             status_at_ms: t.status_at_ms,
             background: t.background.as_ref().map(|b| BackgroundView {
@@ -799,6 +806,34 @@ pub struct RingSnapshot {
     /// The Startup Parameters this phone offers per agent (`prefs.json`), sorted by agent;
     /// empty while unpaired.
     pub offered_parameters: Vec<OfferedParameters>,
+    /// The Projects that a person named and those of the listed Terminals, in the order they
+    /// are shown.
+    pub projects: Vec<ProjectInfo>,
+}
+
+/// A Project across Hosts (ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub name: String,
+    /// `false`: only a folder on a Host that is too old for Projects.
+    pub changeable: bool,
+    /// What was joined to it and can be separated.
+    pub parts: Vec<ProjectPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProjectPart {
+    pub id: String,
+    pub name: String,
+    /// The folder or the repository it is; `None` for a Project that a person made.
+    pub place: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NamedProject {
+    pub id: String,
+    pub name: String,
 }
 
 /// The Startup Parameters offered for one agent, in the order first seen or added.
@@ -1477,6 +1512,8 @@ mod terminal_name_tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 
@@ -1685,6 +1722,8 @@ mod tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 

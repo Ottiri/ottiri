@@ -637,7 +637,7 @@ tools were removed: those return when the person gives access."
             .as_array()
             .unwrap()
             .clone();
-        assert_eq!(list.len(), 23);
+        assert_eq!(list.len(), 25);
         for t in &list {
             let name = t["name"].as_str().unwrap();
             assert!(name.starts_with("ottiri_"), "{name}");
@@ -1180,7 +1180,7 @@ tools were removed: those return when the person gives access."
             assert_eq!(t.name, format!("ottiri_{}", op.name().replace('-', "_")));
         }
         // Every operation a person does not own has a tool (`held` is the server's own).
-        assert_eq!(tools::TOOLS.len(), 23);
+        assert_eq!(tools::TOOLS.len(), 25);
     }
 
     /// No example of the tool table is refused for its arguments: each is made into its
@@ -1539,7 +1539,7 @@ tools were removed: those return when the person gives access."
         // Control on, then a removal of its own: the second leaves the list unchanged.
         fake.now.lock().unwrap().control = true;
         assert!(changed(&s.until(5)[4]));
-        assert_eq!(s.list(4, 6).len(), 22, "all but ottiri_answer");
+        assert_eq!(s.list(4, 6).len(), 24, "all but ottiri_answer");
         fake.now.lock().unwrap().removal = true;
         s.quiet(6);
         // All taken back: told again, the tools are gone.
@@ -1582,7 +1582,7 @@ tools were removed: those return when the person gives access."
         let fake = FakeHeld::new(control);
         let s = Session::start(fake.send(), true);
         s.handshake();
-        assert_eq!(s.list(2, 2).len(), 22);
+        assert_eq!(s.list(2, 2).len(), 24);
         fake.down.store(true, Ordering::SeqCst);
         assert!(changed(&s.until(3)[2]));
         assert_eq!(
@@ -1597,7 +1597,7 @@ tools were removed: those return when the person gives access."
         );
         fake.down.store(false, Ordering::SeqCst);
         assert!(changed(&s.until(5)[4]));
-        assert_eq!(s.list(4, 6).len(), 22);
+        assert_eq!(s.list(4, 6).len(), 24);
         s.end();
         // No claim, no Daemon: never the user's tools.
         let fake = FakeHeld::new(Held {
@@ -1610,7 +1610,7 @@ tools were removed: those return when the person gives access."
         assert_eq!(s.list(2, 2), ["ottiri_whoami"]);
         fake.down.store(false, Ordering::SeqCst);
         assert!(changed(&s.until(3)[2]));
-        assert_eq!(s.list(3, 4).len(), 18);
+        assert_eq!(s.list(3, 4).len(), 20);
         s.end();
     }
 }

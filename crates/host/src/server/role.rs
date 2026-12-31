@@ -195,6 +195,18 @@ pub(crate) fn known_project(ctx: &HostCtx, cwd: &str) -> bool {
     agents.iter().any(|list| list().iter().any(same))
 }
 
+/// The folders that the Host knows as [`known_project`] does, by their exact names.
+pub(crate) fn known_folders(ctx: &HostCtx) -> std::collections::HashSet<String> {
+    let of = |list: Vec<CodexProjectInfo>| list.into_iter().map(|it| it.path);
+    let claude = claude::list_claude_projects(ctx);
+    let mut all: std::collections::HashSet<_> = claude.into_iter().map(|it| it.path).collect();
+    all.extend(codex::rollouts(ctx).into_iter().map(|it| it.meta.cwd));
+    all.extend(of(cursor::list_cursor_projects(ctx)));
+    all.extend(of(opencode::list_opencode_projects(ctx)));
+    all.extend(of(antigravity::list_antigravity_projects(ctx)));
+    all
+}
+
 /// A Mobile's `term.open`: Claude or Codex, run directly, in a known Project, on a session id
 /// that is safe to pass on. `skipPermissions` is allowed (ADR-0004).
 pub(crate) fn check_open(ctx: &HostCtx, spec: &LaunchSpec) -> Result<(), String> {
@@ -307,7 +319,7 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         ) || ottiri_protocol::terminal_meta::is_mobile_persistent_update(
             session_id.as_deref(),
             meta.as_ref(),
-        ) =>
+        ) || ottiri_protocol::projects::is_mobile_update(session_id.as_deref(), meta.as_ref()) =>
         {
             Ok(())
         }
@@ -380,8 +392,8 @@ fn mobile_drop_name(name: &str) -> bool {
 /// becomes a path must stay inside the agent's session storage or name a known Project.
 fn check_call(ctx: &HostCtx, method: &str, params: &Value) -> Result<(), String> {
     let refuse = || forbidden(format!("call {method}"));
-    // Which Artifacts it may use is decided on them (`artifacts::call`).
-    if super::artifacts::CALLS.contains(&method) {
+    // Which Artifacts it may use is decided on them (`artifacts::call`), and so are folders.
+    if super::artifacts::CALLS.contains(&method) || super::projects::CALLS.contains(&method) {
         return Ok(());
     }
     if !MOBILE_CALLS.contains(&method) {
@@ -1356,6 +1368,7 @@ pub(crate) mod tests {
                 }
             };
         Arc::new(Daemon {
+            projects: crate::server::projects::Store::open(dir.join("projects.json")).unwrap(),
             agent_ops: Default::default(),
             peers: Default::default(),
             peer_budget: Default::default(),

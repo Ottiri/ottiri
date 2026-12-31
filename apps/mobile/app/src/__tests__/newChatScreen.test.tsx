@@ -8,7 +8,7 @@ import { OverviewProvider } from '../ui/OverviewProvider';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { Host, ProjectChoice } from '../ring/types';
 import { strings } from '../strings';
-import { featuresWithout, host, snap } from '../../test/fixtures';
+import { featuresWithout, host, snap, terminal } from '../../test/fixtures';
 
 const online = { kind: 'online' as const, since: 1 };
 const ready = { kind: 'ready' as const };
@@ -94,6 +94,86 @@ describe('New chat screen', () => {
     await settle();
     expect(fake.calls).toContain('startChat:key-one:claude:/home/dev/api:hello from phone');
     expect(screen).toHavePathname('/terminal/key-one/new-1');
+  });
+
+  /** Chooses `folder`, writes a message and starts; the Project it was started with. */
+  async function startIn(fake: FakeRingClient, folder: string | null) {
+    if (folder) fireEvent.press(screen.getByTestId(`project-${folder}`));
+    fireEvent.changeText(screen.getByTestId('new-chat-message'), 'go');
+    await settle();
+    fireEvent.press(screen.getByTestId('new-chat-start'));
+    await settle();
+    return fake.started[fake.started.length - 1];
+  }
+  const shownProject = () => screen.getByTestId('chat-project-name').props.children;
+  const choose = (id: string) => {
+    fireEvent.press(screen.getByTestId('chat-project'));
+    fireEvent.press(screen.getByTestId(id));
+  };
+  const suggests = (f: FakeRingClient) => {
+    f.suggestions.set('/home/dev/api', { id: 'git:x/api', name: 'api' });
+    f.suggestions.set('/home/dev/web', { id: 'git:x/web', name: 'web' });
+  };
+  const sessions = () => [host('one', online, ready, [terminal('t', { project: 'git:x/web', projectName: 'web', cwd: '/home/dev/web' })])];
+
+  it('shows the Project that the folder suggests, and sends one only when the user chose it', async () => {
+    const fake = start(sessions(), suggests);
+    await settle();
+    fireEvent.press(screen.getByTestId('project-api'));
+    await settle();
+    expect(shownProject()).toBe('api');
+    fireEvent.press(screen.getByTestId('project-docs'));
+    await settle();
+    expect(shownProject()).toBe(strings.project.none);
+    expect(await startIn(fake, 'api')).not.toHaveProperty('project');
+  });
+
+  it.each([
+    ['another one', () => choose('pick-git:x/web'), 'web', 'git:x/web'],
+    ['none', () => choose('pick-none'), strings.project.none, ''],
+    ['the suggested one again', () => { choose('pick-none'); choose('pick-git:x/api'); }, 'api', undefined],
+    ['a new one', () => {
+      choose('pick-new');
+      fireEvent.changeText(screen.getByTestId('project-name-input'), 'Launch');
+      fireEvent.press(screen.getByTestId('project-name-save'));
+    }, 'Launch', 'new-Launch'],
+  ])('starts in the chosen Project: %s', async (_what, pick, name, project) => {
+    const fake = start(sessions(), suggests);
+    await settle();
+    fireEvent.press(screen.getByTestId('project-api'));
+    await settle();
+    pick();
+    expect(shownProject()).toBe(name);
+    // Nothing is made before the chat starts, and a start that is tried again makes no second one.
+    expect(fake.calls.filter((c) => c.startsWith('createProject'))).toEqual([]);
+    fake.startChatResult = { failure: { kind: 'internal', message: 'x' } };
+    await startIn(fake, null);
+    fake.startChatResult = { id: 'new-1' };
+    expect((await startIn(fake, null)).project).toBe(project);
+    expect(fake.calls.filter((c) => c.startsWith('createProject'))).toHaveLength(name === 'Launch' ? 1 : 0);
+  });
+
+  it('from a Project: the computers that have it, its folder, and itself when the folder suggests another', async () => {
+    const both = () => [host('two', online, ready, []), ...sessions()];
+    let fake = start(both(), suggests, '/new?project=git%3Ax%2Fweb');
+    await settle();
+    expect(screen.queryByTestId('host-chip-two')).toBeNull();
+    expect(screen.getByTestId('project-web').props.accessibilityState.selected).toBe(true);
+    expect(await startIn(fake, null)).toMatchObject({ hostKey: 'key-one', cwd: '/home/dev/web' });
+    expect(fake.started[0]).not.toHaveProperty('project');
+    screen.unmount();
+    fake = start(both(), suggests, '/new?project=git%3Ax%2Fweb');
+    await settle();
+    expect((await startIn(fake, 'api')).project).toBe('git:x/web');
+  });
+
+  it('an older computer has no Project to choose', async () => {
+    const fake = start([host('one', online, ready, [], { features: featuresWithout('projects') })], suggests);
+    await settle();
+    expect(screen.queryByTestId('chat-project')).toBeNull();
+    expect(screen.getByText(strings.project.oldHost('one'))).toBeTruthy();
+    expect(await startIn(fake, 'api')).not.toHaveProperty('project');
+    expect(fake.calls.filter((c) => c.startsWith('projectsAt'))).toEqual([]);
   });
 
   it('a second tap while starting records nothing', async () => {

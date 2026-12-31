@@ -1,7 +1,16 @@
 //! The menu of a session or a Host. It stays with the one it was opened for, also when rows move
 //! or another session is on the screen, and shows what can be done with it now.
 use super::*;
-use ottiri_protocol::cap::TERM_PERSISTENT;
+use ottiri_protocol::cap::{PROJECTS, TERM_PERSISTENT};
+
+/// What an open menu belongs to.
+#[derive(Clone)]
+pub(super) enum Of {
+    Host(String),
+    /// `true`: the short menu beside the title.
+    Session(Key, bool),
+    Project(String),
+}
 
 fn entry(deed: Deed, icon: &str, text: &str, enabled: bool) -> MenuEntry {
     MenuEntry {
@@ -9,7 +18,10 @@ fn entry(deed: Deed, icon: &str, text: &str, enabled: bool) -> MenuEntry {
         icon: icon.into(),
         text: text.into(),
         enabled,
-        danger: matches!(deed, Deed::End | Deed::Disconnect | Deed::Leave),
+        danger: matches!(
+            deed,
+            Deed::End | Deed::Disconnect | Deed::Leave | Deed::DeleteProject
+        ),
         ..Default::default()
     }
 }
@@ -44,6 +56,23 @@ fn of_session(icons: &Icons, host: &HostSnapshot, id: Uuid, short: bool) -> Vec<
             marked: persistent(&info.meta),
             ..entry(Deed::Persist, &icons.get_pin(), text, online)
         });
+    }
+    let sorts = host.status.daemon_capabilities.iter();
+    let sorts = online && sorts.into_iter().any(|it| it == PROJECTS);
+    rows.push(MenuEntry {
+        note: match online && !sorts {
+            true => "Update its Host".into(),
+            false => Default::default(),
+        },
+        ..entry(Deed::Move, &icons.get_folder(), "Move to project…", sorts)
+    });
+    // In a list by Project its Host has no row of its own.
+    if !online && !short {
+        let text = match host.status.host == LOCAL_HOST_ID {
+            true => "Start Host",
+            false => "Reconnect",
+        };
+        rows.push(entry(Deed::Revive, &icons.get_again(), text, true));
     }
     let end = match info.exit_code {
         Some(_) => "Remove",
@@ -112,6 +141,26 @@ fn of_computer(
     rows
 }
 
+/// The same for a Project. `parts`: something was joined to it.
+fn of_project(icons: &Icons, id: &str, parts: bool, can_start: bool) -> Vec<MenuEntry> {
+    let folder = icons.get_folder();
+    let start = entry(Deed::Create, &icons.get_plus(), "New session", can_start);
+    if id == NONE {
+        return vec![start];
+    }
+    let mut rows = vec![
+        start,
+        entry(Deed::RenameProject, &icons.get_pencil(), "Rename", true),
+        entry(Deed::Join, &icons.get_link(), "Join with…", true),
+    ];
+    if parts {
+        rows.push(entry(Deed::Separate, &folder, "Separate…", true));
+    }
+    let cross = icons.get_cross();
+    rows.push(entry(Deed::DeleteProject, &cross, "Delete…", true));
+    rows
+}
+
 impl App {
     /// Rename, Options and End are about this session from now on. `false`: it is gone.
     pub(super) fn aim(&self, (host, id): Key) -> bool {
@@ -147,7 +196,17 @@ impl App {
 
     pub(super) fn open_menu(&self, host: &str, id: Option<Uuid>, short: bool) {
         self.activity();
-        self.state.borrow_mut().menu = Some((host.to_owned(), id, short));
+        let host = host.to_owned();
+        self.state.borrow_mut().menu = Some(match id {
+            Some(id) => Of::Session((host, id), short),
+            None => Of::Host(host),
+        });
+        self.show_menu(&self.hosts.snapshot());
+    }
+
+    pub(super) fn open_project_menu(&self, id: &str) {
+        self.activity();
+        self.state.borrow_mut().menu = Some(Of::Project(id.into()));
         self.show_menu(&self.hosts.snapshot());
     }
 
@@ -159,16 +218,30 @@ impl App {
     pub(super) fn show_menu(&self, hosts: &[HostSnapshot]) {
         let of = self.state.borrow().menu.clone();
         let icons = self.ui.global::<Icons>();
-        let rows = of.map_or(Vec::new(), |(id, session, short)| {
-            let id = self.hosts.current(&id).unwrap_or(id);
-            let Some(session) = session else {
+        let now = |id: String| self.hosts.current(&id).unwrap_or(id);
+        let rows = match of {
+            None => Vec::new(),
+            Some(Of::Host(id)) => {
                 let ring = self.ui.global::<RingState>().get_ready();
                 let newest = (!self.ui.get_changing_build()).then(|| self.newest_name());
-                return of_computer(&icons, &self.computer(&id), ring, newest.as_deref());
-            };
-            let host = hosts.iter().find(|host| host.status.host == id);
-            host.map_or(Vec::new(), |host| of_session(&icons, host, session, short))
-        });
+                of_computer(&icons, &self.computer(&now(id)), ring, newest.as_deref())
+            }
+            Some(Of::Session((id, session), short)) => {
+                let id = now(id);
+                let host = hosts.iter().find(|host| host.status.host == id);
+                host.map_or(Vec::new(), |host| of_session(&icons, host, session, short))
+            }
+            Some(Of::Project(id)) => {
+                let work = self.work.borrow();
+                let there = id == NONE || work.all.contains(&id);
+                let parts = work.world.list.parts(&id).next().is_some();
+                let can_start = self.ui.get_can_create();
+                match there {
+                    true => of_project(&icons, &id, parts, can_start),
+                    false => Vec::new(),
+                }
+            }
+        };
         let open = !rows.is_empty();
         if !open {
             self.state.borrow_mut().menu = None;

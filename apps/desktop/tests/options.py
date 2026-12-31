@@ -34,7 +34,7 @@ def options(desk):
         """New session with Claude chosen; `keys` start on it. Then come four more stops, the switch and the line."""
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', *keys)
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', *keys)
 
     def started(before):
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new agent session', desk.window)

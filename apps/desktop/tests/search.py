@@ -55,7 +55,7 @@ def search(desk):
         # A session with a conversation, ended. Then a shell.
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', river)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(desk), 'a Claude session', desk.window)
         time.sleep(5)
         desk.submit('Where does the ferry land')
@@ -136,7 +136,7 @@ def search(desk):
         desk.shot('s9-project')
         desk.xd('key', 'Return', 'sleep', 2)
         desk.shot('s10-new-there')
-        desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 2)
+        desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 2)
         where, _ = desk.shell()
         assert where == canal, where
         print('PASS: sessions and projects of another Host are found, and a new session starts there')

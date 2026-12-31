@@ -84,7 +84,7 @@ class Sessions:
         before = {info['terminal'] for info in reported(desk)}
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project or self.project)
-        desk.xd('sleep', 1, 'key', *['Tab'] * tabs, 'space', 'Return')
+        desk.xd('sleep', 1, 'key', *['Tab'] * (tabs + 1), 'space', 'Return')
         self.until(lambda: len(reported(desk)) == len(before) + 1, 'new session')
         if tabs == 4 and WINDOWS:
             # Git Bash can mix up what is typed while it starts, without Ottiri too.
@@ -492,7 +492,7 @@ def over_ssh_too(tmp, viewer, daemon, shots):
         one.xd('sleep', 5, 'key', 'Escape', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space',
                'sleep', '.3', 'key', 'ctrl+a')
         one.xd('type', '--delay', 8, '--', project)
-        one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        one.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(two), 'the agent on the other computer', one.window)
         one.xd('sleep', 5, 'key', 'ctrl+shift+m', 'sleep', 1)
         one.submit('said over SSH')

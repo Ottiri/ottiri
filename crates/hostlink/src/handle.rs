@@ -2214,7 +2214,17 @@ impl HostHandle {
             session_id,
             meta,
         };
-        if marked {
+        let moved = match &msg {
+            ClientMsg::TermUpdate { meta, .. } => meta
+                .as_ref()
+                .is_some_and(|m| m.contains_key(ottiri_protocol::projects::META)),
+            _ => false,
+        };
+        if moved {
+            let needs = &[ottiri_protocol::cap::PROJECTS];
+            let why = "this Host does not know projects; update it first";
+            self.gated(msg, needs, why, None, w);
+        } else if marked {
             let needs = &[ottiri_protocol::cap::TERM_PERSISTENT];
             self.gated(msg, needs, NOT_PERSISTENT, None, w);
         } else if custom {
@@ -2707,6 +2717,8 @@ pub(crate) mod tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 

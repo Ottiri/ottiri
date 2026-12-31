@@ -56,8 +56,12 @@ const MAX_FOLLOWS: usize = 8;
 
 /// Whether an update sets or removes the persistent mark.
 fn marks(meta: &Option<Map<String, Value>>) -> bool {
-    let key = ottiri_protocol::terminal_meta::PERSISTENT_KEY;
-    meta.as_ref().is_some_and(|it| it.contains_key(key))
+    let keys = [
+        ottiri_protocol::terminal_meta::PERSISTENT_KEY,
+        ottiri_protocol::projects::META,
+    ];
+    let meta = meta.as_ref();
+    meta.is_some_and(|it| keys.iter().any(|key| it.contains_key(*key)))
 }
 const MAX_PENDING: usize = 256;
 const MAX_ATTACHMENTS: usize = 64;
@@ -1273,7 +1277,8 @@ impl Session {
                         "broker Call cannot manage membership or Daemon lifecycle",
                     ));
                 }
-                let person_only = ottiri_protocol::agent_updates::person_only(&method);
+                let person_only = ottiri_protocol::agent_updates::person_only(&method)
+                    || ottiri_protocol::projects::person_only(&method);
                 let forward = move || h.call(method, params, done);
                 self.person_gate(broker, id, person_only, Box::new(forward));
             }

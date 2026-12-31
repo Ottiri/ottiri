@@ -9,7 +9,7 @@
 
 use crate::server::rights_ops::{may, need, Need};
 use ottiri_protocol::agent_control::{
-    AgentCommand, AgentOp, Held, RequestedRight, TerminalArg, TerminalRef,
+    AgentCommand, AgentOp, Held, ProjectAction, RequestedRight, TerminalArg, TerminalRef,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -261,8 +261,8 @@ hold a Link to, with Control all of them. Shows id, name, agent, project and age
     ToolDef {
         name: "ottiri_projects",
         also: None,
-        description: "List this computer's Projects (folders) and the agents used in them. \
-Needs Control.",
+        description: "List the user's projects (`named`: id, name and the parts joined to each) and the \
+folders in which agents worked (`projects`), with the agents used there. Needs Control.",
         schema: || schema(json!({}), &[]),
         to_op: |_| Ok(AgentOp::Projects),
         example: "{}",
@@ -270,7 +270,10 @@ Needs Control.",
     ToolDef {
         name: "ottiri_open",
         also: None,
-        description: "Open a new agent Terminal in a Project folder. Needs Control. \
+        description: "Open a new agent Terminal in a folder. Needs Control. `inProject` puts it into one \
+of the user's projects, also another one than yours; without it, it belongs to yours, or if you \
+have none, to the one its folder suggests. The answer names it (missing: none, or a Host that \
+needs an update). \
 `params` may only set model and reasoning effort, one entry per option with its value (e.g. \
 [\"--model opus\"]). `firstMessage` is typed in under your name. \
 Never opens a shell or skips permissions.",
@@ -279,6 +282,7 @@ Never opens a shell or skips permissions.",
                 json!({
                     "agent": prop("string", "claude, codex, pi, ..."),
                     "project": prop("string", "absolute folder"),
+                    "inProject": prop("string", "name or id of the user's project it belongs to; \"none\" for none"),
                     "params": {"type": "array", "items": {"type": "string"}, "description": "model or effort options of the agent, one entry per option with its value, e.g. [\"--model opus\"]"},
                     "firstMessage": prop("string", "the first message to the agent"),
                     "host": prop("string", "another Host of the Ring (its name or key); absent: this one"),
@@ -295,6 +299,8 @@ Never opens a shell or skips permissions.",
                     params: str_list(a, "params")?.unwrap_or_default(),
                     first_message: opt_str(a, "firstMessage")?,
                     skip_permissions: None,
+                    in_project: opt_str(a, "inProject")?,
+                    chosen: None,
                 },
                 None => AgentOp::Open {
                     agent: str_arg(a, "agent")?,
@@ -303,10 +309,83 @@ Never opens a shell or skips permissions.",
                     first_message: opt_str(a, "firstMessage")?,
                     shell: false,
                     skip_permissions: None,
+                    in_project: opt_str(a, "inProject")?,
                 },
             })
         },
         example: r#"{"agent":"claude","project":"/work/app","params":["--model opus"],"firstMessage":"hi"}"#,
+    },
+    ToolDef {
+        name: "ottiri_project_edit",
+        also: None,
+        description: "Organise the user's projects, when the user asks for it. Needs Control. \
+`action`: create (`name`); rename (`project`, `name`); join (`project` becomes a part of \
+`into`, with all its Terminals); add-folder (`folder` on this computer, `into`); separate \
+(`project`: the id of a part, on its own again); delete (`project`: no Terminal ends, they \
+belong to none then). A repository is a project by itself, on every computer.",
+        schema: || {
+            schema(
+                json!({
+                    "action": {"type": "string", "enum": ["create", "rename", "join", "add-folder", "separate", "delete"]},
+                    "project": prop("string", "name or id of a project; for separate the id of a part"),
+                    "name": prop("string", "the new name"),
+                    "into": prop("string", "name or id of the project it becomes a part of"),
+                    "folder": prop("string", "absolute folder"),
+                }),
+                &["action"],
+            )
+        },
+        to_op: |a| {
+            let project = || str_arg(a, "project");
+            Ok(AgentOp::ProjectEdit {
+                action: match str_arg(a, "action")?.as_str() {
+                    "create" => ProjectAction::Create {
+                        name: str_arg(a, "name")?,
+                    },
+                    "rename" => ProjectAction::Rename {
+                        project: project()?,
+                        name: str_arg(a, "name")?,
+                    },
+                    "join" => ProjectAction::Join {
+                        project: project()?,
+                        into: str_arg(a, "into")?,
+                    },
+                    "add-folder" => ProjectAction::AddFolder {
+                        folder: str_arg(a, "folder")?,
+                        into: str_arg(a, "into")?,
+                    },
+                    "separate" => ProjectAction::Separate { part: project()? },
+                    "delete" => ProjectAction::Delete {
+                        project: project()?,
+                    },
+                    other => return Err(format!("unknown action {other}")),
+                },
+            })
+        },
+        example: r#"{"action":"create","name":"Website"}"#,
+    },
+    ToolDef {
+        name: "ottiri_project_move",
+        also: None,
+        description: "Move a Terminal to another of the user's projects, or out of all with \
+\"none\". Needs Control. Never your own Terminal: only the user moves that.",
+        schema: || {
+            schema(
+                json!({
+                    "terminal": prop("string", T),
+                    "project": prop("string", "name or id of a project, or \"none\""),
+                }),
+                &["terminal", "project"],
+            )
+        },
+        to_op: |a| {
+            Ok(AgentOp::ProjectMove {
+                terminal: term(a, "terminal")?,
+                project: str_arg(a, "project")?,
+                chosen: None,
+            })
+        },
+        example: r#"{"terminal":"0123abcd","project":"Website"}"#,
     },
     ToolDef {
         name: "ottiri_close",

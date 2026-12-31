@@ -206,6 +206,7 @@ A Host names its capabilities when the phone connects. `HostFeatures` in `../cra
 | `term.completion-attention` | Exact read marks for finished turns | Read marks by time |
 | `term.custom-title.mobile` | Renaming | Not offered |
 | `agent.control`, `term.rights.mobile` | Seeing and changing agent access | A note to update Ottiri |
+| `projects` | Projects across Hosts, moving a session | Sessions by folder, a note to update Ottiri |
 | `push` | Notifications from that Host | Settings names the Host |
 
 Missing fields, such as a status, are simply not shown. If the phone and a Host share no protocol version, the app says which side to update.

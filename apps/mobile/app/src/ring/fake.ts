@@ -14,6 +14,7 @@ import {
   type LiveEvent,
   type LiveTerminal,
   type NameCheck,
+  type NamedProject,
   type ParamCheck,
   type GatewayRegistration,
   type GatewayRequestInput,
@@ -22,6 +23,7 @@ import {
   type PastSession,
   type PastSessionsCursor,
   type PastSessionsPage,
+  type ProjectChange,
   type ProjectChoice,
   type PushEnrollmentCommit,
   type PushSyncState,
@@ -248,6 +250,8 @@ export class FakeRingClient implements RingClient {
   startChatResult: { id: string } | { failure: RingFailure } | 'hold' = { id: 'new-1' };
   private heldStart: { resolve: (id: string) => void; reject: (e: unknown) => void } | null = null;
   lastHost: string | undefined;
+  /** What every startChat asked for. */
+  started: StartChat[] = [];
 
   releaseProjects(hostKey: string) {
     const [now, later] = [
@@ -286,6 +290,7 @@ export class FakeRingClient implements RingClient {
   }
 
   startChat(req: StartChat): Promise<string> {
+    this.started.push(req);
     this.calls.push(`startChat:${req.hostKey}:${req.agent}:${req.cwd}:${req.message}`);
     const r = this.startChatResult;
     if (r === 'hold') {
@@ -587,6 +592,45 @@ export class FakeRingClient implements RingClient {
     }
     this.calls.push(`persist:${hostKey}:${terminalId}:${on}`);
     return Promise.resolve();
+  }
+
+  // ---- Projects ---------------------------------------------------------------------------
+
+  /** What the folders of every Host suggest. */
+  suggestions = new Map<string, NamedProject>();
+  /** The next change of a Project, or move into one, fails like this. */
+  failProject: RingFailure | null = null;
+
+  private projectCall(call: string): Promise<void> {
+    this.calls.push(call);
+    const f = this.failProject;
+    this.failProject = null;
+    return f ? Promise.reject(new RingError(f)) : Promise.resolve();
+  }
+
+  moveTerminal(hostKey: string, terminalId: string, project: string, sessionEpoch: number): Promise<void> {
+    if (this.staleSession(hostKey, sessionEpoch)) {
+      return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
+    }
+    return this.projectCall(`move:${hostKey}:${terminalId}:${project}`);
+  }
+
+  projectsAt(hostKey: string, folders: string[]): Promise<(NamedProject | undefined)[]> {
+    this.calls.push(`projectsAt:${hostKey}:${folders.join(',')}`);
+    return Promise.resolve(folders.map((f) => this.suggestions.get(f)));
+  }
+
+  checkProjectName(text: string): NameCheck {
+    return this.nameCheck(text);
+  }
+
+  async createProject(name: string): Promise<string> {
+    await this.projectCall(`createProject:${name}`);
+    return `new-${name}`;
+  }
+
+  changeProject(c: ProjectChange): Promise<void> {
+    return this.projectCall([`${c.kind}Project`, ...Object.values(c).slice(1)].join(':'));
   }
 
   closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number, persistent = false): Promise<void> {

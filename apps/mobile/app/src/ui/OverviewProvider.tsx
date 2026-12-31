@@ -5,7 +5,7 @@ import { useRing } from '../ring/context';
 import type { Shown } from './overview';
 
 interface OverviewContextValue extends Shown {
-  setProject(name: string | null): void;
+  setProject(id: string | null): void;
   setQuery(q: string): void;
   /** The search field is open. */
   searching: boolean;
@@ -15,12 +15,14 @@ interface OverviewContextValue extends Shown {
 const OverviewContext = createContext<OverviewContextValue | null>(null);
 
 export function OverviewProvider({ children }: { children: ReactNode }) {
-  const { status } = useRing();
-  const [project, setProject] = useState<string | null>(null);
+  const { status, snapshot } = useRing();
+  const [picked, setProject] = useState<string | null>(null);
+  // One that is gone (deleted, or its last session closed) hides nothing.
+  const project = picked && !snapshot.projects?.some((p) => p.id === picked) ? null : picked;
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const ringId = status.kind === 'paired' ? status.ring.ringId : null;
-  // Names of one Ring's Projects never carry over to another.
+  // One Ring's Projects never carry over to another.
   useEffect(() => { setProject(null); setQuery(''); setSearching(false); }, [ringId]);
   const value = useMemo(() => ({ project, setProject, query, setQuery, searching, setSearching }), [project, query, searching]);
   return <OverviewContext.Provider value={value}>{children}</OverviewContext.Provider>;

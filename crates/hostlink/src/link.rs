@@ -1121,6 +1121,8 @@ mod tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 

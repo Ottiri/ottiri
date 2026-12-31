@@ -240,6 +240,7 @@ impl Core {
             st.hosts.clear();
             st.reads.clear();
             st.completion_reads.clear();
+            st.carrier = Default::default();
             st.offered.clear();
             st.ent_cache = EntitlementCache::default();
             st.quota_until = None;

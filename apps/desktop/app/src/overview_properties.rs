@@ -53,7 +53,15 @@ fn info(session: &Session) -> TerminalInfo {
 
 fn shown(session: &Session) -> Entry {
     let states = (session.online, false);
-    entry("h", "Tulip", &info(session), "T".into(), states, None, 9)
+    entry(
+        "h",
+        ("Tulip", "river"),
+        &info(session),
+        "T".into(),
+        states,
+        None,
+        9,
+    )
 }
 
 /// Every session once.

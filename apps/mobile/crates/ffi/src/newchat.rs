@@ -205,8 +205,8 @@ pub(crate) fn open_spec(
     }
 }
 
-/// Starts `agent` in `cwd` on Host `host` with `first_message`; the new Terminal's id. On
-/// success the Host becomes the default of the next new chat.
+/// Starts `agent` in `cwd` on Host `host` with `first_message`; the new Terminal's id.
+/// `chosen`: the Project a person chose, empty for none; without it the folder's. On success the Host becomes the default of the next new chat.
 pub(crate) async fn start_chat(
     core: Arc<Core>,
     host: String,
@@ -214,6 +214,7 @@ pub(crate) async fn start_chat(
     agent: String,
     first_message: String,
     project_name: String,
+    chosen: Option<String>,
 ) -> Result<String, FfiError> {
     if !AGENTS.contains(&agent.as_str()) {
         return Err(FfiError::internal(format!("cannot start {agent}")));
@@ -222,7 +223,14 @@ pub(crate) async fn start_chat(
         return Err(FfiError::internal("no project"));
     }
     check_message(&first_message)?;
-    let t = request::target(&core, &host, &[FIRST_MESSAGE])?;
+    let needs: &[&str] = match chosen {
+        Some(_) => &[FIRST_MESSAGE, crate::projects::PROJECTS],
+        None => &[FIRST_MESSAGE],
+    };
+    let t = request::target(&core, &host, needs)?;
+    if let Some(id) = &chosen {
+        crate::projects::bring(&core, &t, id).await?;
+    }
     let terminal = random_uuid()?;
     // Claude Code takes the session id it will write; Codex picks its own.
     let session = if agent == "claude" {
@@ -230,7 +238,7 @@ pub(crate) async fn start_chat(
     } else {
         None
     };
-    let spec = open_spec(
+    let mut spec = open_spec(
         terminal,
         session,
         &cwd,
@@ -240,6 +248,10 @@ pub(crate) async fn start_chat(
         &project_name,
         now_ms(),
     );
+    if let Some(id) = chosen {
+        let meta = ottiri_protocol::projects::META;
+        spec.meta.insert(meta.into(), id.into());
+    }
     let timeout = core.cfg.start_chat_timeout;
     t.call(&ClientMsg::TermOpen { spec }, timeout).await?;
     core.set_last_chat_host(t.key.to_b64());

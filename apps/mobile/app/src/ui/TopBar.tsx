@@ -10,7 +10,7 @@ import { strings } from '../strings';
 import { useAppearance } from '../theme/AppearanceProvider';
 import type { Palette } from '../theme/palette';
 import { Icon, Otter, type IconName } from './Icon';
-import { projectNames } from './overview';
+import { projectCounts } from './overview';
 import { useOverview } from './OverviewProvider';
 import { HEADER_MAX_FONT_SCALE, minimumTarget, ThemedText as Text, ThemedTextInput } from './ThemedControls';
 
@@ -22,8 +22,11 @@ export function TopBar() {
   const { top } = useSafeAreaInsets();
   const router = useRouter();
   const { isLocked } = useAppLock();
+  const { snapshot } = useRing();
   const { project, query, setQuery, searching, setSearching } = useOverview();
   const [picking, setPicking] = useState(false);
+  const projectName = project === null ? o.allProjects
+    : snapshot.projects?.find((p) => p.id === project)?.name ?? strings.project.none;
   const go = (route: Href) => { if (!isLocked()) router.push(route); };
   const button = (testID: string, label: string, name: IconName, onPress: () => void, on = false) => (
     <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }}
@@ -35,9 +38,9 @@ export function TopBar() {
     <View style={[styles.bar, { paddingTop: top }]}>
       <View style={styles.row}>
         <Otter size={32} />
-        <Pressable testID="project-picker" accessibilityRole="button" accessibilityLabel={`${o.pickProject}. ${project ?? o.allProjects}`}
+        <Pressable testID="project-picker" accessibilityRole="button" accessibilityLabel={`${o.pickProject}. ${projectName}`}
           onPress={() => { if (!isLocked()) setPicking(true); }} style={({ pressed }) => [styles.picker, pressed && styles.pressed]}>
-          <Text style={styles.project} numberOfLines={1} maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}>{project ?? o.allProjects}</Text>
+          <Text style={styles.project} numberOfLines={1} maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}>{projectName}</Text>
           <Icon name="chevron" size={14} color={palette.text2} />
         </Pressable>
         {button('search-toggle', searching ? o.closeSearch : o.search, 'search', () => {
@@ -93,7 +96,7 @@ function ProjectSheet({ onClose, onMore }: { onClose: () => void; onMore: () => 
         <Text accessibilityRole="header" style={styles.sheetTitle}>{o.pickProject}</Text>
         <ScrollView contentContainerStyle={styles.sheetList}>
           {row('project-all', o.allProjects, null, null)}
-          {projectNames(snapshot).map(({ name, count }) => row(`project-${name}`, name, name, o.projectCount(count)))}
+          {projectCounts(snapshot).map(({ id, name, count }) => row(`project-${id || 'none'}`, name, id, o.projectCount(count)))}
           <Pressable testID="projects-more" accessibilityRole="button" onPress={onMore}
             style={({ pressed }) => [styles.more, pressed && styles.pressed]}>
             <Text style={styles.moreText}>{o.projectsMore}</Text>

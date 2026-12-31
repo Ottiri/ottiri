@@ -66,7 +66,7 @@ def habits(desk):
     desk.xd('key', 'ctrl+Page_Down', 'ctrl+Page_Down', 'sleep', '.4')
     assert desk.shell()[0] == beacon
     # Nothing is typed in the folder field: it holds the project of the open session.
-    desk.xd('key', 'ctrl+shift+t', 'sleep', '.6', 'key', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 1)
+    desk.xd('key', 'ctrl+shift+t', 'sleep', '.6', 'key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', 1)
     where, pid = desk.shell()
     assert where == beacon and (where, pid) not in shells, where
     desk.submit('exit')

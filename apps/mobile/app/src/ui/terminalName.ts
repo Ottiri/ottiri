@@ -1,17 +1,15 @@
 import type { Terminal } from '../ring/types';
 import { strings } from '../strings';
 
-function basename(path: string): string {
-  const parts = path.split(/[\\/]+/).filter((p) => p !== '');
-  return parts[parts.length - 1] ?? '';
+/** The folder a Terminal works in, by its last part. */
+export function folderLabel(t: Terminal): string {
+  const parts = t.cwd.split(/[\\/]+/).filter((p) => p !== '');
+  return parts[parts.length - 1] ?? (t.cwd || '~');
 }
 
-/** The Project a Terminal works in: the Desktop's Project name, else its folder's name. */
+/** The Project a Terminal has. */
 export function projectLabel(t: Terminal): string {
-  if (t.projectName) {
-    return t.projectName;
-  }
-  return basename(t.cwd) || '~';
+  return t.projectName || strings.project.none;
 }
 
 export function agentName(id: string | undefined): string {

@@ -725,6 +725,8 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
     assert_eq!(code(&e), "unknown_terminal", "{e}");
     let own = f.s.daemon.to_b64();
     let open = |skip: Option<bool>, params: Vec<String>| AgentOp::OpenOn {
+        chosen: None,
+        in_project: None,
         host: own.clone(),
         agent: "claude".into(),
         project: g.cwd.to_string_lossy().into_owned(),
@@ -814,6 +816,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         Some(me),
         None,
         AgentOp::Open {
+            in_project: None,
             agent: "claude".into(),
             project: "/".into(),
             params: vec![],
@@ -1582,11 +1585,27 @@ fn open_on_a_known_project_succeeds() {
         holder: f.holder(me),
         generation: 1,
     });
+    // The list of Projects of the other Host does not reach this one: the name comes with it, and
+    // changes nothing that is known here.
+    let mut known = ottiri_protocol::projects::Projects::default();
+    known.create("one", "Mine", 5).unwrap();
+    desk.call("projects_merge", json!({ "list": known }))
+        .unwrap();
+    known.rename("one", "Theirs", 9).unwrap();
+    known.create("two", "New", 9).unwrap();
+    let chosen = |id: &str| {
+        Some(ottiri_protocol::agent_control::ChosenProject {
+            id: id.into(),
+            known: known.clone(),
+        })
+    };
     let v = op(
         &mut p,
         Some(me),
         None,
         AgentOp::OpenOn {
+            chosen: chosen("two"),
+            in_project: None,
             host: f.s.daemon.to_b64(),
             agent: "claude".into(),
             project: g.cwd.to_string_lossy().into_owned(),
@@ -1600,6 +1619,14 @@ fn open_on_a_known_project_succeeds() {
     let i = info(&f.s.srv, id);
     assert_eq!(i.spec.agent.as_deref(), Some("claude"), "{v}");
     assert_eq!(i.spec.cwd, g.cwd.to_string_lossy(), "{v}");
+    assert_eq!(v["inProject"], "New");
+    let go = AgentOp::ProjectMove {
+        terminal: arg(id),
+        project: String::new(),
+        chosen: chosen("one"),
+    };
+    let v = op(&mut p, Some(me), None, go).unwrap();
+    assert_eq!(v["inProject"], "Mine");
     op(&mut p, Some(me), None, AgentOp::Close { terminal: arg(id) }).unwrap();
 }
 

@@ -5,7 +5,6 @@ use crate::{
     workspace::{InboxRow, Item, kind, state_line},
 };
 use ottiri_protocol::msg::{AgentStatus, Speaker, TerminalInfo};
-use ottiri_terminal::place;
 use slint::Model;
 
 /// Where a session belongs. The order is that of the Inbox sections.
@@ -48,7 +47,7 @@ pub fn lane(info: &TerminalInfo, online: bool) -> Lane {
 
 pub fn entry(
     host: &str,
-    host_name: &str,
+    (host_name, project): (&str, &str),
     info: &TerminalInfo,
     title: String,
     (online, unseen): (bool, bool),
@@ -82,7 +81,7 @@ pub fn entry(
             host: host.into(),
             id: info.terminal.to_string().into(),
             title: title.into(),
-            project: crate::label(place::name(&info.spec.cwd)).into(),
+            project: project.into(),
             path: crate::label(&info.spec.cwd).into(),
             host_name: host_name.into(),
             agent: agent.unwrap_or_default().into(),
@@ -232,7 +231,7 @@ mod tests {
             .map(|(info, online)| {
                 entry(
                     "h",
-                    "Tulip",
+                    ("Tulip", "river"),
                     info,
                     "T".into(),
                     (*online, true),

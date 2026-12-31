@@ -97,6 +97,7 @@ impl App {
     fn entries(&self, hosts: &[HostSnapshot]) -> Vec<Entry> {
         let state = self.state.borrow();
         let finder = self.finder.borrow();
+        let world = self.known_work();
         let mut entries = Vec::new();
         for host in hosts {
             let id = &host.status.host;
@@ -104,6 +105,7 @@ impl App {
             let online = host.status.usable();
             let mut projects = BTreeMap::<&str, u64>::new();
             let mut running = HashSet::new();
+            let called = |path: &str| world.folder(host, path);
             for info in host.terminals.iter().flatten() {
                 running.extend(info.spec.agent_session());
                 let when = info.status_at_ms.unwrap_or(info.created_at_ms);
@@ -113,11 +115,7 @@ impl App {
                     group: Group::Open,
                     id: Target::Open(id, info.terminal).id(),
                     title: title(id, info, &state.titles),
-                    detail: format!(
-                        "{} · {} · {name}",
-                        kind(info),
-                        label(place::name(&info.spec.cwd))
-                    ),
+                    detail: format!("{} · {} · {name}", kind(info), world.called(id, info)),
                     more: label(&info.spec.cwd),
                     when,
                     lane: Some(overview::lane(info, online)),
@@ -147,7 +145,7 @@ impl App {
                         true => "Untitled session".into(),
                         false => title,
                     },
-                    detail: format!("{agent} · {} · {name}", label(place::name(path))),
+                    detail: format!("{agent} · {} · {name}", called(path)),
                     more: label(path),
                     when,
                     lane: None,
@@ -160,7 +158,7 @@ impl App {
                     .map(|(path, when)| Entry {
                         group: Group::Project,
                         id: Target::Project(id, path).id(),
-                        title: label(place::name(path)),
+                        title: called(path),
                         detail: format!("{name} · {}", label(path)),
                         more: String::new(),
                         when,
@@ -261,9 +259,18 @@ impl App {
                 let key = (host.to_owned(), id);
                 // The project filter must not hide the session that was asked for.
                 self.state.borrow_mut().project.clear();
-                // Nor may its folded Host.
-                if self.look.borrow().folded.contains(host) {
-                    self.fold(host);
+                // Nor may its folded heading.
+                let project = self.project_of(&key).unwrap_or_default();
+                let heading = {
+                    let look = self.look.borrow();
+                    let (of, id) = match look.by_project {
+                        true => (&look.folded_projects, project.as_str()),
+                        false => (&look.folded, host),
+                    };
+                    of.contains(id).then(|| id.to_owned())
+                };
+                if let Some(id) = heading {
+                    self.fold(&id);
                 }
                 self.select(key);
                 self.show(TERMINALS);
@@ -285,6 +292,7 @@ impl App {
             }
         };
         let ui = &self.ui;
+        ui.set_new_work(Default::default());
         self.choose_host(host);
         if ui.get_new_host() != host {
             self.notice("That Host is offline");

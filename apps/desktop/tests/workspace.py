@@ -221,7 +221,7 @@ class Desk:
         self.xd('key', 'ctrl+a')
         self.xd('type', '--delay', 8, '--', project)
         # Folder, Claude, Codex, Pi, Shell. The window remembers the last choice.
-        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
         if before == 0:
             self.shot('new-session')
         self.xd('key', 'Return')
@@ -235,7 +235,7 @@ class Desk:
         self.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.2')
         self.xd('key', 'ctrl+a')
         self.xd('type', '--delay', 8, '--', folder)
-        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        self.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
         self.shot('new-on-host')
         self.xd('key', 'Return')
         time.sleep(1.5)
@@ -389,6 +389,16 @@ def folders(tmp, *names):
     for name in names:
         (tmp/name).mkdir(mode=0o700)
     return [tmp/name for name in names]
+
+
+def repositories(tmp, *names, remote=None):
+    """Folders that Ottiri suggests a Project for, all with the same `remote` if there is one."""
+    made = folders(tmp, *names)
+    for folder in made:
+        sp.run(['git', 'init', '-q', str(folder)], check=True)
+        if remote:
+            sp.run(['git', '-C', str(folder), 'remote', 'add', 'origin', remote], check=True)
+    return made
 
 
 def late_paste(desk, first, second, a, b):
@@ -802,7 +812,7 @@ def mouse(desk):
 
 
 def faults(desk):
-    first, second = folders(desk.tmp, 'riverbank', 'beacon')
+    first, second = repositories(desk.tmp, 'riverbank', 'beacon')
     desk.open()
     desk.create(first)
     desk.create(second)
@@ -815,7 +825,7 @@ def faults(desk):
         desk.click(150, y)
         rows[desk.shell()[0]] = y
     assert set(rows) == {first, second}, 'two rows must reach two shells'
-    # Project menu: "All projects", then the projects by path.
+    # Project menu: "All projects", then the projects by name.
     desk.click(235, 34)
     desk.shot('projects')
     desk.click(235, 182)

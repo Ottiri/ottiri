@@ -90,6 +90,7 @@ fn start(
         agent.into(),
         msg.into(),
         String::new(),
+        None,
     ))
 }
 
@@ -372,7 +373,14 @@ fn start_chat_session_ends_mid_request_is_indeterminate() {
     let cwd = path(&web);
     let host2 = host.clone();
     let t = std::thread::spawn(move || {
-        block_on(h.start_chat(host2, cwd, "claude".into(), "msg".into(), String::new()))
+        block_on(h.start_chat(
+            host2,
+            cwd,
+            "claude".into(),
+            "msg".into(),
+            String::new(),
+            None,
+        ))
     });
     entered.recv_timeout(T).expect("the Daemon holds the start");
     // The app goes to the background: the session ends with the request unanswered.

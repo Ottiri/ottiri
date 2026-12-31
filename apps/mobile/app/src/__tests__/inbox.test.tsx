@@ -120,7 +120,7 @@ describe('Inbox', () => {
     expect(screen.getByText(`api · box · ${strings.agentName.codex}`)).toBeTruthy();
     expect(text('row-line-a')).toBe(strings.inbox.lastLineYou('run it'));
     expect(text('row-host-a')).toBe('box');
-    expect(screen.getByText(`web · box · ${strings.agentName.claude}`)).toBeTruthy();
+    expect(screen.getByText(`${strings.project.none} · box · ${strings.agentName.claude}`)).toBeTruthy();
     expect(text('row-title-b')).toBe('fix login');
     expect(screen.queryByTestId('row-line-b')).toBeNull(); // don't repeat the title
     expect(text('row-line-c')).toBe('All done.');

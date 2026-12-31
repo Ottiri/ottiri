@@ -64,7 +64,7 @@ export global Icons {
     out property <string> folder: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z";
 }
 
-export enum Deed { rename, options, access, persist, end, create, revive, update, by-hand, agents, disconnect, leave, project }
+export enum Deed { rename, options, access, persist, end, create, revive, update, by-hand, agents, disconnect, leave, project, move, rename-project, join, separate, delete-project }
 export struct MenuEntry {
     deed: Deed,
     // What it is about, when the menu does not say it.
@@ -358,6 +358,7 @@ export component Dialog inherits Rectangle {
     in property <length> body-height;
     in property <length> body-width: 500px;
     in property <length> body-padding: 22px;
+    in property <length> body-spacing: 12px;
     // Its height changes while it is open. Its upper edge stays, so that nothing moves away.
     in property <bool> steady;
     // A click beside it closes it. Only while nothing is lost with it.
@@ -403,7 +404,7 @@ export component Dialog inherits Rectangle {
             }
             content := VerticalLayout {
                 padding: root.body-padding;
-                spacing: 12px;
+                spacing: root.body-spacing;
                 if root.title != "": Text { text: root.title; color: Theme.fg; font-size: 19px; font-weight: 700; }
                 @children
             }

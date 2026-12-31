@@ -28,6 +28,7 @@ use ottiri_protocol::{
         AgentCommand, OpenReply, OpenSpec, ReplyState, ReplyStatusEntry, SessionPage,
         SubmitAccepted, TerminalInfo,
     },
+    projects::{self, Held, Place, Projects, Step},
     ring_admin::RingAdminOutcome,
 };
 use ottiri_terminal::{Event, Transport};
@@ -706,26 +707,33 @@ impl Hosts {
     }
 
     /// Start a session and show it. A past agent session that already runs on that Host is
-    /// not started twice: the reply then names its Terminal. `done` runs once, on another
+    /// not started twice: the reply then names its Terminal. `work` is what the Host has to know
+    /// about the Project that was `chosen` for it. `done` runs once, on another
     /// thread. An error after the request was sent can mean the session exists; it is never
     /// sent again.
     pub fn start(
         &self,
         (host, id): (&str, Uuid),
         project: &str,
-        start: &Start,
+        (start, (work, chosen)): (&Start, (Projects, Option<serde_json::Value>)),
         (cols, rows): (u16, u16),
         wake: Wake,
         done: impl FnOnce(Result<OpenReply, HostError>) + Send + 'static,
     ) -> Result<Remote, HostError> {
         let host = self.host(host)?;
         let (launch, title) = start.launch(project);
+        let title = ("title".to_owned(), title.into());
+        let chosen = chosen.map(|it| (projects::META.to_owned(), it));
+        if !work.is_empty() {
+            let params = serde_json::json!({ "list": work });
+            host.call("projects_merge".into(), params, Box::new(|_| ()));
+        }
         let spec = OpenSpec {
             terminal: id,
             launch,
             cols,
             rows,
-            meta: [("title".to_owned(), title.into())].into_iter().collect(),
+            meta: std::iter::once(title).chain(chosen).collect(),
             first_message: None,
             adopt_existing: matches!(start, Start::Agent(_, Some(_), _)),
         };
@@ -786,6 +794,74 @@ impl Hosts {
             ),
             Err(error) => done(Err(error)),
         }
+    }
+
+    /// Whether this Host is only reached over SSH: then it can belong to somebody else's Ring.
+    pub fn apart(&self, id: &str) -> bool {
+        let mut hosts = self.manager.available_hosts().into_iter();
+        let host = hosts.find(|host| host.id == id);
+        let in_ring = host.is_some_and(|it| it.aliases.iter().any(|it| it.starts_with("r_")));
+        self.reach(id) == Reach::Ssh && !in_ring
+    }
+
+    /// Ask a Host for its list of Projects, or bring it what is new.
+    pub fn carry(
+        &self,
+        host: &str,
+        step: Step,
+        done: impl FnOnce(Result<Held, HostError>) + Send + 'static,
+    ) {
+        let (method, params) = match step {
+            Step::Get => ("projects_get", serde_json::json!({})),
+            Step::Merge(list) => ("projects_merge", serde_json::json!({ "list": list })),
+        };
+        match self.host(host) {
+            Ok(host) => host.call(method.into(), params, typed(done)),
+            Err(error) => done(Err(error)),
+        }
+    }
+
+    /// The repository of a folder on a Host. `done` runs on another thread.
+    pub fn place(
+        &self,
+        host: &str,
+        folder: &str,
+        done: impl FnOnce(Option<Place>) + Send + 'static,
+    ) {
+        let params = serde_json::json!({ "folders": [folder] });
+        let done = |found: Result<Vec<Option<Place>>, HostError>| {
+            done(found.ok().and_then(|it| it.into_iter().next().flatten()));
+        };
+        match self.host(host) {
+            Ok(host) => host.call("projects_at".into(), params, typed(done)),
+            Err(error) => done(Err(error)),
+        }
+    }
+
+    /// Move a session to another Project. `known` is what its Host has to know about that one.
+    pub fn move_to(
+        &self,
+        host: &str,
+        id: Uuid,
+        (known, value): (Projects, serde_json::Value),
+        done: impl FnOnce(Result<(), HostError>) + Send + 'static,
+    ) {
+        let meta = [(projects::META.to_owned(), value)].into_iter().collect();
+        let to = match self.host(host) {
+            Ok(host) => host,
+            Err(error) => return done(Err(error)),
+        };
+        let then = to.clone();
+        let update = move || {
+            let done = Box::new(move |reply: Result<_, _>| done(reply.map(|_| ())));
+            then.term_update(id, None, Some(meta), done);
+        };
+        if known.is_empty() {
+            return update();
+        }
+        let params = serde_json::json!({ "list": known });
+        // Should this fail, the Host gets the name with the rest of the list.
+        to.call("projects_merge".into(), params, Box::new(move |_| update()));
     }
 
     /// Report the sessions a person attends here. Returns whether the report went out.

@@ -51,7 +51,8 @@ fn snapshot_lists_daemon_host_online_with_terminals() {
     assert_eq!(t.id, t1);
     assert_eq!(t.agent.as_deref(), Some("claude"));
     assert_eq!(t.title.as_deref(), Some("first"));
-    assert_eq!(t.project_name.as_deref(), Some("demo"));
+    // Its folder is in no repository, whatever the old name in its meta says.
+    assert_eq!((&t.project, &t.project_name), (&None, &None));
     assert!(s.me.as_ref().is_some_and(|m| m.is_me));
     assert!(s.members.len() >= 3);
     // A second Terminal shows up within seconds; closing one too.

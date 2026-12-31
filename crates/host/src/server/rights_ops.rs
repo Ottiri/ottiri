@@ -17,12 +17,12 @@ use super::terminal::{self, Terminal};
 use super::ConnId;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_protocol::agent_control::{
-    AgentCommand, AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender, Closed,
-    ErrorCode, Grantor, Held, LinkView, Named, Opened, ProjectEntry, ReadPage, Relaunched,
-    RequestedRight, RightRequest, RightsChange, SendState, Sent, TerminalArg, TerminalEntry,
-    TerminalRef, Whoami, COMMAND_KEEP_MAX_BYTES, OPENS_PER_MINUTE, OPS_PER_MINUTE,
-    REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR, SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE,
-    SEND_HEADER_RESERVE, TARGET_HINT_MAX_CHARS,
+    AgentCommand, AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender,
+    ChosenProject, Closed, ErrorCode, Grantor, Held, InProject, LinkView, Named, Opened,
+    ProjectEntry, ReadPage, Relaunched, RequestedRight, RightRequest, RightsChange, SendState,
+    Sent, TerminalArg, TerminalEntry, TerminalRef, Whoami, COMMAND_KEEP_MAX_BYTES,
+    OPENS_PER_MINUTE, OPS_PER_MINUTE, REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR,
+    SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE, SEND_HEADER_RESERVE, TARGET_HINT_MAX_CHARS,
 };
 use ottiri_protocol::frame::{Frame, FrameDecoder, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{
@@ -733,6 +733,8 @@ pub(crate) fn need(op: &AgentOp) -> Need {
         | AgentOp::OpenOn { .. }
         | AgentOp::Close { .. }
         | AgentOp::Name { .. }
+        | AgentOp::ProjectMove { .. }
+        | AgentOp::ProjectEdit { .. }
         | AgentOp::Relaunch { .. }
         | AgentOp::LinkAdd { .. } => Need::Powerful,
         AgentOp::Send { .. }
@@ -870,6 +872,8 @@ fn local_arg(a: &TerminalArg) -> Result<(), AgentError> {
 
 impl Ops<'_> {
     fn dispatch(mut self, op: AgentOp) -> Result<Value, AgentError> {
+        // This Host knows which Project its Terminal means; another one may not.
+        let op = self.chosen(op)?;
         // A Terminal on another Host: that Host decides; nothing of this Host's
         // rights applies to it.
         let op = match super::peer_forward::remote(self.d, op)? {
@@ -938,6 +942,7 @@ impl Ops<'_> {
                 params,
                 first_message,
                 skip_permissions,
+                chosen,
                 ..
             } => self.open(
                 agent,
@@ -946,6 +951,7 @@ impl Ops<'_> {
                 first_message,
                 false,
                 skip_permissions,
+                chosen,
             ),
             AgentOp::Open {
                 agent,
@@ -954,14 +960,27 @@ impl Ops<'_> {
                 first_message,
                 shell,
                 skip_permissions,
-            } => self.open(
-                agent,
-                project,
-                params,
-                first_message,
-                shell,
-                skip_permissions,
-            ),
+                in_project,
+            } => {
+                let chosen = self.in_project(in_project.as_deref())?;
+                self.open(
+                    agent,
+                    project,
+                    params,
+                    first_message,
+                    shell,
+                    skip_permissions,
+                    chosen,
+                )
+            }
+            AgentOp::ProjectMove {
+                terminal, chosen, ..
+            } => self.project_move(&terminal, chosen),
+            AgentOp::ProjectEdit { action } => self
+                .d
+                .projects
+                .edit(self.d, self.caller, action)
+                .and_then(to_value),
             AgentOp::Close { terminal } => self.close(&terminal),
             AgentOp::Name { terminal, name } => self.name(&terminal, name),
             AgentOp::Relaunch {
@@ -1078,6 +1097,7 @@ impl Ops<'_> {
                 name: None,
                 agent: None,
                 project: None,
+                in_project: None,
                 agent_terminal: false,
                 rights: None,
             },
@@ -1098,6 +1118,7 @@ impl Ops<'_> {
                 name: name.clone(),
                 agent: agent.clone(),
                 project: None,
+                in_project: None,
                 agent_terminal: true,
                 rights: None,
             },
@@ -1112,6 +1133,7 @@ impl Ops<'_> {
                     name: tab_name(&info.meta),
                     agent: info.spec.agent.clone(),
                     project: Some(info.spec.cwd.clone()),
+                    in_project: self.d.projects.name_of(t),
                     agent_terminal: is_agent(&info.spec),
                     rights: Some(t.rights()).filter(|r| !r.is_empty()),
                 }
@@ -1393,6 +1415,13 @@ impl Ops<'_> {
     /// This Host's Terminals the caller sees. A Peer: agent Terminals only, never another
     /// Terminal's pending requests.
     fn terminals(&mut self) -> Result<Vec<TerminalEntry>, AgentError> {
+        // Not under the registry lock: git can be asked for it.
+        let all: Vec<_> = {
+            let reg = self.d.reg.lock().unwrap();
+            reg.terminals.values().cloned().collect()
+        };
+        let name = |t: &Arc<Terminal>| Some((t.id, self.d.projects.name_of(t)?));
+        let names: std::collections::HashMap<_, _> = all.iter().filter_map(name).collect();
         let reg = self.d.reg.lock().unwrap();
         let caller = current_caller(&reg, self.caller)?;
         let peer = matches!(caller, Caller::Peer { .. });
@@ -1421,6 +1450,7 @@ impl Ops<'_> {
                 agent: is_agent(&info.spec)
                     .then(|| info.spec.agent.clone().unwrap_or_else(|| "claude".into())),
                 project: info.spec.cwd.clone(),
+                in_project: names.get(&t.id).cloned(),
                 agent_status: info.agent_status,
                 status_at_ms: info.status_at_ms,
                 exited: info.exit_code.is_some(),
@@ -1553,6 +1583,7 @@ impl Ops<'_> {
         first_message: Option<String>,
         shell: bool,
         skip_permissions: Option<bool>,
+        chosen: Option<ChosenProject>,
     ) -> Result<Value, AgentError> {
         let user = self.caller.is_user();
         if shell && !user {
@@ -1635,6 +1666,12 @@ impl Ops<'_> {
         let d = self.d;
         let id = Uuid::new_v4();
         *self.target = id.to_string();
+        let meta = super::projects::meta(chosen.as_ref());
+        ottiri_protocol::projects::check_patch(&meta).map_err(|e| err(ErrorCode::BadRequest, e))?;
+        if let Some(chosen) = &chosen {
+            let learned = d.projects.learn(d, chosen);
+            learned.map_err(|e| err(ErrorCode::SaveFailed, e))?;
+        }
         let mut reg = d.reg.lock().unwrap();
         if reg.frozen {
             return Err(err(
@@ -1643,13 +1680,13 @@ impl Ops<'_> {
             ));
         }
         recheck(&reg, self.caller, Need::Powerful, None)?;
-        d.check_budget(&reg, id, &spec, &Map::new())
+        d.check_budget(&reg, id, &spec, &meta)
             .map_err(|e| err(ErrorCode::LimitReached, e))?;
         let t = match terminal::spawn_with(
             d,
             id,
             spec,
-            Map::new(),
+            meta,
             OPEN_SIZE,
             now_ms(),
             first.as_deref(),
@@ -1667,7 +1704,7 @@ impl Ops<'_> {
         let pid = t.info().pid;
         reg.terminals.insert(id, t.clone());
         let mut staged = d.stage_settings();
-        staged.remember(&t.spec());
+        staged.remember_in(&t.spec(), super::projects::kept(&t.info().meta));
         let save_uncertain = match d.commit_staged(&reg, None, staged) {
             Ok(()) => false,
             Err(SaveError::Uncertain(e)) => {
@@ -1694,6 +1731,68 @@ impl Ops<'_> {
             pid,
             existed: false,
             save_uncertain,
+            in_project: d.projects.name_of(&t),
+        })
+    }
+
+    /// The Project that this caller names, else its own.
+    fn in_project(&self, name: Option<&str>) -> Result<Option<ChosenProject>, AgentError> {
+        match name {
+            Some(name) => self.d.projects.choose(self.d, name).map(Some),
+            None => Ok(self.d.projects.own(self.caller)),
+        }
+    }
+
+    /// `op` with the Project it names as another Host can take it. Only for a caller that may
+    /// do it here: what this Host knows is not for everyone.
+    fn chosen(&self, mut op: AgentOp) -> Result<AgentOp, AgentError> {
+        match &mut op {
+            AgentOp::OpenOn {
+                in_project, chosen, ..
+            } => {
+                authorize(self.caller, Need::Powerful, None)?;
+                *chosen = self.in_project(in_project.take().as_deref())?;
+            }
+            AgentOp::ProjectMove {
+                project, chosen, ..
+            } => {
+                authorize(self.caller, Need::Powerful, None)?;
+                *chosen = self.in_project(Some(project))?;
+            }
+            _ => {}
+        }
+        Ok(op)
+    }
+
+    fn project_move(
+        &mut self,
+        a: &TerminalArg,
+        chosen: Option<ChosenProject>,
+    ) -> Result<Value, AgentError> {
+        let t = self.resolve(a)?;
+        if self.me().is_some_and(|me| me.id == t.id) {
+            return Err(err(
+                ErrorCode::SelfTarget,
+                "no agent moves itself to another project; ask the user to do it",
+            ));
+        }
+        let bad = |e: &str| err(ErrorCode::BadRequest, e);
+        let chosen = chosen.ok_or_else(|| bad("name a project, or none"))?;
+        let patch = super::projects::meta(Some(&chosen));
+        ottiri_protocol::projects::check_patch(&patch).map_err(bad)?;
+        let learned = self.d.projects.learn(self.d, &chosen);
+        learned.map_err(|e| err(ErrorCode::SaveFailed, e))?;
+        {
+            let reg = self.d.reg.lock().unwrap();
+            let t = current(&reg, &t)?;
+            recheck(&reg, self.caller, Need::Powerful, Some(&t))?;
+            let (spec, meta) = t.updated(None, Some(patch));
+            self.d
+                .apply_record(&reg, &t, spec, meta)
+                .map_err(|e| err(ErrorCode::SaveFailed, String::from(e)))?;
+        }
+        to_value(InProject {
+            in_project: self.d.projects.name_of(&t),
         })
     }
 
@@ -2348,6 +2447,7 @@ pub(crate) fn serve_peer_op(
             authorize(caller, Need::Powerful, None)?;
             to_value(ottiri_protocol::agent_control::ProjectList {
                 projects: ops.projects()?,
+                named: d.projects.named(d),
                 hosts: Vec::new(),
             })
         }
@@ -2358,6 +2458,8 @@ pub(crate) fn serve_peer_op(
             params,
             first_message,
             skip_permissions,
+            chosen,
+            ..
         } => {
             if d.ring.sign_key_if_any().as_deref() != Some(host.as_str()) {
                 return Err(err(
@@ -2373,8 +2475,17 @@ pub(crate) fn serve_peer_op(
                 first_message,
                 false,
                 skip_permissions,
+                chosen,
             )
         }
+        AgentOp::ProjectMove {
+            terminal, chosen, ..
+        } => {
+            authorize(caller, Need::Powerful, None)?;
+            ops.project_move(&peer_arg(d, terminal)?, chosen)
+        }
+        // The user's devices carry the list from the caller's own Host to this one.
+        AgentOp::ProjectEdit { .. } => unsupported("the list of projects"),
         AgentOp::Close { terminal } => {
             authorize(caller, Need::Powerful, None)?;
             ops.close(&peer_arg(d, terminal)?)

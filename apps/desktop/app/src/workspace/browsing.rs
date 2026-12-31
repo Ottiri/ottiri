@@ -767,7 +767,7 @@ impl App {
     /// Open a file that the text of a session names, after a click on it. The text is
     /// untrusted and can be read in several ways: the first that is a file counts.
     pub(super) fn open_named(&self, key: &Key, named: Named) {
-        let cwd = self.project_of(key);
+        let cwd = self.info(key).map(|info| info.spec.cwd);
         let (local, root) = (key.0 == LOCAL_HOST_ID, self.root.clone());
         let host = self.hosts.reader(&key.0);
         let said = label(&named.said);

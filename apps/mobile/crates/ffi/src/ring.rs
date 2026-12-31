@@ -256,6 +256,8 @@ pub(crate) struct St {
     /// The Inbox's read marks (`reads.json`).
     pub(crate) reads: Reads,
     pub(crate) completion_reads: crate::store::CompletionReads,
+    /// The list of Projects and what each Host still has to get ([`crate::projects`]).
+    pub(crate) carrier: ottiri_protocol::projects::Carrier,
     /// The offered Startup Parameters per agent (`prefs.json`, [`crate::offered`]).
     pub(crate) offered: std::collections::BTreeMap<String, Vec<String>>,
     pairing: bool,
@@ -432,6 +434,7 @@ impl Core {
         let reads = store.load_reads();
         let completion_reads = store.load_completion_reads();
         let offered = store.load_prefs().startup_parameters;
+        let carrier = ottiri_protocol::projects::Carrier::new(store.load_projects());
         let ent_cache = store.load_entitlement();
         let push_dir = crate::push::files::PushDir::new(cfg.push_dir.clone());
         let push = crate::push::load(&store, &push_dir);
@@ -465,6 +468,7 @@ impl Core {
                     hosts: HashMap::new(),
                     reads,
                     completion_reads,
+                    carrier,
                     offered,
                     pairing: false,
                     attaching: None,
@@ -675,6 +679,7 @@ impl Core {
                 pending: None,
                 outcome: st.outcome.clone(),
                 offered_parameters: vec![],
+                projects: vec![],
             };
         };
         let head = chain.head();
@@ -690,7 +695,7 @@ impl Core {
             .iter()
             .map(|m| MemberView::new(m, presence(&m.sign_key), Some(m.sign_key) == me_key))
             .collect();
-        let hosts = head
+        let mut hosts: Vec<HostView> = head
             .roster()
             .members
             .iter()
@@ -726,6 +731,7 @@ impl Core {
                 v
             })
             .collect();
+        let projects = crate::projects::fill(&st, &mut hosts);
         let now = ent::now_s();
         let ring = head.ring_id();
         let live = st.live_entitlement.as_deref();
@@ -761,6 +767,7 @@ impl Core {
             pending: st.pending.as_ref().map(changes::pending_view),
             outcome: st.outcome.clone(),
             offered_parameters: crate::offered::views(&st.offered),
+            projects,
         }
     }
 
@@ -839,6 +846,20 @@ impl Core {
             };
             // A failed write keeps them in memory; the next change writes them again.
             let _ = core.store.save_reads(&reads.0, &reads.1);
+        }));
+    }
+
+    /// Writes the list of Projects on the operation queue, like the read marks.
+    pub(crate) fn save_projects(&self) {
+        drop(self.enqueue(|core| {
+            let list = {
+                let st = core.st();
+                if st.chain.is_none() {
+                    return;
+                }
+                st.carrier.list().clone()
+            };
+            let _ = core.store.save_projects(&list);
         }));
     }
 
@@ -1512,6 +1533,7 @@ impl Core {
                 st.hosts.clear();
                 st.reads.clear();
                 st.completion_reads.clear();
+                st.carrier = Default::default();
                 st.offered.clear();
                 st.ent_cache = EntitlementCache::default();
                 st.quota_until = None;
@@ -2435,6 +2457,8 @@ mod completion_attention_tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         };
         let mut t = TerminalView::from(&info);
         assert!(unread(&t, None), "without names the time decides");

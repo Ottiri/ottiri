@@ -862,6 +862,7 @@ fn bad_stored_settings_entry_is_dropped_at_load() {
     let h = TestHome::new();
     let cwd = h.project("app");
     let entry = ottiri_core::terminal::state::PersistedSessionSettings {
+        project: None,
         agent: "claude".into(),
         session_id: SID.into(),
         cwd: cwd.to_string_lossy().into_owned(),

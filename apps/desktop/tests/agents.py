@@ -248,7 +248,7 @@ def agents(desk):
         before = {info['terminal'] for info in reported(desk)}
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', *['Tab'] * steps, 'space')
+        desk.xd('sleep', 1, 'key', *['Tab'] * (steps + 1), 'space')
         for step in enter:
             step()
         desk.xd('key', 'Return')
@@ -360,11 +360,11 @@ def agents(desk):
         wait_for(lambda: len(reported(desk)) == 2, 'end', desk.window)
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'sleep', '.5')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'sleep', '.5')
         desk.shot('history')
 
         def resume(tabs):
-            # Tab goes from the folder over Claude, Codex, Pi, Shell and Start new to the latest one.
+            # Tab goes from the folder over the project, Claude, Codex, Pi, Shell and Start new to the latest one.
             desk.xd('key', *['Tab'] * tabs, 'Return')
 
         resume(5)
@@ -376,7 +376,7 @@ def agents(desk):
         desk.xd('key', 'ctrl+Page_Down', 'sleep', '.3', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
         desk.xd('sleep', 1)
-        resume(6)
+        resume(7)
         time.sleep(2)
         assert len(reported(desk)) == 3, 'one session must not run twice'
         desk.submit('question after continuing')
@@ -396,7 +396,7 @@ def agents(desk):
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
         desk.xd('sleep', 1)
-        resume(6)
+        resume(7)
         time.sleep(2)
         desk.shot('other-program')
         assert len(reported(desk)) == 3, 'it started without a warning'

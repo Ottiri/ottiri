@@ -1,6 +1,6 @@
 // The RingClient the screens use under the App lock: while the app is locked it sends
 // nothing a user would have sent (input, a new chat, a resume, Close, Relaunch, Startup
-// Parameters and their offered list, a rename, a rights change, a Permission
+// Parameters and their offered list, a rename, a Project's change, a rights change, a Permission
 // Prompt answer, a Chat View reply, Forget, a new timeout, a favourite, adding a machine,
 // removing one) nor reads usage from a
 // Host (nobody sees it under the cover), and marks nothing read (nobody saw it under the
@@ -69,6 +69,11 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
     },
     closeTerminal: guard((h, t, epoch, persistent) => c.closeTerminal(h, t, epoch, persistent)),
     persistTerminal: guard((h, t, on, epoch) => c.persistTerminal(h, t, on, epoch)),
+    moveTerminal: guard((h, t, project, epoch) => c.moveTerminal(h, t, project, epoch)),
+    projectsAt: (h, folders, signal) => c.projectsAt(h, folders, signal),
+    checkProjectName: (text) => c.checkProjectName(text),
+    createProject: guard((name) => c.createProject(name)),
+    changeProject: guard((change) => c.changeProject(change)),
     relaunch: guard((h, t, skip, epoch) => c.relaunch(h, t, skip, epoch)),
     applyStartupParameters: guard((h, t, list, sid, epoch, op) => c.applyStartupParameters(h, t, list, sid, epoch, op)),
     // Withdrawing sends nothing: always allowed (the lock itself withdraws).

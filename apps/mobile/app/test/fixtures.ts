@@ -1,4 +1,4 @@
-import type { Host, HostFeatures, HostSession, Member, Presence, Snapshot, Terminal } from '../src/ring/types';
+import type { Host, HostFeatures, HostSession, Member, Presence, Project, Snapshot, Terminal } from '../src/ring/types';
 
 /** A Host's Ottiri that supports everything this app uses. */
 export const allFeatures: HostFeatures = {
@@ -16,6 +16,7 @@ export const allFeatures: HostFeatures = {
   rights: true,
   rightsEdit: true,
   stop: true,
+  projects: true,
 };
 
 /** `allFeatures` with `off` turned off. */
@@ -37,6 +38,7 @@ export function terminal(id: string, over: Partial<Terminal> = {}): Terminal {
     agent: 'claude',
     cwd: '/home/dev/p',
     title: `title ${id}`,
+    project: 'projectName' in over ? over.projectName : 'p',
     projectName: 'p',
     agentStatus: 'working',
     statusAtMs: 1,
@@ -56,12 +58,24 @@ export function host(
   return { member: member(name, presence), session, terminals, sessionEpoch: 1, stale: false, features: allFeatures, ...over };
 }
 
+/** The Projects of these Hosts' Terminals, by name, as the core lists them. */
+function projects(hosts: Host[]): Project[] {
+  const all = new Map<string, Project>();
+  for (const h of hosts) {
+    for (const t of h.terminals) {
+      if (t.project) all.set(t.project, { id: t.project, name: t.projectName ?? t.project, changeable: h.features?.projects === true, parts: [] });
+    }
+  }
+  return [...all.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function snap(hosts: Host[], over: Partial<Snapshot> = {}): Snapshot {
   return {
     link: { kind: 'connected', limited: false },
     me: { signKey: 'me-key', name: 'Pixel', role: 'mobile', presence: { kind: 'online' }, isMe: true },
     members: [],
     hosts,
+    projects: projects(hosts),
     rosterVersion: 4,
     ...over,
   };

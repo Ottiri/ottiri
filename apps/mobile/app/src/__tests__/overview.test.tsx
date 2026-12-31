@@ -8,11 +8,13 @@ import Inbox from '../screens/Inbox';
 import Terminals from '../screens/Terminals';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
+import type { Snapshot } from '../ring/types';
 import { strings } from '../strings';
 import { inboxRows } from '../ui/inbox';
 import { OverviewProvider } from '../ui/OverviewProvider';
-import { boardLanes, laneOf, projectNames, promptLine, rowState } from '../ui/overview';
-import { host, snap, terminal } from '../../test/fixtures';
+import { boardLanes, laneOf, projectCounts, promptLine, rowState } from '../ui/overview';
+import { featuresWithout, host, snap, terminal } from '../../test/fixtures';
+import { appearanceFiles as fs } from '../../test/mocks/appearanceFileSystem';
 
 const online = { kind: 'online' as const, since: 1 };
 const ready = { kind: 'ready' as const };
@@ -34,16 +36,16 @@ const ring = () => snap([
     terminal('old', { projectName: 'web', agentStatus: 'needs-you' })], { stale: true, syncedAtMs: 1 }),
 ]);
 
-function start(url: string) {
+function start(url: string, shown: Snapshot = ring()) {
   const fake = new FakeRingClient();
   fake.deviceStatus = { kind: 'paired', ring: fakeSummary, protection: 'strongbox' };
   renderRouter({
     _layout: () => <RingProvider client={fake}><OverviewProvider><Slot /></OverviewProvider></RingProvider>,
     '(tabs)/_layout': MainTabs, '(tabs)/inbox': Inbox, '(tabs)/board': Board, '(tabs)/terminals': Terminals,
     'terminal/[host]/[id]': () => <Text>chat</Text>, 'terminal/[host]/[id]/access': () => <Text>access</Text>,
-    new: () => null, devices: () => null, settings: () => null, projects: () => null,
+    new: () => <Text>new chat</Text>, devices: () => null, settings: () => null, projects: () => null,
   }, { initialUrl: url });
-  act(() => fake.emit(ring()));
+  act(() => fake.emit(shown));
   return fake;
 }
 
@@ -73,7 +75,7 @@ it('a prompt in one line drops the closing question, but never the only line', (
 });
 
 it('lists the Projects that have sessions, with counts', () => {
-  expect(projectNames(ring())).toEqual([{ name: 'relay', count: 2 }, { name: 'web', count: 5 }]);
+  expect(projectCounts(ring())).toEqual([{ id: 'relay', name: 'relay', count: 2 }, { id: 'web', name: 'web', count: 5 }]);
 });
 
 describe('the Board', () => {
@@ -131,6 +133,100 @@ it('a chosen Project holds in all three views until All projects is chosen', () 
   fireEvent.press(screen.getByTestId('project-picker'));
   fireEvent.press(screen.getByTestId('project-all'));
   expect(screen.getByTestId('host-Laptop')).toBeTruthy();
+});
+
+describe('Terminals by project', () => {
+  const relay = { project: 'git:x/relay', projectName: 'relay' };
+  /** One repository on two computers, one of them offline; a folder on an older one; no Project. */
+  const across = () => {
+    const s = snap([
+      host('Studio', online, ready, [terminal('loose', { projectName: undefined, cwd: '/tmp/x' }), terminal('here', { ...relay, cwd: '/src/relay' })]),
+      host('Laptop', { kind: 'closed', reason: 'quit' }, { kind: 'offline' }, [terminal('there', { ...relay, cwd: '/work/copy' })], { stale: true, syncedAtMs: 1 }),
+      host('Old', online, ready, [terminal('old', { project: 'path:/old/api', projectName: 'api' })], { features: featuresWithout('projects') }),
+    ]);
+    const parts = [{ id: 'git:x/ui', name: 'ui', place: 'x/ui' }];
+    return { ...s, projects: s.projects!.map((p) => (p.id === relay.project ? { ...p, parts } : p)) };
+  };
+  const byProject = (shown = across()) => {
+    const fake = start('/terminals', shown);
+    fireEvent.press(screen.getByTestId('group-project'));
+    return fake;
+  };
+  const groups = () => ids(/^group-of-/);
+
+  it('is one heading for a Project on all computers, and the sessions without one come last', () => {
+    byProject();
+    expect(groups()).toEqual(['path:/old/api', 'git:x/relay', 'none']);
+    const project = within(screen.getByTestId('group-of-git:x/relay'));
+    expect(project.getAllByTestId(/^terminal-(?!place|state)/).map((e) => e.props.testID)).toEqual(['terminal-here', 'terminal-there']);
+    expect(project.getByTestId('terminal-place-here').props.children).toBe('Claude Code · Studio · relay');
+    expect(project.getByTestId('terminal-place-there').props.children).toBe('Claude Code · Laptop · copy');
+    expect(within(screen.getByTestId('group-of-none')).getByTestId('terminal-loose')).toBeTruthy();
+    // How the phone reaches the one that is away stays in sight.
+    expect(ids(/^away-/)).toEqual(['Laptop']);
+    expect(screen.getByTestId('host-status-Laptop')).toBeTruthy();
+  });
+
+  it('is kept on this phone, by Host until it is chosen', () => {
+    start('/terminals', across());
+    expect(ids(/^group-of-/)).toEqual([]);
+    expect(screen.getByTestId('terminal-place-there').props.children).toBe('Claude Code · relay');
+    fireEvent.press(screen.getByTestId('group-project'));
+    screen.unmount();
+    start('/terminals', across());
+    expect(groups()).toHaveLength(3);
+    fireEvent.press(screen.getByTestId('group-host'));
+    expect(groups()).toEqual([]);
+    expect(fs.data.get('document/terminal-list.json')).toBe('{"groupBy":"host"}');
+  });
+
+  it('changes a Project from its heading; a deleted one is asked about first', async () => {
+    const fake = byProject();
+    const done = () => fake.calls.filter((c) => /Project:/.test(c));
+    const open = (action: string) => {
+      fireEvent.press(screen.getByTestId('project-menu-git:x/relay'));
+      fireEvent.press(screen.getByTestId(action));
+    };
+    const press = (id: string) => act(async () => { fireEvent.press(screen.getByTestId(id)); });
+    open('project-rename');
+    fireEvent.changeText(screen.getByTestId('project-name-input'), 'Core');
+    await press('project-name-save');
+    expect(screen.queryByTestId('project-menu')).toBeNull();
+    open('project-separate');
+    await press('pick-git:x/ui');
+    open('project-join');
+    // A folder on an older computer is nothing to join with.
+    expect(screen.getByTestId('pick-empty')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('pick-cancel'));
+    fireEvent.press(screen.getByTestId('project-delete'));
+    expect(screen.getByText(strings.project.deleteHint)).toBeTruthy();
+    expect(done()).toEqual(['renameProject:git:x/relay:Core', 'separateProject:git:x/ui']);
+    fake.failProject = { kind: 'internal', message: 'no room' };
+    await press('project-delete-ok');
+    expect(screen.getByTestId('project-error').props.children).toBe(strings.project.failed('no room'));
+    await press('project-delete-ok');
+    expect(done().slice(2)).toEqual(['deleteProject:git:x/relay', 'deleteProject:git:x/relay']);
+    expect(screen.queryByTestId('project-menu')).toBeNull();
+  });
+
+  it('offers only a new session for a folder on an older computer', () => {
+    byProject();
+    fireEvent.press(screen.getByTestId('project-menu-path:/old/api'));
+    expect(screen.getByText(strings.project.updateHost)).toBeTruthy();
+    expect(screen.queryByTestId('project-delete')).toBeNull();
+    fireEvent.press(screen.getByTestId('project-new-session'));
+    expect(screen).toHavePathname('/new');
+    expect(screen).toHaveSearchParams({ project: 'path:/old/api' });
+  });
+
+  it('shows all of them again when the chosen Project is gone', () => {
+    const fake = byProject();
+    fireEvent.press(screen.getByTestId('project-picker'));
+    fireEvent.press(screen.getByTestId('project-git:x/relay'));
+    expect(groups()).toEqual(['git:x/relay']);
+    act(() => fake.emit(ring()));
+    expect(groups()).toEqual(['relay', 'web']);
+  });
 });
 
 it('the dock makes room for the keyboard', () => {

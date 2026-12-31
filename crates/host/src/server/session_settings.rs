@@ -43,6 +43,7 @@ fn bytes(e: &PersistedSessionSettings) -> usize {
         + e.session_id.len()
         + e.cwd.len()
         + e.startup_parameters.iter().map(String::len).sum::<usize>()
+        + e.project.as_ref().map_or(0, String::len)
 }
 
 /// Why a loaded entry is not one the Daemon could have written, if it is not: its shape, the
@@ -52,7 +53,7 @@ fn invalid(e: &PersistedSessionSettings) -> Option<String> {
     if e.agent.is_empty() || e.session_id.is_empty() {
         return Some("no agent or session id".into());
     }
-    if !e.skip_permissions && e.startup_parameters.is_empty() {
+    if !e.skip_permissions && e.startup_parameters.is_empty() && e.project.is_none() {
         return Some("no settings".into());
     }
     let bin = ottiri_core::launch::agent_binary(Some(&e.agent));
@@ -101,10 +102,18 @@ impl SessionSettings {
     }
 
     /// Store `spec`'s settings for the session it runs. Raw shells and specs without a
-    /// session store nothing. Both off removes the entry; otherwise it is written and moved
-    /// to the end, then the oldest entries are evicted while over the bound. Whether
-    /// anything changed.
+    /// session store nothing. Both off, and no Project chosen, removes the entry; otherwise it is
+    /// written and moved to the end, then the oldest entries are evicted while over the bound.
+    /// Whether anything changed.
     pub fn remember(&mut self, spec: &LaunchSpec) -> bool {
+        let of = spec.agent_session();
+        let project = of.and_then(|(agent, sid)| self.get(agent, sid, &spec.cwd));
+        let project = project.and_then(|it| it.project.clone());
+        self.remember_in(spec, project)
+    }
+
+    /// [`SessionSettings::remember`], with the Project chosen for the session.
+    pub fn remember_in(&mut self, spec: &LaunchSpec, project: Option<String>) -> bool {
         let Some((agent, sid)) = spec.agent_session() else {
             return false;
         };
@@ -112,13 +121,14 @@ impl SessionSettings {
         let params = normalize(spec.startup_parameters.clone()).unwrap_or_default();
         let before = self.entries.clone();
         self.entries.retain(|e| !same_key(e, agent, sid, &spec.cwd));
-        if skip || !params.is_empty() {
+        if skip || !params.is_empty() || project.is_some() {
             self.entries.push(PersistedSessionSettings {
                 agent: agent.to_string(),
                 session_id: sid.to_string(),
                 cwd: spec.cwd.clone(),
                 skip_permissions: skip,
                 startup_parameters: params,
+                project,
             });
             self.evict();
         }
@@ -241,6 +251,7 @@ mod tests {
     #[test]
     fn from_loaded_drops_invalid_and_keeps_last_duplicate() {
         let e = |sid: &str, skip: bool, params: &[&str]| PersistedSessionSettings {
+            project: None,
             agent: "claude".into(),
             session_id: sid.into(),
             cwd: "/w".into(),

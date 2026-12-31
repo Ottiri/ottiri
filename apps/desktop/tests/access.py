@@ -47,7 +47,7 @@ def access(desk):
         before = {it['terminal'] for it in reported(desk)}
         desk.xd('key', 'ctrl+3', 'sleep', '.3', 'key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', *keys, 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', *keys, 'Return')
         wait_for(lambda: len(reported(desk)) == len(before) + 1, 'new session', desk.window)
         id, = (it['terminal'] for it in reported(desk) if it['terminal'] not in before)
         time.sleep(5)

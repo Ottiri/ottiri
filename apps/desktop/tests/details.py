@@ -139,7 +139,7 @@ def details(desk):
     before = len(desk.listing())
     desk.xd('key', 'ctrl+shift+t', 'sleep', '.5')
     desk.xd('type', '--delay', 8, '--', f'{desk.tmp}/beacn')  # Replaces the proposal: it is selected.
-    desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', '.5')
+    desk.xd('key', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space', 'Return', 'sleep', '.5')
     desk.shot('d-missing')
     assert len(desk.listing()) == before
     desk.xd('key', 'BackSpace', 'BackSpace', 'sleep', '.8')

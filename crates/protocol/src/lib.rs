@@ -16,6 +16,7 @@ pub mod link;
 pub mod msg;
 pub mod negotiate;
 pub mod peer;
+pub mod projects;
 #[cfg(feature = "ring")]
 pub mod ring;
 pub mod ring_admin;
@@ -72,6 +73,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::ARTIFACT,
     cap::TERM_STOP,
     cap::TERM_COMMANDS,
+    cap::PROJECTS,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
@@ -80,6 +82,10 @@ pub mod cap {
     /// `artifact_open`, `artifact_read` and `artifact_delete`, for a Desktop and a Mobile. For
     /// one that is `unseen` also `artifact_seen`.
     pub const ARTIFACT: &str = "artifact";
+    /// Projects ([`crate::projects`]): the calls `projects_*`, `TerminalInfo.place` and
+    /// `TerminalInfo.projects`, and the choice for a Terminal in `term.open` and `term.update`,
+    /// for a Desktop and a Mobile.
+    pub const PROJECTS: &str = "projects";
     /// `term.stop`: stop the turn an agent works on ([`crate::msg::ClientMsg::TermStop`]), for a
     /// Desktop and a Mobile. Without it no Stop is offered.
     pub const TERM_STOP: &str = "term.stop";

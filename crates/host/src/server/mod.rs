@@ -37,6 +37,7 @@ mod peer_forward;
 mod peer_ops;
 mod peer_rights;
 mod peer_serve;
+mod projects;
 mod pty;
 mod session_link;
 mod session_settings;
@@ -641,8 +642,8 @@ impl Config {
             resize_persist_delay: Duration::from_secs(1),
             max_terminal_bytes: 256 * 1024,
             max_list_bytes: 16 * 1024 * 1024,
-            session_settings_max: 256,
-            session_settings_max_bytes: 128 * 1024,
+            session_settings_max: 1024,
+            session_settings_max_bytes: 512 * 1024,
             event_exe: std::env::current_exe().ok(),
             abort: None,
             ring_backoff_unit: Duration::from_secs(1),
@@ -887,8 +888,10 @@ impl Server {
         let artifacts =
             ottiri_core::artifacts::Store::open(cfg.paths.state.with_file_name("artifacts"));
         artifacts.sweep(registry::now_ms());
+        let projects = projects::Store::open(cfg.paths.state.with_file_name("projects.json"))?;
         let d = Arc::new(Daemon {
             artifacts,
+            projects,
             inbox: Default::default(),
             agent_ops: Default::default(),
             peers,
@@ -938,6 +941,7 @@ impl Server {
         // Sessions through the Relay are served by this Daemon.
         d.ring.hub().bind(Arc::downgrade(&d));
         d.push.bind(Arc::downgrade(&d));
+        d.projects.bind(Arc::downgrade(&d));
         d.peers.bind(Arc::downgrade(&d));
         d.last_lines.bind(Arc::downgrade(&d));
         d.prompts.bind(Arc::downgrade(&d));

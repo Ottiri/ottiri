@@ -9,6 +9,10 @@ import { useAppLock } from '../security/AppLockProvider';
 import { RingError, type ProjectChoice } from '../ring/types';
 import { strings } from '../strings';
 import { agentName, relativeTime } from '../ui/inbox';
+import { BottomSheet } from '../ui/BottomSheet';
+import { moveOptions } from '../ui/MoveForm';
+import { ProjectPicker } from '../ui/ProjectPicker';
+import { useChatProject } from '../ui/useChatProject';
 import {
   LoadFence,
   NEW_CHAT_AGENTS,
@@ -16,6 +20,8 @@ import {
   defaultHost,
   filterProjects,
   lastActiveMs,
+  projectFolder,
+  projectHosts,
   selectableHosts,
   startError,
   startHint,
@@ -24,6 +30,7 @@ import {
 } from '../ui/newChat';
 import { hostNotice, hostStatus } from '../ui/hostStatus';
 import { chatRoute } from '../ui/routes';
+import { Icon } from '../ui/Icon';
 import { StatusMark } from '../ui/StatusMark';
 import { useBottomInset } from '../ui/useBottomInset';
 
@@ -32,12 +39,16 @@ type Projects =
   | { kind: 'ready'; hostKey: string; list: ProjectChoice[] }
   | { kind: 'failed'; hostKey: string };
 
+/** The most folders a computer is asked about at once. */
+const ASK_FOLDERS = 200;
+
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? (v[0] ?? '') : (v ?? ''));
 
 /**
- * A new chat: a Host, one of its Projects, an agent and the first message. Opened with `host`
+ * A new chat: a Host, one of its folders, a Project, an agent and the first message. Opened with
+ * `project` from the heading of a Project, it offers the Hosts that have it. Opened with `host`
  * (and `path`) from a Project's screen ("New chat here"), that Host is picked when it can be,
- * and that Project once its list has it.
+ * and that folder once its list has it.
  */
 export default function NewChat() {
   const { palette } = useAppearance();
@@ -46,10 +57,16 @@ export default function NewChat() {
   const { client, snapshot } = useRing();
   const appLock = useAppLock();
   const router = useRouter();
-  const params = useLocalSearchParams<{ host?: string; path?: string }>();
+  const params = useLocalSearchParams<{ host?: string; path?: string; project?: string }>();
   // Applied once: the user's own picks win afterwards.
   const prefill = useRef({ host: one(params.host), path: one(params.path), done: false });
-  const choices = useMemo(() => selectableHosts(snapshot), [snapshot]);
+  const from = one(params.project);
+  // The folder of a computer that is too old for Projects is none that another one could have.
+  const inProject = snapshot.projects?.some((p) => p.id === from && p.changeable) ? from : '';
+  const choices = useMemo(() => {
+    const all = selectableHosts(snapshot);
+    return from ? projectHosts(all, from) : all;
+  }, [snapshot, from]);
   const initialHost = (cs: typeof choices) => {
     const want = prefill.current.host;
     return want && cs.some((c) => c.enabled && c.host.member.signKey === want)
@@ -133,9 +150,12 @@ export default function NewChat() {
     };
   }, []);
 
+  const supported = choice?.host.features?.projects === true;
   const list = projects?.kind === 'ready' && projects.hostKey === hostKey ? projects.list : [];
   const project = list.find((p) => p.path === projectPath);
   const shown = filterProjects(list, filter);
+  const [choosing, setChoosing] = useState(false);
+  const chatProject = useChatProject(hostKey, project?.path, supported, inProject);
   const invalid = validMessage(message);
   const canStart = !starting && !unknownStart && hostEnabled && project !== undefined && invalid === null;
   const hint = startHint({ hostEnabled, hasProject: project !== undefined, message: invalid, starting, unknownStart });
@@ -173,6 +193,37 @@ export default function NewChat() {
     }
   }, [projects, hostKey]);
 
+  // From a Project: its folder there. A session names one, else the folders are asked about.
+  const filledFor = useRef<string | null>(null);
+  const picked = useRef(projectPath);
+  picked.current = projectPath;
+  useEffect(() => {
+    if (!from || !hostKey || projects?.kind !== 'ready' || projects.hostKey !== hostKey || filledFor.current === hostKey) {
+      return undefined;
+    }
+    filledFor.current = hostKey;
+    const known = projectFolder(choice?.host, from, projects.list);
+    if (known) {
+      pickProject(known);
+      return undefined;
+    }
+    if (!supported) {
+      return undefined;
+    }
+    let current = true;
+    const folders = projects.list.slice(0, ASK_FOLDERS);
+    client.projectsAt(hostKey, folders.map((p) => p.path)).then((at) => {
+      const found = folders[at.findIndex((p) => p?.id === from)];
+      // The user's own pick wins.
+      if (current && found && picked.current === null) {
+        pickProject(found);
+      }
+    }, () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [projects, hostKey]);
+
   const start = async () => {
     if (inFlight.current || !canStart || !hostKey || !project || appLock.isLocked()) {
       return;
@@ -181,12 +232,14 @@ export default function NewChat() {
     setStarting(true);
     setError(null);
     try {
+      const chosen = await chatProject.resolve();
       const id = await client.startChat({
         hostKey,
         cwd: project.path,
         agent,
         message,
         projectName: project.name,
+        ...(chosen === undefined ? {} : { project: chosen }),
       });
       if (mounted.current) {
         router.replace(chatRoute(hostKey, id));
@@ -267,7 +320,7 @@ export default function NewChat() {
 
       {hostKey && hostEnabled ? (
         <View style={styles.section}>
-          <Text style={styles.heading}>{strings.newChat.projectLabel}</Text>
+          <Text style={styles.heading}>{strings.newChat.folderLabel}</Text>
           {projects?.kind === 'loading' ? (
             <Text testID="projects-loading" style={styles.muted}>
               {strings.newChat.projectsLoading}
@@ -325,6 +378,51 @@ export default function NewChat() {
       {hostKey && hostEnabled ? (
         // Shown from the start, the agent choice off until a Project is chosen: the next step is visible.
         <View style={styles.section}>
+          <Text style={[styles.heading, !project ? styles.headingOff : null]}>{strings.newChat.projectLabel}</Text>
+          {supported ? (
+            <Pressable
+              testID="chat-project"
+              accessibilityRole="button"
+              accessibilityLabel={`${strings.newChat.projectChange}. ${chatProject.name ?? ''}`}
+              accessibilityState={{ disabled: !project || starting }}
+              disabled={!project || starting}
+              onPress={() => {
+                if (!appLock.isLocked()) setChoosing(true);
+              }}
+              style={[styles.field, !project ? styles.chipOff : null]}
+            >
+              <View style={styles.fieldText}>
+                <Text testID="chat-project-name" numberOfLines={2}>
+                  {!project && chatProject.followed ? strings.newChat.needProject : chatProject.name ?? strings.newChat.projectLooking}
+                </Text>
+                {project && chatProject.followed && chatProject.suggested ? (
+                  <Text testID="chat-project-suggested" style={styles.small}>{strings.project.suggested}</Text>
+                ) : null}
+              </View>
+              <Icon name="chevron" size={16} color={palette.text2} />
+            </Pressable>
+          ) : (
+            <Text testID="chat-project-old-host" style={styles.small}>{strings.project.oldHost(hostName)}</Text>
+          )}
+          {choosing ? (
+            <BottomSheet testID="chat-project-sheet" onClose={() => setChoosing(false)}>
+              <ProjectPicker
+                title={strings.newChat.projectLabel}
+                options={moveOptions(snapshot.projects ?? [], chatProject.suggested)}
+                selected={!chatProject.choice ? chatProject.suggested?.id ?? '' : 'id' in chatProject.choice ? chatProject.choice.id : undefined}
+                onPick={(id) => {
+                  chatProject.choose({ id });
+                  setChoosing(false);
+                }}
+                onCreate={(create) => {
+                  chatProject.choose({ create });
+                  setChoosing(false);
+                }}
+                onCancel={() => setChoosing(false)}
+              />
+            </BottomSheet>
+          ) : null}
+
           <Text style={[styles.heading, !project ? styles.headingOff : null]}>{strings.newChat.agentLabel}</Text>
           <View style={styles.chips}>
             {NEW_CHAT_AGENTS.map((a) => (
@@ -411,6 +509,8 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   project: { paddingVertical: 12, paddingHorizontal: 8, borderRadius: 6, gap: 2 },
   projectOn: { backgroundColor: palette.accentTint },
   projectName: { fontSize: 16 },
+  field: { minHeight: minimumTarget(), flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 10 },
+  fieldText: { flex: 1, gap: 2 },
   input: { borderWidth: 1, borderColor: palette.border, borderRadius: 6, padding: 8 },
   message: { minHeight: 96, textAlignVertical: 'top' },
   muted: { color: palette.text2 },

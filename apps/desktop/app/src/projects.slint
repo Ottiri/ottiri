@@ -1,0 +1,86 @@
+// The Project of a session: chosen in New session, changed later, and what can be done with one.
+import { Theme, Action, Buttons, Check, Dialog, Icon, Icons } from "parts.slint";
+import { Field } from "field.slint";
+
+export struct WorkRow { id: string, name: string, detail: string, marked: bool }
+
+// `none`: no question is open.
+export enum WorkAsk { none, move, join, separate, rename, delete }
+
+export component WorkRows inherits Rectangle {
+    in property <[WorkRow]> rows;
+    // How many are shown at once.
+    in property <int> most: 5;
+    callback pick(string);
+    height: min(root.rows.length, root.most) * 30px; vertical-stretch: 0;
+    // The chosen one comes into view when it was chosen with the keyboard.
+    public function reveal(at: int) { shown.content-y = clamp(shown.content-y, shown.height - (at + 1) * 30px, -at * 30px); }
+    shown := Flickable {
+        content-height: root.rows.length * 30px;
+        for row[i] in root.rows: Rectangle {
+            y: i * 30px; width: shown.width; height: 30px; border-radius: 5px;
+            background: row.marked ? #243e38 : touch.has-hover ? Theme.raised : transparent;
+            accessible-role: list-item; accessible-label: row.name + (row.detail == "" ? "" : ", " + row.detail); accessible-item-selected: row.marked;
+            accessible-action-default => { root.pick(row.id); }
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                Text { text: row.name; color: row.id == "none" ? Theme.muted : Theme.fg; font-size: 12.5px; overflow: elide; vertical-alignment: center; min-width: min(self.preferred-width, parent.width * 0.5); }
+                Text { text: row.detail; color: Theme.muted; font-size: 11.5px; overflow: elide; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
+            }
+            touch := TouchArea { clicked => { root.pick(row.id); } }
+        }
+    }
+}
+
+export component WorkDialog inherits Dialog {
+    in property <WorkAsk> ask;
+    // The Project or the session that it is about.
+    in property <string> about;
+    in property <[WorkRow]> rows;
+    in-out property <string> text;
+    in property <string> error;
+    in property <int> most: 7;
+    // Something can be done with what is chosen.
+    in property <bool> ready;
+    callback typed(string);
+    callback pick(string);
+    callback step(int) -> int;
+    callback done() -> bool;
+    private property <bool> lists: root.ask != WorkAsk.rename && root.ask != WorkAsk.delete;
+    function finish() { if root.ready && root.done() { root.dismiss(); } }
+    title: root.ask == WorkAsk.move ? "Move to project" : root.ask == WorkAsk.join ? "Join with another project" : root.ask == WorkAsk.separate ? "Separate from this project" : root.ask == WorkAsk.rename ? "Rename project" : "Delete this project?";
+    steady: root.lists;
+    init => { if root.ask == WorkAsk.delete || root.ask == WorkAsk.separate { cancel.focus(); } else { field.focus(); field.select-all(); } }
+    Text { text: root.about; color: Theme.fg; font-weight: 600; overflow: elide; }
+    field := Field {
+        visible: root.ask != WorkAsk.delete && root.ask != WorkAsk.separate; height: self.visible ? 36px : 0px;
+        text <=> root.text;
+        placeholder-text: root.ask == WorkAsk.move ? "No project" : root.ask == WorkAsk.join ? "Find a project" : "Name";
+        edited(text) => { root.typed(text); }
+        accepted => { root.finish(); }
+        key-pressed(event) => {
+            if root.lists && (event.text == Key.DownArrow || event.text == Key.UpArrow) { list.reveal(root.step(event.text == Key.DownArrow ? 1 : -1)); return accept; }
+            reject
+        }
+    }
+    list := WorkRows {
+        visible: root.lists; rows: root.rows; most: root.lists ? root.most : 0;
+        pick(id) => { root.pick(id); if field.visible { field.focus(); } }
+    }
+    Text {
+        text: root.ask == WorkAsk.move ? "Type a new name to make a project. The session keeps running where it is."
+            : root.ask == WorkAsk.join ? "It becomes a part of the project you choose, on every device. You can separate it again."
+            : root.ask == WorkAsk.separate ? "It is a project of its own again, on every device."
+            : root.ask == WorkAsk.rename ? "On every device." : "Its sessions keep running. They go to “No project”.";
+        color: Theme.muted; font-size: 12px; wrap: word-wrap;
+    }
+    if root.error != "": Text { text: root.error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+    Buttons {
+        cancel := Action { text: "Cancel"; clicked => { root.dismiss(); } }
+        Action {
+            text: root.ask == WorkAsk.move ? "Move" : root.ask == WorkAsk.join ? "Join" : root.ask == WorkAsk.separate ? "Separate" : root.ask == WorkAsk.rename ? "Save" : "Delete";
+            primary: true; danger: root.ask == WorkAsk.delete; enabled: root.ready;
+            clicked => { root.finish(); }
+        }
+    }
+}

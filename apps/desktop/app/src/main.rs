@@ -17,6 +17,7 @@ mod markdown;
 mod outside;
 mod overview;
 mod project;
+mod projects;
 mod ring;
 mod saved;
 mod search;

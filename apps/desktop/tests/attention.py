@@ -77,7 +77,7 @@ def attention(desk, server):
         shell, = desk.listing()
         desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         desk.xd('type', '--delay', 8, '--', project)
-        desk.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: len(reported(desk)) == 2, 'Claude', desk.window)
         claude, = (info['terminal'] for info in reported(desk) if info['terminal'] != shell)
         time.sleep(5)

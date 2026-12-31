@@ -24,8 +24,10 @@ from types import SimpleNamespace
 from access import allow_tools, call
 from agents import YES, Model, configure, reported
 from pair import state_of, stop, wait_for
+from projects import BY_PROJECT, chosen, known, place, write
 from endpoint import WINDOWS
 from settings import build, go_back, offer, runs, update
+from window import menu
 from workspace import (fake_ssh, cell, ACCESS, ARTIFACTS, HERE, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
                        second_host, silent)
 
@@ -369,6 +371,60 @@ def hosts(tmp, viewer, daemon, shots):
         relay.close()
 
 
+def projects(tmp, viewer, daemon, shots):
+    """What one device says about Projects reaches the others, also a Host that was off."""
+    relay = Relay(tmp)
+    machines = []
+    try:
+        for name in ('one', 'two'):
+            (tmp/name).mkdir(mode=0o700)
+            machines.append(Machine(relay, tmp/name, viewer, daemon, shots and shots/name))
+        one, two = machines
+        work, = folders(two.tmp, 'work')
+        form(one, two, relay)
+        pid = one.create_on(1, work)
+
+        def named(desk, name):
+            return any(it.get('name') == name for it in known(desk).values())
+
+        one.click(*BY_PROJECT)
+        menu(one, *place('hr'), 2)
+        write(one, 'Planning', 'Return')
+        wait_for(lambda: named(one, 'Planning') and chosen(two) == ['Planning'], 'the Project on both Hosts', one.window)
+        two.click(*BY_PROJECT)
+        one.shot('p1-moved')
+        two.shot('p1-moved')
+        print('PASS: a session on the other computer gets a new Project, and both Hosts know its name')
+
+        stop(two.window)
+        two.signal_host(15)
+        assert two.host_ended(10)
+        time.sleep(1)
+        menu(one, *place('h'), 1)
+        write(one, 'Voyage', 'Return')
+        wait_for(lambda: named(one, 'Voyage'), 'the new name here', one.window)
+        one.shot('p2-renamed')
+        assert named(two, 'Planning') and not named(two, 'Voyage')
+        two.open()
+        wait_for(lambda: chosen(two) == ['Voyage'], 'the new name on the Host that was off', two.window)
+        time.sleep(1)
+        two.shot('p3-back')
+        print('PASS: a Host that was off gets the new name when it is back')
+
+        # The other way round.
+        menu(two, *place('h'), 1)
+        write(two, 'Harbour', 'Return')
+        wait_for(lambda: named(one, 'Harbour'), 'the name from the other computer', two.window)
+        one.shot('p4-from-two')
+        print('PASS: and the other way round')
+    finally:
+        for machine in machines:
+            if machine.showing():
+                machine.shot('last')
+            machine.close()
+        relay.close()
+
+
 def aliases(tmp, viewer, daemon, shots):
     """The same computer by SSH and in the Ring, while the SSH entry comes, goes and changes."""
     relay = Relay(tmp)
@@ -493,7 +549,7 @@ def agents(tmp, viewer, daemon, shots):
 
         one.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space', 'sleep', '.3', 'key', 'ctrl+a')
         one.xd('type', '--delay', 8, '--', project)
-        one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        one.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(two), 'agent on the other computer', one.window)
         time.sleep(5)
         ask('from-the-inbox')
@@ -618,7 +674,7 @@ def artifacts(tmp, viewer, daemon, shots):
         form(one, two, relay)
         one.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'shift+Tab', 'space', 'sleep', '.3', 'key', 'ctrl+a')
         one.xd('type', '--delay', 8, '--', project)
-        one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        one.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(two), 'agent on the other computer', one.window)
         info = lambda: reported(two)[0]
         time.sleep(6)
@@ -713,7 +769,7 @@ def access(tmp, viewer, daemon, shots):
                 one.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.3')
             one.xd('key', 'ctrl+a')
             one.xd('type', '--delay', 8, '--', project)
-            one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+            one.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
             wait_for(lambda: reported(machine), f'{name} starts', one.window)
             time.sleep(5)
             one.rename(name)
@@ -957,7 +1013,7 @@ def phone(tmp, viewer, daemon, shots):
         one.open()
         one.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         one.xd('type', '--delay', 8, '--', project)
-        one.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        one.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(one), 'agent', one.window)
         one.ring()
         one.start(relay.url, join=False)
@@ -1190,7 +1246,7 @@ def hosted(tmp, viewer, daemon, shots):
         form(one, two, relay)
         two.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
         two.xd('type', '--delay', 8, '--', project)
-        two.xd('sleep', 1, 'key', 'Tab', 'space', 'Return')
+        two.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
         wait_for(lambda: reported(two), 'agent', two.window)
         time.sleep(3)
         one.shot('h1-tree')
@@ -1310,7 +1366,7 @@ def day(tmp, viewer, daemon, shots):
                 one.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.3')
             one.xd('key', 'ctrl+a')
             one.xd('type', '--delay', 8, '--', project)
-            one.xd('sleep', 1, 'key', *['Tab'] * steps, 'space', 'sleep', '.5')
+            one.xd('sleep', 1, 'key', *['Tab'] * (steps + 1), 'space', 'sleep', '.5')
             one.shot(f'd-new-{project.name}')
             one.xd('key', 'Return')
             wait_for(lambda: info(host, project), f'agent in {project}', one.window)
@@ -1625,7 +1681,7 @@ def membership(tmp, viewer, daemon, shots):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('part', choices=['membership', 'hosts', 'aliases', 'agents', 'artifacts', 'access', 'changes', 'phone', 'hosted', 'grants', 'day'])
+    parser.add_argument('part', choices=['membership', 'hosts', 'projects', 'aliases', 'agents', 'artifacts', 'access', 'changes', 'phone', 'hosted', 'grants', 'day'])
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)

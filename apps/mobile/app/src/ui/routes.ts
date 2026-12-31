@@ -46,3 +46,8 @@ export function newChatRoute(hostKey?: string, path?: string): string {
   }
   return path ? `/new?host=${q(hostKey)}&path=${q(path)}` : `/new?host=${q(hostKey)}`;
 }
+
+/** A new chat in a Project, on one of the computers that have it. */
+export function newProjectChatRoute(project: string): string {
+  return `/new?project=${q(project)}`;
+}

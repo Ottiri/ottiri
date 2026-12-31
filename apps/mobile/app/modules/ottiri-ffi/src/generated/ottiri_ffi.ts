@@ -30,6 +30,26 @@ export function checkDeviceCode(text: string): void /*throws*/ {uniffiCaller.rus
     }
 
 /**
+ * `text` as a Project's name would be kept (trimmed), or `InvalidName` with why not.
+ */
+export function checkProjectName(text: string): string /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_func_check_project_name(
+        FfiConverterString.lower(text, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    try {
+        return FfiConverterString.lift(__rb);
+    } finally {
+        nativeModule().rustbuffer_free(__rb);
+    }
+    }
+
+/**
  * Whether `text` is eight Device Code words (the code a machine shows while it waits to
  * be added). `Ring { code }`: `invalid_code` (not eight words) or `unknown_word`. Never
  * echoes the words.
@@ -2235,7 +2255,12 @@ export type HostFeatures = {
     /**
      * Marking a Terminal as persistent (`term.persistent`). Without it the switch is not offered.
      */
-    persistent: boolean
+    persistent: boolean,
+    /**
+     * Projects across Hosts (`projects`). Without it the Host's Terminals are shown by folder,
+     * and they cannot be moved.
+     */
+    projects: boolean
 }
 
 /**
@@ -2276,7 +2301,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 artifacts: FfiConverterBool.readFromCursor(c), 
                 stop: FfiConverterBool.readFromCursor(c), 
                 commands: FfiConverterBool.readFromCursor(c), 
-                persistent: FfiConverterBool.readFromCursor(c)
+                persistent: FfiConverterBool.readFromCursor(c), 
+                projects: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -2298,6 +2324,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.stop, c);
             FfiConverterBool.writeIntoCursor(value.commands, c);
             FfiConverterBool.writeIntoCursor(value.persistent, c);
+            FfiConverterBool.writeIntoCursor(value.projects, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -2317,7 +2344,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.artifacts) +
              FfiConverterBool.allocationSize(value.stop) +
              FfiConverterBool.allocationSize(value.commands) +
-             FfiConverterBool.allocationSize(value.persistent);
+             FfiConverterBool.allocationSize(value.persistent) +
+             FfiConverterBool.allocationSize(value.projects);
             
         }
     };
@@ -3060,6 +3088,49 @@ const FfiConverterTypeHostSession = (() => {
     return new FFIConverter();
 })();
 
+export type NamedProject = {
+    id: string,
+    name: string
+}
+
+/**
+ * Generated factory for {@link NamedProject} record objects.
+ */
+export const NamedProject = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<NamedProject, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<NamedProject>,
+    });
+})();
+
+const FfiConverterTypeNamedProject = (() => {
+    type TypeName = NamedProject;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                name: FfiConverterString.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.name, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.name);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
 export enum AgentState {
     Working,
     NeedsYou,
@@ -3729,7 +3800,15 @@ export type TerminalView = {
      * Closing it needs its own confirmation.
      */
     persistent: boolean,
+    /**
+     * The id of its Project ([`RingSnapshot::projects`]); `None`: it has none.
+     */
+    project?: string,
     projectName?: string,
+    /**
+     * The Project of its folder's repository, also one that was deleted.
+     */
+    suggestedProject?: NamedProject,
     agentStatus?: AgentState,
     /**
      * Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
@@ -3822,7 +3901,9 @@ const FfiConverterTypeTerminalView = (() => {
                 title: FfiConverterOptionalString.readFromCursor(c), 
                 customTitle: FfiConverterOptionalString.readFromCursor(c), 
                 persistent: FfiConverterBool.readFromCursor(c), 
+                project: FfiConverterOptionalString.readFromCursor(c), 
                 projectName: FfiConverterOptionalString.readFromCursor(c), 
+                suggestedProject: FfiConverterOptionalTypeNamedProject.readFromCursor(c), 
                 agentStatus: FfiConverterOptionalTypeAgentState.readFromCursor(c), 
                 statusAtMs: FfiConverterOptionalUInt64.readFromCursor(c), 
                 background: FfiConverterOptionalTypeBackgroundView.readFromCursor(c), 
@@ -3849,7 +3930,9 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalString.writeIntoCursor(value.title, c);
             FfiConverterOptionalString.writeIntoCursor(value.customTitle, c);
             FfiConverterBool.writeIntoCursor(value.persistent, c);
+            FfiConverterOptionalString.writeIntoCursor(value.project, c);
             FfiConverterOptionalString.writeIntoCursor(value.projectName, c);
+            FfiConverterOptionalTypeNamedProject.writeIntoCursor(value.suggestedProject, c);
             FfiConverterOptionalTypeAgentState.writeIntoCursor(value.agentStatus, c);
             FfiConverterOptionalUInt64.writeIntoCursor(value.statusAtMs, c);
             FfiConverterOptionalTypeBackgroundView.writeIntoCursor(value.background, c);
@@ -3875,7 +3958,9 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterOptionalString.allocationSize(value.title) +
              FfiConverterOptionalString.allocationSize(value.customTitle) +
              FfiConverterBool.allocationSize(value.persistent) +
+             FfiConverterOptionalString.allocationSize(value.project) +
              FfiConverterOptionalString.allocationSize(value.projectName) +
+             FfiConverterOptionalTypeNamedProject.allocationSize(value.suggestedProject) +
              FfiConverterOptionalTypeAgentState.allocationSize(value.agentStatus) +
              FfiConverterOptionalUInt64.allocationSize(value.statusAtMs) +
              FfiConverterOptionalTypeBackgroundView.allocationSize(value.background) +
@@ -4819,6 +4904,116 @@ const FfiConverterTypePendingOpView = (() => {
             return FfiConverterTypePendingOpKind.allocationSize(value.kind) +
              FfiConverterOptionalString.allocationSize(value.targetName) +
              FfiConverterBool.allocationSize(value.selfRemoval);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+export type ProjectPart = {
+    id: string,
+    name: string,
+    /**
+     * The folder or the repository it is; `None` for a Project that a person made.
+     */
+    place?: string
+}
+
+/**
+ * Generated factory for {@link ProjectPart} record objects.
+ */
+export const ProjectPart = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ProjectPart, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ProjectPart>,
+    });
+})();
+
+const FfiConverterTypeProjectPart = (() => {
+    type TypeName = ProjectPart;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                name: FfiConverterString.readFromCursor(c), 
+                place: FfiConverterOptionalString.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.name, c);
+            FfiConverterOptionalString.writeIntoCursor(value.place, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.name) +
+             FfiConverterOptionalString.allocationSize(value.place);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
+ * A Project across Hosts (ADR-0018).
+ */
+export type ProjectInfo = {
+    id: string,
+    name: string,
+    /**
+     * `false`: only a folder on a Host that is too old for Projects.
+     */
+    changeable: boolean,
+    /**
+     * What was joined to it and can be separated.
+     */
+    parts: Array<ProjectPart>
+}
+
+/**
+ * Generated factory for {@link ProjectInfo} record objects.
+ */
+export const ProjectInfo = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<ProjectInfo, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<ProjectInfo>,
+    });
+})();
+
+const FfiConverterTypeProjectInfo = (() => {
+    type TypeName = ProjectInfo;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                name: FfiConverterString.readFromCursor(c), 
+                changeable: FfiConverterBool.readFromCursor(c), 
+                parts: FfiConverterSequenceTypeProjectPart.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.name, c);
+            FfiConverterBool.writeIntoCursor(value.changeable, c);
+            FfiConverterSequenceTypeProjectPart.writeIntoCursor(value.parts, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.name) +
+             FfiConverterBool.allocationSize(value.changeable) +
+             FfiConverterSequenceTypeProjectPart.allocationSize(value.parts);
             
         }
     };
@@ -5939,7 +6134,12 @@ export type RingSnapshot = {
      * The Startup Parameters this phone offers per agent (`prefs.json`), sorted by agent;
      * empty while unpaired.
      */
-    offeredParameters: Array<OfferedParameters>
+    offeredParameters: Array<OfferedParameters>,
+    /**
+     * The Projects that a person named and those of the listed Terminals, in the order they
+     * are shown.
+     */
+    projects: Array<ProjectInfo>
 }
 
 /**
@@ -5977,7 +6177,8 @@ const FfiConverterTypeRingSnapshot = (() => {
                 machines: FfiConverterSequenceTypeMachineView.readFromCursor(c), 
                 pending: FfiConverterOptionalTypePendingOpView.readFromCursor(c), 
                 outcome: FfiConverterOptionalTypeOpOutcome.readFromCursor(c), 
-                offeredParameters: FfiConverterSequenceTypeOfferedParameters.readFromCursor(c)
+                offeredParameters: FfiConverterSequenceTypeOfferedParameters.readFromCursor(c), 
+                projects: FfiConverterSequenceTypeProjectInfo.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -5996,6 +6197,7 @@ const FfiConverterTypeRingSnapshot = (() => {
             FfiConverterOptionalTypePendingOpView.writeIntoCursor(value.pending, c);
             FfiConverterOptionalTypeOpOutcome.writeIntoCursor(value.outcome, c);
             FfiConverterSequenceTypeOfferedParameters.writeIntoCursor(value.offeredParameters, c);
+            FfiConverterSequenceTypeProjectInfo.writeIntoCursor(value.projects, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeLink.allocationSize(value.link) +
@@ -6012,7 +6214,8 @@ const FfiConverterTypeRingSnapshot = (() => {
              FfiConverterSequenceTypeMachineView.allocationSize(value.machines) +
              FfiConverterOptionalTypePendingOpView.allocationSize(value.pending) +
              FfiConverterOptionalTypeOpOutcome.allocationSize(value.outcome) +
-             FfiConverterSequenceTypeOfferedParameters.allocationSize(value.offeredParameters);
+             FfiConverterSequenceTypeOfferedParameters.allocationSize(value.offeredParameters) +
+             FfiConverterSequenceTypeProjectInfo.allocationSize(value.projects);
             
         }
     };
@@ -10811,9 +11014,18 @@ export interface RingHandleLike {
  */
     connect(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
+ * A new Project called `name`; its id. This and the changes below are done on this phone at
+ * once, and each Host gets them as soon as it is connected.
+ */
+    createProject(name: string) /*throws*/: string;
+/**
  * Deletes Artifact `id` on Host `host_sign_key`, for every device.
  */
     deleteArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
+ * Its Terminals stay and have no Project.
+ */
+    deleteProject(project: string) /*throws*/: void;
 /**
  * Says goodbye to the Relay and drops the keys from memory (the app went to the
  * background).
@@ -10857,6 +11069,10 @@ export interface RingHandleLike {
  */
     gatewayRequest(ringId: string, platform: GatewayPlatform, deviceToken: string | undefined, apnsEnv: ApnsEnvironment | undefined, at: bigint, proof: GatewayProof, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<GatewayRegistration>;
 /**
+ * `project` becomes a part of `into`.
+ */
+    joinProject(project: string, into: string) /*throws*/: void;
+/**
  * The Host the last new chat started on, if any.
  */
     lastChatHost(): string | undefined;
@@ -10876,6 +11092,12 @@ export interface RingHandleLike {
  * one). Core validates against the current/last-known list; never sends to a Host.
  */
     markRead(hostSignKey: string, terminalId: string, statusAtMs: bigint, completionId: string | undefined): void;
+/**
+ * Puts a Terminal into Project `project` (its id; empty: none) on every device. The Host
+ * learns the Project first, and a deleted one is there again. Needs the Host's `projects`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    moveTerminal(hostSignKey: string, terminalId: string, project: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
  * Keeps this phone's own entitlement as the Push Gateway answered the registration that
  * `sign_key` signed for `ring_id` (`None`: the gateway said there is none): the
@@ -10915,6 +11137,11 @@ export interface RingHandleLike {
  * `session_epoch` as for [`RingHandle::close_terminal`].
  */
     persistTerminal(hostSignKey: string, terminalId: string, on: boolean, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
+ * The Project each of `folders` (at most 200) on Host `host_sign_key` suggests, in their
+ * order. Needs the Host's `projects`.
+ */
+    projectsAt(hostSignKey: string, folders: Array<string>, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<Array<NamedProject | undefined>>;
 /**
  * What a push sync starts from: the Ring, this phone's identity, the enrollment's
  * revision, the registration and the triggers.
@@ -10969,6 +11196,7 @@ export interface RingHandleLike {
  * for [`RingHandle::add_offered_parameters`].
  */
     removeOfferedParameter(agent: string, entry: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<boolean>;
+    renameProject(project: string, name: string) /*throws*/: void;
 /**
  * Renames Terminal `terminal_id` of Host `host_sign_key` to `name`, or restores its
  * automatic name (`None`), on every computer and phone. Needs the Host's
@@ -11012,6 +11240,10 @@ export interface RingHandleLike {
  * sent. An upload that gets no answer is `HostOffline` or `Timeout`: nothing was typed.
  */
     sendReply(hostSignKey: string, terminalId: string, text: string, photoJpegB64: string | undefined, sessionEpoch: bigint, handledCompletionId: string | undefined, replyId: string, progress: ReplyListener, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
+ * `part` ([`ProjectInfo::parts`]) is on its own again.
+ */
+    separateProject(part: string) /*throws*/: void;
 /**
  * Sets the App lock's timeout: one of 0, 60, 300, 900 or 3600 seconds. Resolves once it
  * is written; `NotPaired` without a Ring, `Storage` when the write failed.
@@ -11057,9 +11289,11 @@ export interface RingHandleLike {
 /**
  * Starts `agent` (`claude` or `codex`) in Project `cwd` of Host `host_sign_key` with
  * `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
+ * `project`: the Project a person chose (its id; empty: none), which needs the Host's
+ * `projects`; without it the chat follows its folder.
  * An error with `is_indeterminate` means the chat may have started: check the Inbox.
  */
-    startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
+    startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
     status(): DeviceStatus;
 /**
  * Stops the turn that agent Terminal `terminal_id` of Host `host_sign_key` works on since
@@ -11723,6 +11957,28 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * A new Project called `name`; its id. This and the changes below are done on this phone at
+ * once, and each Host gets them as soon as it is connected.
+ */
+    createProject(name: string): string /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_create_project(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(name, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    try {
+        return FfiConverterString.lift(__rb);
+    } finally {
+        nativeModule().rustbuffer_free(__rb);
+    }
+    }
+    
+/**
  * Deletes Artifact `id` on Host `host_sign_key`, for every device.
  */
     async deleteArtifact(hostSignKey: string, id: string, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
@@ -11750,6 +12006,20 @@ private constructor(pointer: UniffiHandle) {
         }
         throw __error;
     }
+    }
+    
+/**
+ * Its Terminals stay and have no Project.
+ */
+    deleteProject(project: string): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_delete_project(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
     }
     
 /**
@@ -11944,6 +12214,21 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * `project` becomes a part of `into`.
+ */
+    joinProject(project: string, into: string): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_join_project(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(into, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
+/**
  * The Host the last new chat started on, if any.
  */
     lastChatHost(): string | undefined {
@@ -12068,6 +12353,38 @@ private constructor(pointer: UniffiHandle) {
             },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
+    }
+    
+/**
+ * Puts a Terminal into Project `project` (its id; empty: none) on every device. The Host
+ * learns the Project first, and a deleted one is there again. Needs the Host's `projects`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    async moveTerminal(hostSignKey: string, terminalId: string, project: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_move_terminal(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
     }
     
 /**
@@ -12257,6 +12574,51 @@ private constructor(pointer: UniffiHandle) {
             /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
             /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
             /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
+/**
+ * The Project each of `folders` (at most 200) on Host `host_sign_key` suggests, in their
+ * order. Needs the Host's `projects`.
+ */
+    async projectsAt(hostSignKey: string, folders: Array<string>, asyncOpts_?: { signal: AbortSignal }): Promise<Array<NamedProject | undefined>> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_projects_at(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterSequenceString.lower(folders, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // FFI symbol returns the future handle (u64), and the user-level
+            // RustBuffer comes back via the shared `rust_future_complete_*`
+            // export. The bytes the runtime hands back must be deserialized
+            // here using the per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterSequenceOptionalTypeNamedProject.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
             /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
@@ -12563,6 +12925,18 @@ private constructor(pointer: UniffiHandle) {
     }
     }
     
+    renameProject(project: string, name: string): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_rename_project(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(name, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
 /**
  * Renames Terminal `terminal_id` of Host `host_sign_key` to `name`, or restores its
  * automatic name (`None`), on every computer and phone. Needs the Host's
@@ -12696,6 +13070,20 @@ private constructor(pointer: UniffiHandle) {
         }
         throw __error;
     }
+    }
+    
+/**
+ * `part` ([`ProjectInfo::parts`]) is on its own again.
+ */
+    separateProject(part: string): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_separate_project(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(part, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
     }
     
 /**
@@ -12904,16 +13292,18 @@ private constructor(pointer: UniffiHandle) {
 /**
  * Starts `agent` (`claude` or `codex`) in Project `cwd` of Host `host_sign_key` with
  * `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
+ * `project`: the Project a person chose (its id; empty: none), which needs the Host's
+ * `projects`; without it the chat follows its folder.
  * An error with `is_indeterminate` means the chat may have started: check the Inbox.
  */
-    async startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, asyncOpts_?: { signal: AbortSignal }): Promise<string> /*throws*/ {
+    async startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, asyncOpts_?: { signal: AbortSignal }): Promise<string> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
         return await uniffiRustCallAsync(
             /*rustCaller:*/ uniffiCaller,
             /*rustFutureFunc:*/ () => {
                 return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(
-                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(cwd, nativeModule().rustbuffer_alloc),FfiConverterString.lower(agent, nativeModule().rustbuffer_alloc),FfiConverterString.lower(firstMessage, nativeModule().rustbuffer_alloc),FfiConverterString.lower(projectName, nativeModule().rustbuffer_alloc)
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(cwd, nativeModule().rustbuffer_alloc),FfiConverterString.lower(agent, nativeModule().rustbuffer_alloc),FfiConverterString.lower(firstMessage, nativeModule().rustbuffer_alloc),FfiConverterString.lower(projectName, nativeModule().rustbuffer_alloc),FfiConverterOptionalString.lower(project, nativeModule().rustbuffer_alloc)
                 );
             },
             /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
@@ -13307,6 +13697,9 @@ const FfiConverterOptionalTypeDaemonInfo = new FfiConverterOptional(FfiConverter
 // FfiConverter for HostFeatures | undefined
 const FfiConverterOptionalTypeHostFeatures = new FfiConverterOptional(FfiConverterTypeHostFeatures);
 
+// FfiConverter for NamedProject | undefined
+const FfiConverterOptionalTypeNamedProject = new FfiConverterOptional(FfiConverterTypeNamedProject);
+
 // FfiConverter for AgentState | undefined
 const FfiConverterOptionalTypeAgentState = new FfiConverterOptional(FfiConverterTypeAgentState);
 
@@ -13355,6 +13748,9 @@ const FfiConverterSequenceTypePastSessionView = new FfiConverterArray(FfiConvert
 // FfiConverter for PastSessionsCursorView | undefined
 const FfiConverterOptionalTypePastSessionsCursorView = new FfiConverterOptional(FfiConverterTypePastSessionsCursorView);
 
+// FfiConverter for Array<ProjectPart>
+const FfiConverterSequenceTypeProjectPart = new FfiConverterArray(FfiConverterTypeProjectPart);
+
 // FfiConverter for PushEnrollmentView | undefined
 const FfiConverterOptionalTypePushEnrollmentView = new FfiConverterOptional(FfiConverterTypePushEnrollmentView);
 
@@ -13388,6 +13784,9 @@ const FfiConverterOptionalTypeOpOutcome = new FfiConverterOptional(FfiConverterT
 // FfiConverter for Array<OfferedParameters>
 const FfiConverterSequenceTypeOfferedParameters = new FfiConverterArray(FfiConverterTypeOfferedParameters);
 
+// FfiConverter for Array<ProjectInfo>
+const FfiConverterSequenceTypeProjectInfo = new FfiConverterArray(FfiConverterTypeProjectInfo);
+
 // FfiConverter for Array<ChatEntryView>
 const FfiConverterSequenceTypeChatEntryView = new FfiConverterArray(FfiConverterTypeChatEntryView);
 
@@ -13411,6 +13810,9 @@ const FfiConverterOptionalTypeApnsEnvironment = new FfiConverterOptional(FfiConv
 
 // FfiConverter for Array<ProjectView>
 const FfiConverterSequenceTypeProjectView = new FfiConverterArray(FfiConverterTypeProjectView);
+
+// FfiConverter for Array<NamedProject | undefined>
+const FfiConverterSequenceOptionalTypeNamedProject = new FfiConverterArray(FfiConverterOptionalTypeNamedProject);
 
 // FfiConverter for PushTapView | undefined
 const FfiConverterOptionalTypePushTapView = new FfiConverterOptional(FfiConverterTypePushTapView);
@@ -13436,6 +13838,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_func_check_device_code() !== 62470) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_func_check_device_code");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_func_check_project_name() !== 13992) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_func_check_project_name");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_func_check_startup_parameter() !== 2971) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_func_check_startup_parameter");
@@ -13539,8 +13944,14 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_connect() !== 63028) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_connect");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_create_project() !== 51829) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_create_project");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact() !== 19198) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_delete_artifact");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_delete_project() !== 53157) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_delete_project");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect() !== 55228) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_disconnect");
@@ -13563,6 +13974,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_gateway_request() !== 27431) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_gateway_request");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_join_project() !== 56358) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_join_project");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host() !== 57608) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host");
     }
@@ -13574,6 +13988,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_mark_read() !== 8699) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_mark_read");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_move_terminal() !== 2764) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_move_terminal");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement() !== 28446) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement");
@@ -13592,6 +14009,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_persist_terminal() !== 8220) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_persist_terminal");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_projects_at() !== 41272) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_projects_at");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_push_state() !== 1506) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_push_state");
@@ -13617,6 +14037,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_remove_offered_parameter() !== 32883) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_remove_offered_parameter");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_rename_project() !== 11762) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_rename_project");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_rename_terminal() !== 61960) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_rename_terminal");
     }
@@ -13625,6 +14048,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_send_reply() !== 65534) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_send_reply");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project() !== 19109) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s() !== 26109) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s");
@@ -13650,7 +14076,7 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot() !== 7679) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot");
     }
-    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat() !== 55824) {
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat() !== 3316) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_status() !== 24067) {
@@ -13721,6 +14147,7 @@ export default Object.freeze({
     FfiConverterTypeMachineKind,
     FfiConverterTypeMachineView,
     FfiConverterTypeMemberView,
+    FfiConverterTypeNamedProject,
     FfiConverterTypeOfferPreview,
     FfiConverterTypeOfferedParameters,
     FfiConverterTypeOpOutcome,
@@ -13733,6 +14160,8 @@ export default Object.freeze({
     FfiConverterTypePendingOpKind,
     FfiConverterTypePendingOpView,
     FfiConverterTypePresenceView,
+    FfiConverterTypeProjectInfo,
+    FfiConverterTypeProjectPart,
     FfiConverterTypeProjectView,
     FfiConverterTypePromptView,
     FfiConverterTypePushEnrollmentView,

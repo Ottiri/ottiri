@@ -828,7 +828,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     // Control on: everything.
     set(&mut w, RightsChange::Control { on: true });
     m.list_changed();
-    assert_eq!(m.tools().len(), 23);
+    assert_eq!(m.tools().len(), 25);
 
     // All taken back: the tools go.
     set(&mut w, RightsChange::Control { on: false });
@@ -858,7 +858,7 @@ fn mcp_list_falls_back_while_the_daemon_is_gone_and_recovers() {
     m.answer(i);
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let user = m.tools();
-    assert_eq!(user.len(), 18, "{user:?}");
+    assert_eq!(user.len(), 20, "{user:?}");
     assert!(!user.contains(&"ottiri_request".to_string()));
 
     let mut s = w.serve.take().unwrap();

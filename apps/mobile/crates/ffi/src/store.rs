@@ -5,6 +5,8 @@
 //! - `ring.json`: `{v, tokens}`, the verified Roster chain this phone trusts.
 //! - `reads.json`: `{v, reads, completionReads?}`, Host/Terminal keys to status times
 //!   or exact completion UUIDs. Local only, never conversation text or shared acknowledgement.
+//! - `projects.json`: `{v, list}`, the names of the Projects and what belongs to them, as
+//!   ottiri-protocol's `Projects`: what this phone still has to bring to a Host stays so.
 //! - `prefs.json`: `{v, lastChatHost, appLockAfterS, favourites, pushNeedsYou, pushFinished}`,
 //!   the app's preferences (the Host a new chat starts on by default; the App lock's timeout;
 //!   the starred Projects, `[{host, path, name, addedAtMs}]`, never sent anywhere and cleared
@@ -42,6 +44,7 @@
 
 use crate::error::FfiError;
 use crate::types::KeyProtection;
+use ottiri_protocol::projects::Projects;
 use ottiri_protocol::ring::{b64, NoiseKey, RosterChain, SignKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -52,6 +55,7 @@ use std::path::{Path, PathBuf};
 pub const DEVICE_FILE: &str = "device.json";
 pub const RING_FILE: &str = "ring.json";
 pub const READS_FILE: &str = "reads.json";
+pub const PROJECTS_FILE: &str = "projects.json";
 pub const PREFS_FILE: &str = "prefs.json";
 pub const ENTITLEMENT_FILE: &str = "entitlement.json";
 pub const PUSH_REG_FILE: &str = "push-reg.json";
@@ -133,6 +137,12 @@ struct ReadsFile {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     completion_reads: BTreeMap<String, uuid::Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProjectsFile {
+    v: u32,
+    list: Projects,
 }
 
 /// The app's preferences (`prefs.json`). Fields this version does not know are kept.
@@ -473,6 +483,26 @@ impl Store {
         write_atomic(&self.dir.join(READS_FILE), &bytes).map_err(FfiError::storage)
     }
 
+    /// The list of Projects; a file this version cannot read counts as none (every Host keeps
+    /// the list).
+    pub fn load_projects(&self) -> Projects {
+        if let Ok(Some(bytes)) = read_opt(&self.dir.join(PROJECTS_FILE)) {
+            if let Ok(ProjectsFile { v: 1, list: kept }) = serde_json::from_slice(&bytes) {
+                return Projects::restored(kept);
+            }
+        }
+        Projects::default()
+    }
+
+    pub fn save_projects(&self, list: &Projects) -> Result<(), FfiError> {
+        let f = ProjectsFile {
+            v: 1,
+            list: list.clone(),
+        };
+        let bytes = serde_json::to_vec(&f).map_err(FfiError::storage)?;
+        write_atomic(&self.dir.join(PROJECTS_FILE), &bytes).map_err(FfiError::storage)
+    }
+
     /// The preferences; a file this version cannot read counts as none (they are only a
     /// convenience).
     pub fn load_prefs(&self) -> Prefs {
@@ -566,6 +596,7 @@ impl Store {
             ENTITLEMENT_FILE,
             PREFS_FILE,
             READS_FILE,
+            PROJECTS_FILE,
             PENDING_FILE,
             JOIN_FILE,
             RING_FILE,
@@ -957,6 +988,7 @@ mod tests {
             PENDING_FILE,
             JOIN_FILE,
             READS_FILE,
+            PROJECTS_FILE,
             PREFS_FILE,
             ENTITLEMENT_FILE,
             PUSH_REG_FILE,
@@ -981,6 +1013,7 @@ mod tests {
             PENDING_FILE,
             JOIN_FILE,
             READS_FILE,
+            PROJECTS_FILE,
             PREFS_FILE,
             ENTITLEMENT_FILE,
             PUSH_REG_FILE,
@@ -1026,6 +1059,20 @@ mod tests {
         store.begin_set_aside(&marker).unwrap();
         store.wipe().unwrap();
         assert_eq!(store.load_aside(), None);
+    }
+
+    #[test]
+    fn the_list_of_projects_is_kept_and_a_damaged_one_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let mut list = Projects::default();
+        list.create("one", "Relay", 5).unwrap();
+        store.save_projects(&list).unwrap();
+        assert_eq!(store.load_projects(), list);
+        for damaged in ["nonsense", r#"{"v":2,"list":{"one":{"at":1,"name":"x"}}}"#] {
+            fs::write(dir.path().join(PROJECTS_FILE), damaged).unwrap();
+            assert!(store.load_projects().is_empty());
+        }
     }
 
     #[test]

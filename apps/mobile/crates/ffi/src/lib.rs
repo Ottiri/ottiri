@@ -26,6 +26,7 @@ mod live;
 mod newchat;
 mod offered;
 mod photo;
+mod projects;
 mod prompt;
 pub mod push;
 mod rename;
@@ -109,6 +110,12 @@ pub fn parse_offer(text: String) -> Result<OfferPreview, FfiError> {
 #[uniffi::export]
 pub fn check_terminal_name(text: String) -> Result<String, FfiError> {
     rename::check_name(&text)
+}
+
+/// `text` as a Project's name would be kept (trimmed), or `InvalidName` with why not.
+#[uniffi::export]
+pub fn check_project_name(text: String) -> Result<String, FfiError> {
+    projects::check_name(&text)
 }
 
 /// Whether `text` is eight Device Code words (the code a machine shows while it waits to
@@ -380,6 +387,8 @@ impl RingHandle {
 
     /// Starts `agent` (`claude` or `codex`) in Project `cwd` of Host `host_sign_key` with
     /// `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
+    /// `project`: the Project a person chose (its id; empty: none), which needs the Host's
+    /// `projects`; without it the chat follows its folder.
     /// An error with `is_indeterminate` means the chat may have started: check the Inbox.
     pub async fn start_chat(
         &self,
@@ -388,6 +397,7 @@ impl RingHandle {
         agent: String,
         first_message: String,
         project_name: String,
+        project: Option<String>,
     ) -> Result<String, FfiError> {
         newchat::start_chat(
             self.core.clone(),
@@ -396,6 +406,7 @@ impl RingHandle {
             agent,
             first_message,
             project_name,
+            project,
         )
         .await
     }
@@ -433,6 +444,56 @@ impl RingHandle {
     ) -> Result<(), FfiError> {
         let core = self.core.clone();
         control::persist_terminal(core, host_sign_key, terminal_id, on, session_epoch).await
+    }
+
+    /// Puts a Terminal into Project `project` (its id; empty: none) on every device. The Host
+    /// learns the Project first, and a deleted one is there again. Needs the Host's `projects`.
+    /// `session_epoch` as for [`RingHandle::close_terminal`].
+    pub async fn move_terminal(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+        project: String,
+        session_epoch: u64,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        projects::move_terminal(core, host_sign_key, terminal_id, project, session_epoch).await
+    }
+
+    /// The Project each of `folders` (at most 200) on Host `host_sign_key` suggests, in their
+    /// order. Needs the Host's `projects`.
+    pub async fn projects_at(
+        &self,
+        host_sign_key: String,
+        folders: Vec<String>,
+    ) -> Result<Vec<Option<NamedProject>>, FfiError> {
+        projects::projects_at(self.core.clone(), host_sign_key, folders).await
+    }
+
+    /// A new Project called `name`; its id. This and the changes below are done on this phone at
+    /// once, and each Host gets them as soon as it is connected.
+    pub fn create_project(&self, name: String) -> Result<String, FfiError> {
+        projects::create(&self.core, &name)
+    }
+
+    pub fn rename_project(&self, project: String, name: String) -> Result<(), FfiError> {
+        let name = projects::check_name(&name)?;
+        projects::change(&self.core, |list, now| list.rename(&project, &name, now))
+    }
+
+    /// `project` becomes a part of `into`.
+    pub fn join_project(&self, project: String, into: String) -> Result<(), FfiError> {
+        projects::change(&self.core, |list, now| list.join(&project, &into, now))
+    }
+
+    /// `part` ([`ProjectInfo::parts`]) is on its own again.
+    pub fn separate_project(&self, part: String) -> Result<(), FfiError> {
+        projects::change(&self.core, |list, now| list.separate(&part, now))
+    }
+
+    /// Its Terminals stay and have no Project.
+    pub fn delete_project(&self, project: String) -> Result<(), FfiError> {
+        projects::change(&self.core, |list, now| list.delete(&project, now))
     }
 
     /// Restarts agent Terminal `terminal_id` of Host `host_sign_key` with skip-permissions

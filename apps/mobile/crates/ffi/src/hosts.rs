@@ -30,6 +30,7 @@
 use crate::caps::{HostFeatures, MOBILE_CAPABILITIES};
 use crate::channel::{Channel, RequestError};
 use crate::chat::Target;
+use crate::projects::Said;
 use crate::ring::{lk, Core};
 use crate::types::*;
 use ottiri_protocol::backoff::Backoff;
@@ -59,6 +60,8 @@ pub(crate) struct Host {
     listed: bool,
     /// Negotiated provenance of the cached list (a new hello is not a new list).
     list_features: Option<HostFeatures>,
+    /// What that list says about Projects.
+    pub(crate) said: Said,
     worker: Option<Worker>,
     /// `Some(since)`: no common protocol version with the Daemon connected since then, on
     /// this phone's current Relay connection.
@@ -85,6 +88,7 @@ impl Host {
             synced_at_ms: None,
             listed: false,
             list_features: None,
+            said: Said::default(),
             worker: None,
             latched: None,
             conn: None,
@@ -373,6 +377,7 @@ pub(crate) fn reconcile(core: &Arc<Core>) {
             core.replies.fail_host(k);
             st.reads.retain(|(host, _), _| *host != k);
             st.completion_reads.retain(|(host, _), _| *host != k);
+            st.carrier.gone(&k.to_b64());
         }
         for k in daemons {
             let since = match st.presence.get(&k) {
@@ -523,7 +528,7 @@ impl Ctx {
 
     /// A new list from this worker's session: the Host's Terminals now, and the read marks
     /// of Terminals no longer in it go.
-    fn listed(&self, list: Vec<TerminalView>) {
+    fn listed(&self, list: Vec<TerminalView>, said: Said) {
         let Some(core) = self.core.upgrade() else {
             return;
         };
@@ -536,6 +541,7 @@ impl Ctx {
             match st.hosts.get_mut(&self.key) {
                 Some(h) if h.worker.as_ref().is_some_and(|w| w.id == self.id) => {
                     h.install_list(list, now_ms());
+                    h.said = said;
                     let before = st.reads.len() + st.completion_reads.len();
                     st.reads.retain(|(host, t), _| {
                         *host != self.key || h.terminals.iter().any(|v| v.id == *t)
@@ -555,6 +561,7 @@ impl Ctx {
         core.note_seen_parameters();
         core.chats.listed(self.key);
         core.lives.listed(self.key);
+        crate::projects::carry(&core);
     }
 
     fn config(&self) -> Option<(ottiri_protocol::msg::ProtocolRange, String, Duration)> {
@@ -746,6 +753,7 @@ impl Ctx {
                             if let Some(core) = self.core.upgrade() {
                                 core.chats.session_ready(self.key);
                                 core.lives.session_ready(self.key);
+                                crate::projects::session_ready(&core, self.key);
                                 // Every session to a `push` Daemon registers (PUSH.md 1).
                                 crate::push::register_host(&core, self.key, ch);
                                 // Replies an earlier session left waiting: where are they?
@@ -759,6 +767,7 @@ impl Ctx {
                     }
                 },
                 Ok(ServerMsg::Terminals { list }) => {
+                    let said = Said::of(&list);
                     let list: Vec<TerminalView> = list.iter().map(TerminalView::from).collect();
                     if let Some(core) = self.core.upgrade() {
                         if core.cfg.list_gate.as_ref().is_some_and(|g| !g(&list)) {
@@ -766,7 +775,7 @@ impl Ctx {
                         }
                         core.hook(crate::ring::Phase::Listing);
                     }
-                    self.listed(list);
+                    self.listed(list, said);
                 }
                 Ok(ServerMsg::Error { code, message }) => {
                     return if code == "forbidden" {
@@ -950,7 +959,9 @@ mod tests {
             title: None,
             custom_title: None,
             persistent: false,
+            project: None,
             project_name: None,
+            suggested_project: None,
             agent_status: None,
             status_at_ms: None,
             background: None,

@@ -88,6 +88,9 @@ pub struct PersistedSessionSettings {
     pub skip_permissions: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_parameters: Vec<String>,
+    /// The Project chosen for it (ADR-0018), empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -482,6 +485,7 @@ mod tests {
 
     fn settings(agent: &str, sid: &str) -> PersistedSessionSettings {
         PersistedSessionSettings {
+            project: None,
             agent: agent.into(),
             session_id: sid.into(),
             cwd: "/w".into(),

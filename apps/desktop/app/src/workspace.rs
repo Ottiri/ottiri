@@ -8,6 +8,7 @@ use crate::{
     label,
     outside::{self, Notices, Outside, Surroundings},
     overview::{self, Lane},
+    projects::{self, NONE},
     ring::{self, Doing, Ring, Standing},
     saved::{Look, Saved},
     sessions::{
@@ -55,6 +56,7 @@ mod finding;
 mod granting;
 mod interrupts;
 mod menu;
+mod organising;
 mod presenting;
 mod settings;
 
@@ -67,7 +69,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Row, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun, WorkRow, WorkAsk } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -105,7 +107,7 @@ struct State {
     fresh: bool,
     /// Being created: not in the Host's list yet.
     opening: HashSet<Key>,
-    /// Empty shows every project.
+    /// A Project, or [`NONE`]. Empty shows every one.
     project: String,
     draft: Draft,
     titles: HashMap<SessionKey, String>,
@@ -125,9 +127,7 @@ struct State {
     changing: Option<Key>,
     /// The session that is being renamed or ended. It need not be the one on the screen.
     about: Option<Key>,
-    /// What the open menu belongs to: a Host, or one of its sessions.
-    /// The last is set for the short menu beside the title.
-    menu: Option<(String, Option<Uuid>, bool)>,
+    menu: Option<menu::Of>,
     /// Startup Parameters typed for each agent in this window, also when the Host refused them.
     typed: HashMap<String, String>,
     /// Sessions in tree order, for keyboard switching.
@@ -182,6 +182,8 @@ struct App {
     menu_rows: Rc<VecModel<MenuEntry>>,
     host_rows: Rc<VecModel<HostRow>>,
     projects: Rc<VecModel<MenuEntry>>,
+    work: RefCell<organising::Work>,
+    work_rows: Rc<VecModel<WorkRow>>,
     /// Attention, running, ready, others.
     lanes: [Rc<VecModel<Item>>; 4],
     inbox: Rc<VecModel<InboxRow>>,
@@ -288,22 +290,20 @@ pub fn title(host: &str, info: &TerminalInfo, known: &HashMap<SessionKey, String
 }
 
 /// The second line of a row. A shell's title already names its folder.
-fn detail(info: &TerminalInfo) -> String {
-    match info.spec.direct_agent() {
-        Some(_) => {
-            let control = if access::has_control(info) {
-                " · Control"
-            } else {
-                ""
-            };
-            label(&format!(
-                "{}{control} · {}",
-                kind(info),
-                place::name(&info.spec.cwd)
-            ))
-        }
-        None => label(&info.spec.cwd),
-    }
+/// `called`: its Project. `host`: named in a list by Project, with the folder.
+fn detail(info: &TerminalInfo, called: &str, host: Option<&str>) -> String {
+    let agent = info.spec.direct_agent().is_some();
+    let control = match access::has_control(info) {
+        true => " · Control",
+        false => "",
+    };
+    let cwd = &info.spec.cwd;
+    label(&match (host, agent) {
+        (None, true) => format!("{}{control} · {called}", kind(info)),
+        (None, false) => cwd.clone(),
+        (Some(host), true) => format!("{host}{control} · {}", place::name(cwd)),
+        (Some(host), false) => format!("{host} · {cwd}"),
+    })
 }
 
 /// What the Host last reported. An offline Host's sessions are only the last known ones.
@@ -555,11 +555,16 @@ impl App {
     }
 
     /// Hide or show the sessions of a Host in the list.
-    fn fold(&self, host: &str) {
+    /// Hide or show the sessions of a heading: of a Host, or of a Project.
+    fn fold(&self, id: &str) {
         let saved = {
-            let mut look = self.look.borrow_mut();
-            if !look.folded.remove(host) {
-                look.folded.insert(host.to_owned());
+            let look = &mut *self.look.borrow_mut();
+            let folded = match look.by_project {
+                true => &mut look.folded_projects,
+                false => &mut look.folded,
+            };
+            if !folded.remove(id) {
+                folded.insert(id.to_owned());
             }
             look.save(&self.root)
         };
@@ -598,6 +603,21 @@ impl App {
         self.announce(&hosts);
         self.show_builds(&hosts);
         self.set_keys(&hosts);
+        self.follow_projects(&hosts);
+        let (work, everything) = {
+            let known = self.work.borrow();
+            (known.world.clone(), known.all.clone())
+        };
+        {
+            // One that was joined to another is shown as that. One that is gone hides nothing.
+            let project = &mut self.state.borrow_mut().project;
+            if !project.is_empty() && project != NONE {
+                *project = work.list.end(project).to_owned();
+                if !everything.contains(project) {
+                    project.clear();
+                }
+            }
+        }
         let state = self.state.borrow();
         let marks = self.attention.borrow();
         let known = self.hosts.known();
@@ -607,76 +627,130 @@ impl App {
             titles: &state.titles,
         };
         let mut finished = 0;
-        // Path: name, Hosts that have it, and how many of its sessions need the person.
-        let mut projects = BTreeMap::<String, (String, Vec<String>, i32)>::new();
+        // The Hosts that have a Project, and how many of its sessions need the person.
+        let mut projects = HashMap::<String, (Vec<String>, i32)>::new();
         let mut elsewhere = 0;
-        let mut rows = Vec::new();
-        let mut order = Vec::new();
         let mut entries = Vec::new();
-        let (mut count, mut active_top) = (0, 0.);
-        let row_height = |row: &TreeRow| if row.host_row { 40. } else { 56. };
+        // The Project, the Host and the row of each session that is listed.
+        let mut sessions = Vec::new();
+        let look = self.look.borrow();
         let now = now();
         for host in &hosts {
             let id = &host.status.host;
-            let (text, tone) = connection(&host.status);
-            let folded = self.look.borrow().folded.contains(id);
-            rows.push(TreeRow {
-                host_row: true,
-                host: id.into(),
-                folded,
-                title: label(&self.hosts.name(id)).into(),
-                detail: self.hosts.reach(id).word().into(),
-                state: text.into(),
-                tone,
-                ..Default::default()
-            });
+            let name = label(&self.hosts.name(id));
             for info in host.terminals.iter().flatten() {
-                let project = projects.entry(info.spec.cwd.clone()).or_default();
-                project.0 = label(place::name(&info.spec.cwd));
-                let place = label(&self.hosts.name(id));
-                if !project.1.contains(&place) {
-                    project.1.push(place);
+                let project = organising::row_id(work.of(id, info));
+                let of = projects.entry(project.clone()).or_default();
+                if !of.0.contains(&name) {
+                    of.0.push(name.clone());
                 }
-                let waits = overview::lane(info, host.status.usable()) == Lane::Attention;
-                project.2 += i32::from(waits);
-                if !state.project.is_empty() && state.project != info.spec.cwd {
-                    elsewhere += i32::from(waits);
-                }
-                if !state.project.is_empty() && state.project != info.spec.cwd {
+                let online = host.status.usable();
+                let waits = i32::from(overview::lane(info, online) == Lane::Attention);
+                of.1 += waits;
+                if !state.project.is_empty() && state.project != project {
+                    elsewhere += waits;
                     continue;
                 }
                 let key = (id.clone(), info.terminal);
-                let online = host.status.usable();
                 let title = title(id, info, &state.titles);
-                let name = label(&self.hosts.name(id));
                 let unseen = marks.unseen(&key, info, online);
                 finished += usize::from(unseen && overview::lane(info, online) == Lane::Ready);
                 let shown = (online, unseen);
                 let request = access::waiting(info).filter(|_| online);
                 let request = request.and_then(|_| access::latest(&world, &key));
-                let entry = overview::entry(id, &name, info, title.clone(), shown, request, now);
-                entries.push(entry);
-                if folded {
-                    count += 1;
-                    continue;
-                }
+                let called = work.called(id, info);
+                let names = (name.as_str(), called.as_str());
+                entries.push(overview::entry(
+                    id,
+                    names,
+                    info,
+                    title.clone(),
+                    shown,
+                    request,
+                    now,
+                ));
                 let (text, tone) = state_line(info, online, unseen);
-                if state.active.as_ref() == Some(&key) {
-                    active_top = rows.iter().map(row_height).sum();
-                }
-                count += 1;
-                rows.push(TreeRow {
-                    host_row: false,
+                let row = TreeRow {
+                    kind: Row::Session,
                     host: id.into(),
                     id: info.terminal.to_string().into(),
                     title: title.into(),
-                    detail: detail(info).into(),
+                    detail: detail(info, &called, look.by_project.then_some(&*name)).into(),
                     state: text.into(),
                     tone,
                     selected: state.active.as_ref() == Some(&key),
-                    folded: false,
                     persistent: persistent(&info.meta),
-                });
+                    ..Default::default()
+                };
+                sessions.push((project, (key, row)));
+            }
+        }
+        let count = sessions.len() as i32;
+        let headed: Vec<(TreeRow, Vec<(Key, TreeRow)>)> = if look.by_project {
+            let all = everything.iter();
+            let all = all.filter(|id| state.project.is_empty() || state.project == **id);
+            let of = sessions.into_iter().map(|(project, session)| {
+                let project = Some(project).filter(|it| it != NONE);
+                (project, session)
+            });
+            let groups = projects::grouped(all.cloned().collect(), of);
+            let heading = |(id, rows): (String, Vec<_>)| {
+                let waits = projects.get(&id).map_or(0, |it| it.1);
+                let row = TreeRow {
+                    kind: Row::Project,
+                    id: id.as_str().into(),
+                    title: match id.as_str() {
+                        NONE => "No project".into(),
+                        id => work.name(id).into(),
+                    },
+                    state: match (waits, rows.len()) {
+                        (0, 0) => "No sessions".into(),
+                        (0, count) => count.to_string().into(),
+                        (waits, _) => format!("{waits} waiting").into(),
+                    },
+                    tone: if waits > 0 { Tone::Amber } else { Tone::Muted },
+                    folded: look.folded_projects.contains(&id),
+                    ..Default::default()
+                };
+                (row, rows)
+            };
+            groups.into_iter().map(heading).collect()
+        } else {
+            let mut of = HashMap::<String, Vec<_>>::new();
+            for (_, session) in sessions {
+                of.entry(session.0.0.clone()).or_default().push(session);
+            }
+            let heading = |host: &HostSnapshot| {
+                let id = &host.status.host;
+                let (text, tone) = connection(&host.status);
+                let row = TreeRow {
+                    kind: Row::Host,
+                    host: id.into(),
+                    folded: look.folded.contains(id),
+                    title: label(&self.hosts.name(id)).into(),
+                    detail: self.hosts.reach(id).word().into(),
+                    state: text.into(),
+                    tone,
+                    ..Default::default()
+                };
+                (row, of.remove(id).unwrap_or_default())
+            };
+            hosts.iter().map(heading).collect()
+        };
+        drop(look);
+        let mut rows = Vec::new();
+        let mut order = Vec::new();
+        let (mut top, mut active_top) = (0., 0.);
+        for (heading, sessions) in headed {
+            let folded = heading.folded;
+            top += 40.;
+            rows.push(heading);
+            for (key, row) in sessions.into_iter().filter(|_| !folded) {
+                if row.selected {
+                    active_top = top;
+                }
+                top += 56.;
+                rows.push(row);
                 order.push(key);
             }
         }
@@ -696,16 +770,20 @@ impl App {
         sync(&self.host_rows, host_rows.collect());
         ui.set_session_count(count);
         ui.set_active_top(active_top);
+        ui.set_by_project(self.look.borrow().by_project);
         ui.set_unseen(finished as i32);
         ui.set_elsewhere(elsewhere);
         ui.set_hosts_label(format!("{online}/{} Hosts", hosts.len()).into());
         ui.set_can_create(online > 0);
-        ui.set_project_name(if state.project.is_empty() {
-            "All projects".into()
-        } else {
-            label(place::name(&state.project)).into()
+        ui.set_project_name(match state.project.as_str() {
+            "" => "All projects".into(),
+            NONE => "No project".into(),
+            id => work.name(id).into(),
         });
         let icons = ui.global::<Icons>();
+        let none = projects.contains_key(NONE) || state.project == NONE;
+        let offered = everything.iter().map(String::as_str);
+        let offered = offered.chain(none.then_some(NONE));
         sync(
             &self.projects,
             std::iter::once(MenuEntry {
@@ -716,14 +794,20 @@ impl App {
                 marked: state.project.is_empty(),
                 ..Default::default()
             })
-            .chain(projects.into_iter().map(|(path, (name, hosts, waiting))| {
-                let detail = format!("{} · {}", hosts.join(", "), label(&path));
+            .chain(offered.map(|id| {
+                let (hosts, waiting) = projects.remove(id).unwrap_or_default();
                 MenuEntry {
                     deed: Deed::Project,
-                    marked: state.project == path,
-                    id: path.into(),
-                    text: name.into(),
-                    detail: detail.into(),
+                    marked: state.project == id,
+                    id: id.into(),
+                    text: match id {
+                        NONE => "No project".into(),
+                        id => work.name(id).into(),
+                    },
+                    detail: match hosts.is_empty() {
+                        true => "No sessions".into(),
+                        false => hosts.join(", ").into(),
+                    },
                     icon: icons.get_folder(),
                     note: match waiting {
                         0 => Default::default(),
@@ -1390,7 +1474,8 @@ impl App {
     }
 
     fn project_of(&self, key: &Key) -> Option<String> {
-        Some(self.info(key)?.spec.cwd)
+        let info = self.info(key)?;
+        Some(organising::row_id(self.known_work().of(&key.0, &info)))
     }
 
     /// List the sessions of one project, or all. What is not listed must not get the keys.
@@ -1514,6 +1599,7 @@ impl App {
         let local = host.status.host == LOCAL_HOST_ID;
         self.ui.set_new_host(host.status.host.as_str().into());
         let sessions = || host.terminals.iter().flatten();
+        let world = self.known_work();
         let project = {
             let state = self.state.borrow();
             let open = state
@@ -1521,9 +1607,14 @@ impl App {
                 .as_ref()
                 .filter(|key| key.0 == host.status.host);
             let open = open.and_then(|key| sessions().find(|info| info.terminal == key.1));
-            let shown = sessions().find(|info| info.spec.cwd == state.project);
-            let open = open.filter(|_| shown.is_none());
             let used = |info: &&TerminalInfo| info.status_at_ms.max(Some(info.created_at_ms));
+            // The one that the dialog is for, or that is listed.
+            let wanted = Some(self.ui.get_new_work().to_string()).filter(|it| !it.is_empty());
+            let wanted = wanted.unwrap_or_else(|| state.project.clone());
+            let of = |info: &TerminalInfo| organising::row_id(world.of(&host.status.host, info));
+            let inside = |info: &&TerminalInfo| of(info) == wanted;
+            let shown = sessions().filter(inside).max_by_key(used);
+            let open = open.filter(|it| shown.is_none() || inside(it));
             let last = || sessions().max_by_key(used);
             let found = open.or(shown).or_else(last);
             found.map(|info| info.spec.cwd.clone())
@@ -1558,6 +1649,8 @@ impl App {
                 .collect(),
             ..Default::default()
         };
+        self.begin_choice(&self.ui.get_new_work());
+        self.ui.set_new_sorts(self.sorts(&id));
         self.look(&self.ui.get_new_project());
         let of = id.clone();
         self.hosts.projects(&id, move |found| {
@@ -1659,6 +1752,7 @@ impl App {
             draft.past.clear();
             draft.host.clone()
         };
+        self.look_up(&host, typed);
         let ask = place::is_whole(typed);
         self.ui.set_history(match ask {
             true => "Looking for past sessions…".into(),
@@ -1693,6 +1787,34 @@ impl App {
                 });
             });
         }
+    }
+
+    /// Which Project the typed folder suggests.
+    fn look_up(&self, host: &str, folder: &str) {
+        let world = self.known_work();
+        let info = self.hosts.snapshot().into_iter();
+        let mut sessions = info
+            .filter(|it| it.status.host == host)
+            .flat_map(|it| it.terminals.unwrap_or_default());
+        // What a session there says is known at once.
+        let known = sessions.find(|info| info.spec.cwd == folder);
+        let known = known.and_then(|info| world.place(host, &info));
+        self.suggest_project(folder, known);
+        if !place::is_whole(folder) || !self.sorts(host) {
+            return;
+        }
+        let of = (host.to_owned(), folder.to_owned());
+        self.hosts.place(host, folder, move |found| {
+            post(move |app| {
+                let same = {
+                    let draft = &app.state.borrow().draft;
+                    (&draft.host, &draft.project) == (&of.0, &of.1)
+                };
+                if same {
+                    app.suggest_project(&of.1, found);
+                }
+            });
+        });
     }
 
     /// The past sessions of the chosen agent.
@@ -1914,6 +2036,14 @@ impl App {
         } else if !place::is_whole(&project) {
             return refuse("Enter the full project path on that Host");
         }
+        let resumed = matches!(start, Start::Agent(_, Some(_), _));
+        let work = match self.sorts(host) {
+            true => match self.settle_choice(resumed) {
+                Ok(work) => work,
+                Err(why) => return refuse(why),
+            },
+            false => Default::default(),
+        };
         let key: Key = (host.into(), Uuid::new_v4());
         let link = self.link(&key.0);
         {
@@ -1936,7 +2066,7 @@ impl App {
         let opened = self.hosts.start(
             (&key.0, key.1),
             &project,
-            &start,
+            (&start, work),
             self.size(),
             Self::wake(&key),
             move |result| {
@@ -2648,6 +2778,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         tree: Rc::default(),
         menu_rows: Rc::default(),
         host_rows: Rc::default(),
+        work: RefCell::new(organising::Work::new(root)),
+        work_rows: Rc::default(),
         projects: Rc::default(),
         lanes: Default::default(),
         inbox: Rc::default(),
@@ -2676,6 +2808,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.set_tree(app.tree.clone().into());
     ui.set_menu_rows(app.menu_rows.clone().into());
     ui.set_hosts(app.host_rows.clone().into());
+    ui.set_work_rows(app.work_rows.clone().into());
     ui.set_projects(app.projects.clone().into());
     ui.set_attention(app.lanes[0].clone().into());
     ui.set_running(app.lanes[1].clone().into());
@@ -2739,7 +2872,15 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     on!(on_away_tick, |app| app.show_away());
     on!(on_revive, |app, host| app.revive(&host));
-    on!(on_fold, |app, host| app.fold(&host));
+    on!(on_fold, |app, id| app.fold(&id));
+    on!(on_group_by, |app, project| app.group_by(project));
+    on!(on_host_for, |app, project| app.host_for(&project).into());
+    on!(on_type_project, |app, text| app.type_project(&text));
+    on!(on_pick_project, |app, id| app.pick_project(&id));
+    on!(on_step_project, |app, by| app.step_project(by));
+    on!(on_ask_project, |app, ask, id| app.ask_project(ask, &id));
+    on!(on_do_project, |app| app.do_project());
+    on!(on_open_project_menu, |app, id| app.open_project_menu(&id));
     on!(on_drag_past, |app, lines| app
         .with_active(|session| session.drag_past(lines)));
     on!(

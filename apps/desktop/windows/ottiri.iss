@@ -1,6 +1,6 @@
 ; The installer for Windows, made with Inno Setup 6. For one user, without administrator rights.
 ;
-;   iscc /DPair=FOLDER-OF-THE-PROGRAMS /DVersion=0.3.22 /DCommit=0123456789ab /O"TARGET" ottiri.iss
+;   iscc /DPair=FOLDER-OF-THE-PROGRAMS /DVersion=0.3.23 /DCommit=0123456789ab /O"TARGET" ottiri.iss
 ;
 ; Every build has a folder of its own, as updates make them: the running one is never replaced.
 ; The start menu names the build that was installed; its window opens the one that the profile

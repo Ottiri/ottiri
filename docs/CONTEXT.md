@@ -143,8 +143,12 @@ A code that gives its **Grant** to the first **Ring** that enters it. See [ACCES
 ### Projects
 
 **Project**:
-A working directory on a specific **Host**, identified by the pair (Host, path). The same path on two **Hosts** is two Projects.
-_Avoid_: repo, workspace, folder
+A piece of work that a person wants to see together, on any number of **Hosts**. It has a name and can contain several repositories and folders, or none. Every repository starts as a **Project** of its own; a person can join several into one.
+_Avoid_: repo, workspace, folder (each can be a part of a Project)
+
+**Project Folder**:
+The working directory of a **Terminal** on one **Host**, identified by the pair (Host, path). It suggests the **Project** of a new **Terminal**; whoever starts it, a person or an agent with **Control**, can choose another or none. No agent can move its own **Terminal** to another **Project**. **Terminals** in the same folder can belong to different **Projects**. A folder outside any repository suggests none, unless a person added it to a **Project**; a **Terminal** without a **Project** is listed under "No project".
+_Avoid_: project (for the directory)
 
 ## Relationships
 

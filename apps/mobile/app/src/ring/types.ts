@@ -179,7 +179,11 @@ export interface Terminal {
   customTitle?: string;
   /** Closing it needs its own confirmation. */
   persistent?: boolean;
+  /** The id of its Project; absent: it has none. */
+  project?: string;
   projectName?: string;
+  /** The Project of its folder's repository, also one that was deleted. */
+  suggestedProject?: NamedProject;
   agentStatus?: AgentState;
   /** Unix ms of the last Agent Status change (the Host's clock). */
   statusAtMs?: number;
@@ -212,6 +216,25 @@ export interface Terminal {
   /** Its rights (Links, Control, access requests), as its Host shows them; absent: none. */
   rights?: Rights;
 }
+
+export interface NamedProject {
+  id: string;
+  name: string;
+}
+
+/** A Project across Hosts (ADR-0018). The Rust core has the rules. */
+export interface Project extends NamedProject {
+  /** False: only a folder on a computer whose Ottiri is too old for Projects. */
+  changeable: boolean;
+  /** What was joined to it and can be separated; `place`: the folder or repository it is. */
+  parts: (NamedProject & { place?: string })[];
+}
+
+export type ProjectChange =
+  | { kind: 'rename'; project: string; name: string }
+  | { kind: 'join'; project: string; into: string }
+  | { kind: 'separate'; part: string }
+  | { kind: 'delete'; project: string };
 
 export interface DaemonInfo {
   version: string;
@@ -267,6 +290,8 @@ export interface HostFeatures {
   commands?: boolean;
   /** A Terminal can be marked as persistent (`term.persistent`). */
   persistent?: boolean;
+  /** Its Terminals have a Project and can be moved to another one (`projects`). */
+  projects?: boolean;
 }
 
 /** A skill or an own command that an agent offers. */
@@ -357,6 +382,8 @@ export interface Snapshot {
    * forgets the Ring), each list in the order first seen or added. Absent: none.
    */
   offeredParameters?: Record<string, string[]>;
+  /** The Projects a person named and those of the listed Terminals, in the order they are shown. */
+  projects?: Project[];
 }
 
 // ---- Machines and Ring changes ----------------------------------------
@@ -750,6 +777,8 @@ export interface StartChat {
   /** The first message (not blank, at most 16 KiB). */
   message: string;
   projectName: string;
+  /** The id of the Project the user chose, empty for none; absent: the one its folder suggests. */
+  project?: string;
 }
 
 // ---- Past sessions and favourites ---------------------------------------------------------
@@ -1006,6 +1035,18 @@ export interface RingClient {
   closeTerminal(hostKey: string, terminalId: string, sessionEpoch: number, persistent?: boolean): Promise<void>;
   /** Marks a Terminal as persistent on every device, or removes the mark. Throws a RingError. */
   persistTerminal(hostKey: string, terminalId: string, on: boolean, sessionEpoch: number): Promise<void>;
+  /** Puts a Terminal into a Project on every device (empty: none). Throws a RingError. */
+  moveTerminal(hostKey: string, terminalId: string, project: string, sessionEpoch: number): Promise<void>;
+  /** The Project each of at most 200 folders suggests, in their order. Throws a RingError. */
+  projectsAt(hostKey: string, folders: string[], signal?: AbortSignal): Promise<(NamedProject | undefined)[]>;
+  /** A Project's name checked by the shared rules. Never throws. */
+  checkProjectName(text: string): NameCheck;
+  /**
+   * A new Project; its id. This and `changeProject` are done on this phone at once, and each
+   * computer gets them as soon as it is connected. Throws a RingError.
+   */
+  createProject(name: string): Promise<string>;
+  changeProject(change: ProjectChange): Promise<void>;
   /**
    * Restarts an agent Terminal with skip-permissions set to `skip`, resuming its session,
    * only on the Host session `sessionEpoch` (otherwise `stale`).

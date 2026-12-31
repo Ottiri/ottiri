@@ -1292,6 +1292,21 @@ pub struct TerminalInfo {
         deserialize_with = "lenient"
     )]
     pub older_agent: Option<crate::agent_updates::OlderAgent>,
+    /// The repository of its folder (capability `projects`), once the Host has looked.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub place: Option<crate::projects::Place>,
+    /// The digest of the Host's list of Projects, the same in all its Terminals: one that a
+    /// Desktop or Mobile does not know is a list to ask for.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub projects: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -1922,6 +1937,8 @@ mod tests {
                 input_held: false,
                 own_screen: false,
                 older_agent: None,
+                place: None,
+                projects: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2066,6 +2083,8 @@ mod tests {
                 input_held: false,
                 own_screen: false,
                 older_agent: None,
+                place: None,
+                projects: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2096,6 +2115,8 @@ mod tests {
                 input_held: false,
                 own_screen: false,
                 older_agent: None,
+                place: None,
+                projects: None,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2206,6 +2227,8 @@ mod tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 

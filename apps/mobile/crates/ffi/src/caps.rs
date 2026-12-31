@@ -54,6 +54,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_STOP,
     cap::TERM_COMMANDS,
     cap::TERM_PERSISTENT,
+    cap::PROJECTS,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -112,6 +113,9 @@ pub struct HostFeatures {
     pub commands: bool,
     /// Marking a Terminal as persistent (`term.persistent`). Without it the switch is not offered.
     pub persistent: bool,
+    /// Projects across Hosts (`projects`). Without it the Host's Terminals are shown by folder,
+    /// and they cannot be moved.
+    pub projects: bool,
 }
 
 impl HostFeatures {
@@ -140,6 +144,7 @@ impl HostFeatures {
             stop: has(cap::TERM_STOP),
             commands: has(cap::TERM_COMMANDS),
             persistent: has(cap::TERM_PERSISTENT),
+            projects: has(cap::PROJECTS),
         }
     }
 
@@ -156,6 +161,7 @@ impl HostFeatures {
             cap::TERM_STOP => self.stop,
             cap::TERM_COMMANDS => self.commands,
             cap::TERM_PERSISTENT => self.persistent,
+            cap::PROJECTS => self.projects,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -214,8 +220,15 @@ mod tests {
     #[test]
     fn features_follow_capabilities() {
         let none = HostFeatures::default();
-        let table: [(&[&str], HostFeatures); 19] = [
+        let table: [(&[&str], HostFeatures); 20] = [
             (&[], none),
+            (
+                &[cap::PROJECTS],
+                HostFeatures {
+                    projects: true,
+                    ..none
+                },
+            ),
             (
                 &[cap::ARTIFACT],
                 HostFeatures {
@@ -409,6 +422,8 @@ mod tests {
             cap::TERM_COMMANDS => Consumer::Feature(|f| f.commands),
             // The mark, and the end of a Terminal that has it (control.rs).
             cap::TERM_PERSISTENT => Consumer::Feature(|f| f.persistent),
+            // The list, the choice and the suggestions (projects.rs).
+            cap::PROJECTS => Consumer::Feature(|f| f.projects),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.
@@ -481,6 +496,8 @@ mod tests {
             input_held: false,
             own_screen: false,
             older_agent: None,
+            place: None,
+            projects: None,
         }
     }
 

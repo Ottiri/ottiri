@@ -728,6 +728,10 @@ pub enum AgentOp {
         shell: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         skip_permissions: Option<bool>,
+        /// The Project it belongs to, by its name or id; `none` for none. Absent: the caller's
+        /// own, else what the folder suggests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_project: Option<String>,
     },
     /// Open an agent Terminal on another Host, `host` (its Ring sign key):
     /// [`Opened`]. Its own operation, never `open` with a Host: a Daemon that does not know
@@ -744,7 +748,24 @@ pub enum AgentOp {
         first_message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         skip_permissions: Option<bool>,
+        /// As for `open`. The caller's Host replaces it with `chosen`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen: Option<ChosenProject>,
     },
+    /// Move a Terminal to another Project, never the caller's own: [`InProject`].
+    #[serde(rename_all = "camelCase")]
+    ProjectMove {
+        terminal: TerminalArg,
+        /// Its name or id; `none` for none.
+        project: String,
+        /// What the caller's Host makes of it, for a Terminal on another Host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen: Option<ChosenProject>,
+    },
+    /// Change the list of Projects of this Host: the [`NamedProject`] it is about.
+    ProjectEdit { action: ProjectAction },
     /// Close a Terminal: [`Closed`].
     Close { terminal: TerminalArg },
     /// Set (or with `null` clear) a Terminal's Tab name: [`Named`].
@@ -952,6 +973,8 @@ impl AgentOp {
             AgentOp::Projects => "projects",
             AgentOp::Open { .. } => "open",
             AgentOp::OpenOn { .. } => "open-on",
+            AgentOp::ProjectMove { .. } => "project-move",
+            AgentOp::ProjectEdit { .. } => "project-edit",
             AgentOp::Close { .. } => "close",
             AgentOp::Name { .. } => "name",
             AgentOp::Relaunch { .. } => "relaunch",
@@ -1090,6 +1113,9 @@ pub struct Whoami {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The name of the Project it belongs to; `project` is its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_project: Option<String>,
     /// Whether the caller's Terminal runs an agent (false for a shell and for the user).
     pub agent_terminal: bool,
     /// The calling Terminal's own rights (what `rights` answers it), absent for the user
@@ -1126,6 +1152,9 @@ pub struct TerminalEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub project: String,
+    /// The name of the Project it belongs to; `project` is its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_status: Option<crate::msg::AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,6 +1199,9 @@ pub struct Opened {
     pub existed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_uncertain: bool,
+    /// The name of the Project it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_project: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -1327,11 +1359,68 @@ pub struct TerminalList {
     pub hosts: Vec<HostStatus>,
 }
 
+/// A Project (ADR-0018).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct NamedProject {
+    pub id: String,
+    pub name: String,
+    /// The ids of what was joined to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+}
+
+/// A Project as one Host tells it another: the id, empty for none, and what is known about it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ChosenProject {
+    pub id: String,
+    #[serde(default)]
+    pub known: crate::projects::Projects,
+}
+
+/// The Project that a Terminal belongs to now, by its name.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct InProject {
+    pub in_project: Option<String>,
+}
+
+/// How an agent changes the list of Projects. A Project is given by its name or id.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ProjectAction {
+    Create {
+        name: String,
+    },
+    Rename {
+        project: String,
+        name: String,
+    },
+    /// Its Terminals go on, without a Project.
+    Delete {
+        project: String,
+    },
+    Join {
+        project: String,
+        into: String,
+    },
+    AddFolder {
+        folder: String,
+        into: String,
+    },
+    /// `part`: the id of something that was joined.
+    Separate {
+        part: String,
+    },
+}
+
 /// The answer to `projects`, like [`TerminalList`].
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectList {
     pub projects: Vec<ProjectEntry>,
+    /// What this Host knows of the Projects that these folders belong to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<NamedProject>,
     #[serde(default)]
     pub hosts: Vec<HostStatus>,
 }
@@ -1711,6 +1800,7 @@ mod tests {
             (AgentOp::Projects, r#"{"op":"projects"}"#),
             (
                 AgentOp::Open {
+                    in_project: None,
                     agent: "claude".into(),
                     project: "/p".into(),
                     params: vec!["--model opus".into()],
@@ -1722,6 +1812,7 @@ mod tests {
             ),
             (
                 AgentOp::Open {
+                    in_project: None,
                     agent: "shell".into(),
                     project: "/p".into(),
                     params: vec![],
@@ -1984,6 +2075,8 @@ mod tests {
             },
         }
         let op = AgentOp::OpenOn {
+            chosen: None,
+            in_project: None,
             host: "gkey".into(),
             agent: "claude".into(),
             project: "/p".into(),
@@ -2114,6 +2207,7 @@ mod tests {
     fn ring_lists_wire_shape() {
         let list = TerminalList {
             terminals: vec![TerminalEntry {
+                in_project: None,
                 host: Some("gkey".into()),
                 terminal: t(2),
                 name: None,
@@ -2162,6 +2256,7 @@ mod tests {
             assert_eq!(serde_json::to_value(st).unwrap(), json!(s));
         }
         let projects = ProjectList {
+            named: Vec::new(),
             projects: vec![ProjectEntry {
                 host: Some("gkey".into()),
                 path: "/p".into(),

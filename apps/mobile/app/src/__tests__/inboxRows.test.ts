@@ -1,3 +1,4 @@
+import { folderLabel } from '../ui/terminalName';
 import { strings } from '../strings';
 import {
   agentName, inboxEmpty, inboxRowAge, inboxRows, lastLineText, priorityRequestText, projectLabel, rowLabel,
@@ -160,11 +161,10 @@ describe('Inbox filters and freshness', () => {
 });
 
 describe('row labels', () => {
-  it('projectLabel falls back to the folder, then ~', () => {
+  it('says the Project a Terminal has, never its folder instead', () => {
     expect(projectLabel(terminal('1', { projectName: 'web' }))).toBe('web');
-    expect(projectLabel(terminal('1', { projectName: undefined, cwd: '/home/dev/api/' }))).toBe('api');
-    expect(projectLabel(terminal('1', { projectName: undefined, cwd: 'C:\\code\\docs' }))).toBe('docs');
-    expect(projectLabel(terminal('1', { projectName: undefined, cwd: '/' }))).toBe('~');
+    expect(projectLabel(terminal('1', { projectName: undefined, cwd: '/home/dev/api/' }))).toBe(strings.project.none);
+    expect(['/home/dev/api/', 'C:\\code\\docs', '/'].map((cwd) => folderLabel(terminal('1', { cwd })))).toEqual(['api', 'docs', '/']);
   });
 
   it('agentName names the known agents and shows unknown ids as they are', () => {

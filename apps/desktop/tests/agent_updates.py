@@ -51,7 +51,7 @@ def page(desk):
     # Folder, Claude, Codex.
     desk.xd('key', 'ctrl+shift+t', 'sleep', '.5', 'key', 'ctrl+a')
     desk.xd('type', '--delay', 8, '--', river)
-    desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'space', 'Return')
+    desk.xd('sleep', 1, 'key', 'Tab', 'Tab', 'Tab', 'space', 'Return')
     session = wait_for(lambda: reported(desk), 'an agent', desk.window)[0]
     kept = lambda: json.loads(next(Path(desk.profile).rglob('agent-updates.json')).read_text())
 
