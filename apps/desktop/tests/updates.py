@@ -237,8 +237,7 @@ def here(tmp, viewer, daemon, shots):
         small(desk, 'h1-small')
         print('PASS: Settings closes during a download, and sessions can be used and started')
 
-        desk.window.terminate()
-        desk.window.wait(10)
+        desk.quit()
         assert not parts() and not new.exists()
         assert host_program(desk) == source/HOST
         desk.open()
@@ -276,8 +275,9 @@ def here(tmp, viewer, daemon, shots):
             look(desk, 'h3-second')
             update(desk)
             desk.shot('h3-second-waits')
+            # On Windows a build has twice as many programs.
+            wait_for(new.exists, 'the build', desk.window, seconds=60)
             desk.says(f'{version(desk)} is ready.', desk.window)
-            wait_for(new.exists, 'the build', desk.window)
             time.sleep(4)
             desk.xd('key', 'Escape')
             desk.shot('h3-second-after')
@@ -293,8 +293,7 @@ def here(tmp, viewer, daemon, shots):
         untouched()
         desk.click(*LATER)
         desk.shot('h5-later')
-        desk.window.terminate()
-        desk.window.wait(10)
+        desk.quit()
         desk.open()
         desk.says('Update ready')
         desk.shot('h6-reopened')

@@ -168,6 +168,24 @@ class Desk:
         self.xd('windowfocus', '--sync', win)
         time.sleep(.4)
 
+    def quit(self):
+        """Close the window as its close button does, and wait for its end."""
+        self.ask_to_close()
+        self.window.wait(10)
+
+    def ask_to_close(self):
+        """What a window manager sends. There is none here, and not every `xdotool` can do it."""
+        x11 = ctypes.CDLL('libX11.so.6')
+        x11.XOpenDisplay.restype, x11.XInternAtom.restype = ctypes.c_void_p, ctypes.c_ulong
+        screen = ctypes.c_void_p(x11.XOpenDisplay(self.env['DISPLAY'].encode()))
+        assert screen, 'no display'
+        window, = self.windows()
+        protocols, close = (x11.XInternAtom(screen, name, False) for name in (b'WM_PROTOCOLS', b'WM_DELETE_WINDOW'))
+        # XClientMessageEvent: type, serial, send_event, display, window, message_type, format, data.
+        event = (ctypes.c_long * 24)(33, 0, 1, screen.value, int(window), protocols, 32, close)
+        assert x11.XSendEvent(screen, ctypes.c_ulong(int(window)), False, ctypes.c_long(0), event)
+        x11.XCloseDisplay(screen)
+
     def submit(self, text):
         self.xd('type', '--delay', 8, '--', text)
         self.xd('key', 'Return')
@@ -349,6 +367,9 @@ class MacDesk(Desk):
 
     def ink(self, x, y, width, height):
         return self.display.ink(x, y, width, height)
+
+    def ask_to_close(self):
+        self.display.ask_to_close()
 
     def holds(self, text, window=None):
         """Without a window it is the one that has the keyboard."""

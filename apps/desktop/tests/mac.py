@@ -213,6 +213,9 @@ class Screen:
     def holds(self, text, pid=None):
         return bool(self.ask('holds', pack(bytes(255 - byte for byte in text.encode())), window=pid and str(pid)))
 
+    def ask_to_close(self):
+        self.do('close')
+
     def copied(self):
         return base64.b64decode(self.ask('clipboard'))
 

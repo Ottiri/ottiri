@@ -442,6 +442,9 @@ class Screen(mac.Screen):
     def holds(self, text, pid=None):
         return any(text.encode() in part for part in Handle(pid or self.process()).memory())
 
+    def ask_to_close(self):
+        self.post(0x10)  # WM_CLOSE
+
     def copied(self):
         return self.clipboard.get(13).decode('utf-16-le').split('\0')[0].replace('\r\n', '\n').encode()
 
