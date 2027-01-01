@@ -5,6 +5,7 @@ use crate::agent_context::{AgentContextItem, AgentContextSection};
 use crate::ctx::HostCtx;
 use crate::sessions::{CodexProjectInfo, SessionInfo};
 use crate::time::{iso_to_unix_ms, unix_ms_to_iso};
+use ottiri_protocol::msg::Speaker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -517,6 +518,18 @@ fn text(content: &Value) -> String {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a person or the agent said in a session line.
+pub(crate) fn said(line: &Value) -> Option<(Speaker, String)> {
+    let m = (line["type"] == "message").then(|| &line["message"])?;
+    let from = match m["role"].as_str()? {
+        "user" => Speaker::User,
+        "assistant" => Speaker::Agent,
+        _ => return None,
+    };
+    let text = text(&m["content"]);
+    (!text.trim().is_empty()).then_some((from, text))
 }
 
 fn parse_session(path: &Path) -> Option<SessionInfo> {

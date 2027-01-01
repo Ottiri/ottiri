@@ -31,7 +31,7 @@ proptest! {
     #[test]
     fn a_project_is_listed_once_newest_first(claude in uses(), codex in prop::option::of(uses())) {
         let none = vec![];
-        let all = merge_projects(&json(&claude), &codex.as_ref().map_or(Value::Null, |c| json(c)));
+        let all = merge_projects(&json(&claude), &codex.as_ref().map_or(Value::Null, |c| json(c)), &Value::Null);
         let codex = codex.as_ref().unwrap_or(&none);
         let newest = |l: &[Use], p: &str| l.iter().filter(|u| u.0 == p).map(|u| u.2.clone().unwrap_or_default()).max();
         let mut paths: Vec<&str> = claude.iter().chain(codex).map(|u| u.0.as_str()).filter(|p| !p.is_empty()).collect();

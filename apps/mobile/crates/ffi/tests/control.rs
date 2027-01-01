@@ -630,6 +630,7 @@ fn terminal_view_skip_and_session_fields() {
         input_refused: false,
         input_held: false,
         own_screen: false,
+        conversation: None,
         older_agent: None,
         place: None,
         projects: None,

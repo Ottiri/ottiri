@@ -16,7 +16,7 @@ import { RolePicker } from '../ui/RoleForm';
 import { useChatProject } from '../ui/useChatProject';
 import {
   LoadFence,
-  NEW_CHAT_AGENTS,
+  newChatAgents,
   defaultAgent,
   defaultHost,
   filterProjects,
@@ -178,7 +178,7 @@ export default function NewChat() {
 
   const pickProject = (p: ProjectChoice) => {
     setProjectPath(p.path);
-    setAgent(defaultAgent(p));
+    setAgent(defaultAgent(p, choice?.host));
     setError(null);
     setStale(false);
   };
@@ -431,7 +431,7 @@ export default function NewChat() {
 
           <Text style={[styles.heading, !project ? styles.headingOff : null]}>{strings.newChat.agentLabel}</Text>
           <View style={styles.chips}>
-            {NEW_CHAT_AGENTS.map((a) => (
+            {newChatAgents(choice?.host).map((a) => (
               <Pressable
                 key={a}
                 testID={`agent-${a}`}

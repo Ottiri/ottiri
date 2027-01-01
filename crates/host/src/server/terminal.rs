@@ -26,7 +26,7 @@ use ottiri_core::terminal::state::{Leader, PersistedTerminal, ProcIdentity};
 use ottiri_protocol::agent_control::TerminalRights;
 use ottiri_protocol::msg::{
     encode_res, Background, BackgroundTask, CompletionAttention, LastLine, ReturnReason, ServerMsg,
-    TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
+    Talks, TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
     SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
 use ottiri_protocol::projects::{Started, STARTED};
@@ -2742,7 +2742,7 @@ impl Terminal {
             return Err(SUBMIT_UNSUPPORTED.into());
         }
         let agent = self.status.lock().unwrap().tracker.agent();
-        if agent.is_none() || ottiri_core::chat::chat_agent(&self.spec()).is_none() {
+        if agent.is_none() || ottiri_core::chat::typed_agent(&self.spec()).is_none() {
             return Err(SUBMIT_NOT_CHAT.into());
         }
         {
@@ -3311,12 +3311,28 @@ impl Terminal {
             d.attribution.forget(self.id);
         } else {
             d.replies.kick(self.id);
+            self.end_inbox(d);
             self.settle_exit(d, code);
         }
         // Also when it stays listed: the state file must stop naming its process, whose pid
         // may be reused from now on.
         d.persist(reg);
         d.broadcast_terminals(reg);
+    }
+
+    /// Messages that wait for an agent that ended, or that it never confirmed, end with it.
+    /// Telling takes the registry, which the caller holds.
+    fn end_inbox(&self, d: &Arc<Daemon>) {
+        let ended = d.inbox.ended(self.id, self.run, Instant::now());
+        d.agent_ops.waits.notify();
+        if !ended.is_empty() {
+            let (d, id) = (d.clone(), self.id);
+            std::thread::spawn(move || {
+                for (reply, state) in &ended {
+                    super::replies::tell(&d, id, *reply, state);
+                }
+            });
+        }
     }
 
     /// Save that the program ended by itself, unless the Daemon stops within [`SETTLE`]: then
@@ -4216,6 +4232,9 @@ impl Terminal {
             input_refused: exit_code.is_none() && self.input_refused.load(Ordering::SeqCst),
             input_held: exit_code.is_none() && self.unsent.lock().unwrap().listed,
             own_screen: exit_code.is_none() && self.unsent.lock().unwrap().screen,
+            conversation: ottiri_core::chat::chat_agent(&r.spec).map(|agent| Talks {
+                replies: agent.takes() != ottiri_core::chat::Takes::Nothing,
+            }),
             // Filled in where the list is made.
             artifacts: Vec::new(),
             older_agent: None,
@@ -4474,6 +4493,7 @@ mod status_tests {
                 target: t.id,
                 run: t.run,
                 typed: None,
+                handed: None,
                 at: Instant::now(),
                 mark: None,
                 from: None,
@@ -4863,6 +4883,7 @@ mod status_tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,

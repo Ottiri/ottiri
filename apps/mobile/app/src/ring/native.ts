@@ -412,6 +412,8 @@ function terminal(t: TerminalView): Terminal {
     prompt: t.prompt ? permissionPrompt(t.prompt) : undefined,
     ...(t.inputHeld ? { inputHeld: true } : {}),
     ...(t.ownScreen ? { ownScreen: true } : {}),
+    talks: t.talks,
+    takesReplies: t.takesReplies,
     sessionId: t.sessionId,
     ...(t.rights ? { rights: rights(t.rights) } : {}),
     ...(t.artifacts?.length

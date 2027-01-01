@@ -46,7 +46,7 @@ impl Terminal {
     /// Stop the turn whose working status is stamped `status_at`.
     pub fn stop_turn(self: &Arc<Self>, d: &Arc<Daemon>, status_at: u64) -> Result<(), String> {
         self.reply_life()?;
-        if ottiri_core::chat::chat_agent(&self.spec()).is_none() {
+        if ottiri_core::chat::typed_agent(&self.spec()).is_none() {
             return Err(SUBMIT_NOT_CHAT.into());
         }
         if !self.reply_writes {
@@ -82,6 +82,14 @@ impl Terminal {
             }),
         )
         .inspect(|()| drop((p, g)))
+    }
+
+    /// Whether the turn whose working status is stamped `status_at` goes on.
+    pub fn in_turn(&self, status_at: u64) -> Result<(), String> {
+        let c = self.status.lock().unwrap();
+        let works = c.tracker.status() == Some(AgentStatus::Working) && !c.tracker.waits();
+        let same = works && c.same_turn(status_at);
+        same.then_some(()).ok_or(STOP_NOT_WORKING.into())
     }
 
     /// Queue one key that is written through `gate`. The caller holds the screen or the prompt.

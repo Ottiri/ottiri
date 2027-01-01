@@ -2460,6 +2460,7 @@ mod completion_attention_tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,

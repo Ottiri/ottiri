@@ -979,6 +979,8 @@ mod tests {
             prompt: None,
             input_held: false,
             own_screen: false,
+            talks: true,
+            takes_replies: true,
             session_id: Some("sid".into()),
             rights: None,
         }];

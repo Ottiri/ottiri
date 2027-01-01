@@ -8,7 +8,16 @@
 //! held whole, also when a read resumes inside it. A page never splits a line:
 //! the entries of one session line are in one page or append, or in none.
 
-use crate::claude::encode_project_name;
+mod agents;
+mod claude;
+mod codex;
+mod pi;
+
+pub use agents::{chat_agent, inbox_agent, typed_agent, ChatAgent, Takes};
+pub(crate) use agents::{Conversation, Lines};
+pub(crate) use claude::user_text as claude_user_text;
+pub use pi::{coming_file, is_coming};
+
 use crate::ctx::HostCtx;
 use crate::last_line::{file_id, open_confined};
 use crate::sessions::valid_session_id;
@@ -23,7 +32,7 @@ use ottiri_protocol::LaunchSpec;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A session line longer than this is skipped.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -45,22 +54,6 @@ pub const MESSAGE_RESERVE: usize = 1024;
 const TAIL_MARK: u64 = 64;
 const CHUNK: usize = 256 * 1024;
 
-/// An agent whose session the Chat View reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatAgent {
-    Claude,
-    Codex,
-}
-
-/// The agent a spec's conversation is read for: a Claude or Codex agent run directly.
-pub fn chat_agent(spec: &LaunchSpec) -> Option<ChatAgent> {
-    match spec.direct_agent()? {
-        "claude" => Some(ChatAgent::Claude),
-        "codex" => Some(ChatAgent::Codex),
-        _ => None,
-    }
-}
-
 /// The session a spec's conversation shows: its session id, when it is a valid one of at
 /// most 200 characters.
 pub fn stream_session(spec: &LaunchSpec) -> Option<&str> {
@@ -73,21 +66,19 @@ pub fn stream_session(spec: &LaunchSpec) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFile {
     pub agent: ChatAgent,
-    /// `~/.claude/projects` or `~/.codex/sessions`; the file must resolve inside it.
+    /// Where the agent keeps its sessions; the file must resolve inside it.
     pub root: PathBuf,
     pub path: PathBuf,
 }
 
-/// The session file `spec` runs: only for a Claude or Codex agent run directly, on a valid
-/// session id. Claude: `~/.claude/projects/<Project>/<id>.jsonl`; Codex: the rollout ending in
-/// `-<id>.jsonl` (found by walking `~/.codex/sessions`). Whether it may be read is up to
-/// [`open`].
+/// The session file `spec` runs: only for an agent of [`chat_agent`], on a valid session id.
+/// Whether it may be read is up to [`open`].
 pub fn session_file(ctx: &HostCtx, spec: &LaunchSpec) -> Option<SessionFile> {
     session_file_within(ctx, spec, usize::MAX)
 }
 
 /// [`session_file`], looking at no more than `max_entries` directory entries for a Codex
-/// rollout.
+/// rollout or a Pi session.
 pub fn session_file_within(
     ctx: &HostCtx,
     spec: &LaunchSpec,
@@ -95,23 +86,9 @@ pub fn session_file_within(
 ) -> Option<SessionFile> {
     let agent = chat_agent(spec)?;
     let sid = stream_session(spec)?;
-    let home = ctx.home()?;
-    match agent {
-        ChatAgent::Claude => {
-            let enc = encode_project_name(&spec.cwd);
-            if enc.is_empty() {
-                return None;
-            }
-            let root = home.join(".claude").join("projects");
-            let path = root.join(enc).join(format!("{sid}.jsonl"));
-            Some(SessionFile { agent, root, path })
-        }
-        ChatAgent::Codex => {
-            let root = home.join(".codex").join("sessions");
-            let path = crate::codex::rollout_for_within(ctx, sid, max_entries)?;
-            Some(SessionFile { agent, root, path })
-        }
-    }
+    let root = ctx.home()?.join(agent.it().storage());
+    let path = agent.it().find(ctx, &root, spec, sid, max_entries)?;
+    Some(SessionFile { agent, root, path })
 }
 
 /// How the compaction that an agent was asked for ended, from what its session file says after
@@ -125,21 +102,7 @@ pub fn compaction_end(f: &mut File, agent: ChatAgent, from: u64) -> Option<Resul
     lines
         .filter(|l| l.ends_with(b"\n"))
         .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
-        .find_map(|line| match agent {
-            ChatAgent::Codex => (line["type"] == "compacted").then_some(Ok(())),
-            ChatAgent::Claude => {
-                // What a command printed: a line of its own, of the user or the system.
-                let text = line["content"]
-                    .as_str()
-                    .or_else(|| line["message"]["content"].as_str())?;
-                if text.starts_with("<local-command-stdout>") {
-                    return Some(Ok(()));
-                }
-                let why = text.strip_prefix("<local-command-stderr>")?;
-                let why = why.split("</local-command-stderr>").next()?.trim();
-                Some(Err(why.strip_prefix("Error: ").unwrap_or(why).to_string()))
-            }
-        })
+        .find_map(|line| agent.it().compacted(&line))
 }
 
 /// `sf` opened for reading if it is a regular file, not a symlink, whose real path stays in
@@ -257,45 +220,6 @@ fn tool_result(call: Option<&str>, text: &str, error: bool) -> ChatItem {
     }
 }
 
-/// The text between `open` and `close` in `s`.
-fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let from = s.find(open)? + open.len();
-    let len = s[from..].find(close)?;
-    Some(&s[from..from + len])
-}
-
-/// Text Claude Code wraps around a user message: a slash command shows as `/name args`;
-/// command output, reminders and notifications it injects are not the user's words.
-pub(crate) fn claude_user_text(s: &str) -> Option<String> {
-    let t = s.trim();
-    if let Some(name) = between(t, "<command-name>", "</command-name>") {
-        let name = name.trim();
-        let mut out = if name.starts_with('/') {
-            name.to_string()
-        } else {
-            format!("/{name}")
-        };
-        if let Some(args) = between(t, "<command-args>", "</command-args>").map(str::trim) {
-            if !args.is_empty() {
-                out.push(' ');
-                out.push_str(args);
-            }
-        }
-        return Some(out);
-    }
-    const WRAPPERS: &[&str] = &[
-        "<local-command-",
-        "<system-reminder>",
-        "<task-notification>",
-        "<command-message>",
-        "<user-prompt-submit-hook>",
-    ];
-    if t.is_empty() || WRAPPERS.iter().any(|w| t.starts_with(w)) {
-        return None;
-    }
-    Some(crate::claude::unwrap_pasted(t).to_string())
-}
-
 /// The first string among the usual "what it acts on" arguments of a tool, else the whole
 /// input as compact JSON.
 fn tool_summary(input: &Value) -> String {
@@ -336,9 +260,9 @@ pub(crate) fn command_line(argv: &[Value]) -> Option<String> {
     }
 }
 
-/// The text of a Claude `tool_result` content: a string, or its text parts (images as
+/// The text of a tool result of Claude Code or Pi: a string, or its text parts (images as
 /// `[image]`).
-fn claude_result_text(content: Option<&Value>) -> String {
+fn parts_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts
@@ -354,296 +278,14 @@ fn claude_result_text(content: Option<&Value>) -> String {
     }
 }
 
-fn claude_items(json: &Value) -> Vec<ChatItem> {
-    if let Some(p) = crate::claude::queued_prompt(json) {
-        return claude_user_text(p)
-            .and_then(|t| text_item(Speaker::User, &t))
-            .into_iter()
-            .collect();
-    }
-    let from = match json.get("type").and_then(Value::as_str) {
-        Some("user") => Speaker::User,
-        Some("assistant") => Speaker::Agent,
-        _ => return vec![],
-    };
-    let flag = |k: &str| json.get(k).and_then(Value::as_bool) == Some(true);
-    if flag("isSidechain") {
-        return vec![];
-    }
-    if flag("isCompactSummary") {
-        let content = json.get("message").and_then(|m| m.get("content"));
-        return vec![compacted(&claude_result_text(content))];
-    }
-    if crate::claude::injected(json) {
-        return vec![];
-    }
-    let Some(content) = json.get("message").and_then(|m| m.get("content")) else {
-        return vec![];
-    };
-    let user_text = |s: &str| match from {
-        Speaker::User => claude_user_text(s),
-        Speaker::Agent => Some(s.to_string()),
-    };
-    if let Some(s) = content.as_str() {
-        return user_text(s)
-            .and_then(|t| text_item(from, &t))
-            .into_iter()
-            .collect();
-    }
-    let Some(parts) = content.as_array() else {
-        return vec![];
-    };
-    let mut items = Vec::new();
-    // Adjacent text (and image) parts make one message.
-    let mut text: Vec<String> = Vec::new();
-    let flush = |text: &mut Vec<String>, items: &mut Vec<ChatItem>| {
-        if !text.is_empty() {
-            items.extend(text_item(from, &text.join("\n\n")));
-            text.clear();
-        }
-    };
-    for p in parts {
-        match p.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                if let Some(t) = p.get("text").and_then(Value::as_str).and_then(user_text) {
-                    text.push(t);
-                }
-            }
-            Some("image") => text.push("[image]".into()),
-            Some("tool_use") => {
-                flush(&mut text, &mut items);
-                let input = p.get("input").unwrap_or(&Value::Null);
-                items.push(tool_call(
-                    p.get("id").and_then(Value::as_str),
-                    p.get("name").and_then(Value::as_str).unwrap_or("tool"),
-                    &tool_summary(input),
-                    (!input.is_null()).then(|| input.to_string()).as_deref(),
-                    input,
-                ));
-            }
-            Some("tool_result") => {
-                flush(&mut text, &mut items);
-                items.push(tool_result(
-                    p.get("tool_use_id").and_then(Value::as_str),
-                    &claude_result_text(p.get("content")),
-                    p.get("is_error").and_then(Value::as_bool) == Some(true),
-                ));
-            }
-            // Thinking, and anything newer.
-            _ => {}
-        }
-    }
-    flush(&mut text, &mut items);
-    items
-}
-
-/// The files an `apply_patch` input touches, from its `*** Add/Update/Delete File:` lines.
-fn patch_files(patch: &str) -> String {
-    patch
-        .lines()
-        .filter_map(|l| {
-            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|p| l.strip_prefix(p))
-        })
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// A Codex tool output: plain text, or JSON `{output, metadata: {exit_code}}`, or an object
-/// `{content, success}`, or (0.174) a list of content entries. A non-zero exit code,
-/// `success: false` or a script that failed is an error; a command that failed inside a script
-/// has a line of its own ([`codex_failed_command`]).
-fn codex_output(output: Option<&Value>) -> (String, bool) {
-    let (text, error) = codex_output_text(output);
-    // What `exec` and `wait` put before the output.
-    let Some((head, body)) = text.split_once("\nOutput:\n") else {
-        return (text, error);
-    };
-    let mut lines = head.lines();
-    let state = lines.next().unwrap_or_default();
-    let script = state == "Script completed"
-        || state == "Script failed"
-        || state.starts_with("Script running with cell ID ");
-    if !script || !lines.all(|l| l.starts_with("Wall time ")) {
-        return (text, error);
-    }
-    let body = body.strip_prefix("Script error:\n").unwrap_or(body);
-    // `text(result)`: the output is one of its fields.
-    let whole = serde_json::from_str::<Value>(body).ok().and_then(|v| {
-        let named = v.get("chunk_id").is_some() || v.get("wall_time_seconds").is_some();
-        let out = v.get("output").filter(|_| named)?.as_str()?;
-        Some(out.to_string())
-    });
-    let body = whole.as_deref().unwrap_or(body);
-    // The model's scripts often print this last.
-    let body = body.strip_suffix("exit_code=0").unwrap_or(body);
-    (body.to_string(), error || state == "Script failed")
-}
-
-/// A command that Codex ran for the agent and that did not succeed.
-fn codex_failed_command(json: &Value) -> Option<ChatItem> {
-    let p = json.get("payload")?;
-    let item = p.get("item")?;
-    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    if s(json, "type")? != "event_msg"
-        || s(p, "type")? != "item_completed"
-        || s(item, "type")? != "CommandExecution"
-        || s(item, "status")? != "failed"
-        // The person's own `!command`.
-        || s(item, "source").as_deref() == Some("user_shell")
-    {
-        return None;
-    }
-    let command = command_line(item.get("command")?.as_array()?)?;
-    let code = item.get("exit_code").and_then(Value::as_i64).unwrap_or(-1);
-    steps::failed(&command, code).then(|| ChatItem::CommandFailed {
-        command: one_line(&command, CHAT_STEP_TEXT_MAX_CHARS),
-    })
-}
-
-fn codex_output_text(output: Option<&Value>) -> (String, bool) {
-    match output {
-        Some(Value::String(s)) => {
-            if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(s) {
-                if let Some(out) = o.get("output").and_then(Value::as_str) {
-                    let code = o
-                        .get("metadata")
-                        .and_then(|m| m.get("exit_code"))
-                        .and_then(Value::as_i64);
-                    return (out.to_string(), code.is_some_and(|c| c != 0));
-                }
-            }
-            (s.clone(), false)
-        }
-        Some(Value::Object(o)) => (
-            o.get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            o.get("success").and_then(Value::as_bool) == Some(false),
-        ),
-        // Codex 0.174: content entries, the text ones (`input_text`) joined as they are, the
-        // images as `[image]`. They carry no status.
-        Some(Value::Array(parts)) => {
-            let mut text = String::new();
-            for p in parts {
-                match p.get("type").and_then(Value::as_str) {
-                    Some("input_text" | "output_text" | "text") => {
-                        text.push_str(p.get("text").and_then(Value::as_str).unwrap_or_default());
-                    }
-                    Some("input_image") => text.push_str("[image]"),
-                    _ => {}
-                }
-            }
-            (text, false)
-        }
-        _ => (String::new(), false),
-    }
-}
-
 /// What Claude Code writes in the person's name when its turn is interrupted. Codex's note that
 /// a turn was ([`codex_interrupted`]) becomes the same entry.
 pub const INTERRUPTED: &str = "[Request interrupted by user]";
 
-/// Codex's note that a person ended the turn: Esc, or the "No" of an approval.
-fn codex_interrupted(json: &Value) -> bool {
-    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    s(json, "type").as_deref() == Some("event_msg")
-        && json.get("payload").is_some_and(|p| {
-            s(p, "type").as_deref() == Some("turn_aborted")
-                && s(p, "reason").as_deref() == Some("interrupted")
-        })
-}
-
-fn codex_items(json: &Value) -> Vec<ChatItem> {
-    if let Some(m) = crate::codex::message(json) {
-        // A user message's images show as one `[image]` each after its text, as Claude's do.
-        if m.images == 0 {
-            return text_item(m.from, &m.text).into_iter().collect();
-        }
-        let parts: Vec<&str> = (!m.text.trim().is_empty())
-            .then_some(m.text.as_str())
-            .into_iter()
-            .chain(std::iter::repeat_n("[image]", m.images))
-            .collect();
-        return text_item(m.from, &parts.join("\n\n")).into_iter().collect();
-    }
-    if codex_interrupted(json) {
-        return text_item(Speaker::User, INTERRUPTED).into_iter().collect();
-    }
-    if let Some(failed) = codex_failed_command(json) {
-        return vec![failed];
-    }
-    // Older versions also write an `event_msg` `context_compacted` for it, which says no more.
-    if json.get("type").and_then(Value::as_str) == Some("compacted") {
-        let summary = json.get("payload").and_then(|p| p.get("message"));
-        return vec![compacted(
-            summary.and_then(Value::as_str).unwrap_or_default(),
-        )];
-    }
-    if json.get("type").and_then(Value::as_str) != Some("response_item") {
-        return vec![];
-    }
-    let Some(p) = json.get("payload") else {
-        return vec![];
-    };
-    let s = |k: &str| p.get(k).and_then(Value::as_str);
-    let call = s("call_id");
-    let item = match s("type") {
-        Some("function_call") => {
-            let name = s("name").unwrap_or("tool");
-            let raw = p.get("arguments");
-            let args = match raw {
-                Some(Value::String(a)) => serde_json::from_str(a).unwrap_or(Value::Null),
-                Some(v) => v.clone(),
-                None => Value::Null,
-            };
-            let input = match raw {
-                Some(Value::String(a)) => Some(a.clone()),
-                Some(v) => Some(v.to_string()),
-                None => None,
-            };
-            tool_call(call, name, &tool_summary(&args), input.as_deref(), &args)
-        }
-        Some("local_shell_call") => {
-            let action = p.get("action").unwrap_or(&Value::Null);
-            let summary = action
-                .get("command")
-                .and_then(Value::as_array)
-                .and_then(|a| command_line(a))
-                .unwrap_or_default();
-            tool_call(call, "shell", &summary, Some(&action.to_string()), action)
-        }
-        Some("custom_tool_call") => {
-            let name = s("name").unwrap_or("tool");
-            let input = s("input").unwrap_or_default();
-            let summary = if name == "apply_patch" {
-                patch_files(input)
-            } else {
-                input.to_string()
-            };
-            tool_call(call, name, &summary, Some(input), &input.into())
-        }
-        Some("function_call_output" | "custom_tool_call_output") => {
-            let (text, error) = codex_output(p.get("output"));
-            tool_result(call, &text, error)
-        }
-        // Messages repeat the event_msg ones (and role `user` holds injected context);
-        // reasoning is not shown.
-        _ => return vec![],
-    };
-    vec![item]
-}
-
 /// The entries of one session line at byte `offset`, read in generation `gen`: `id` is
 /// `"<gen>:<offset>"` for the first, `"<gen>:<offset>.<n>"` for the n-th after it.
 pub fn items_from_line(agent: ChatAgent, json: &Value, gen: u64, offset: u64) -> Vec<ChatEntry> {
-    let mut items = match agent {
-        ChatAgent::Claude => claude_items(json),
-        ChatAgent::Codex => codex_items(json),
-    };
+    let mut items = agent.it().items(json);
     items.truncate(LINE_MAX_ITEMS);
     let at_ms = json
         .get("timestamp")
@@ -742,42 +384,16 @@ fn fit_line(es: &mut Vec<ChatEntry>, budget: usize) {
     }
 }
 
-/// A line of Claude's conversation tree: it has a `uuid` and is not a subagent's. Claude's
+/// A line of an agent's conversation tree. Pi: every entry has an `id` and a `parentId`, and the
+/// last one in the file is where the conversation stands (`pi_status.js` sees to that after a
+/// move). Claude: a line that has a `uuid` and is not a subagent's. Claude's
 /// session file is append-only: a rewind appends the new prompt with `parentUuid` naming the
 /// line before the message rewound to, and the abandoned lines stay in the file before it.
-struct Link {
+pub(crate) struct Link {
     uuid: String,
-    /// The `parentUuid` of a prompt (a user message that is not a tool result); `None` for
-    /// every other line. `Some(None)`: a prompt with no parent, the start of a conversation.
-    prompt: Option<Option<String>>,
-}
-
-fn claude_link(json: &Value) -> Option<Link> {
-    let uuid = json.get("uuid")?.as_str()?.to_string();
-    // Progress records (older Claude versions gave them uuids) are not part of the tree:
-    // Claude does not parent the next line on them.
-    if json.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        || json.get("type").and_then(Value::as_str) == Some("progress")
-    {
-        return None;
-    }
-    let content = json.get("message").and_then(|m| m.get("content"));
-    // The summary of a compaction is one too: it goes on from the line it names.
-    let is_prompt = json.get("type").and_then(Value::as_str) == Some("user")
-        && json.get("isMeta").and_then(Value::as_bool) != Some(true)
-        && match content {
-            Some(Value::String(_)) => true,
-            Some(Value::Array(parts)) => !parts
-                .iter()
-                .any(|p| p.get("type").and_then(Value::as_str) == Some("tool_result")),
-            _ => false,
-        };
-    let prompt = is_prompt.then(|| {
-        json.get("parentUuid")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    Some(Link { uuid, prompt })
+    /// The line this one must follow: of Pi every line's, of Claude only a prompt's (a user
+    /// message that is not a tool result). `Some(None)`: nothing, it starts the conversation.
+    parent: Option<Option<String>>,
 }
 
 /// Where a backwards read stands on Claude's conversation tree, carried from one page to the
@@ -807,7 +423,7 @@ impl Back {
             Back::Expect(p) | Back::Skip(p) if p.as_deref() != Some(l.uuid.as_str()) => {
                 (Back::Skip(p.clone()), false)
             }
-            _ => match &l.prompt {
+            _ => match &l.parent {
                 Some(parent) => (Back::Expect(parent.clone()), true),
                 None => (Back::Free, true),
             },
@@ -1092,9 +708,7 @@ pub(crate) fn page_with(
                     before = start;
                     continue;
                 };
-                let link = (agent == ChatAgent::Claude)
-                    .then(|| claude_link(&json))
-                    .flatten();
+                let link = agent.it().link(&json);
                 let (next, shown) = back.step(link.as_ref());
                 if !shown {
                     back = next;
@@ -1211,11 +825,9 @@ pub(crate) fn read_forward_with(
                 .flatten();
             match &json {
                 Some(json) => {
-                    let link = (agent == ChatAgent::Claude)
-                        .then(|| claude_link(json))
-                        .flatten();
+                    let link = agent.it().link(json);
                     if let Some(l) = &link {
-                        if let (Some(parent), Some(prev)) = (&l.prompt, &last) {
+                        if let (Some(parent), Some(prev)) = (&l.parent, &last) {
                             if parent.as_deref() != Some(prev.as_str()) {
                                 let mut fwd = done(c, start, true, last);
                                 fwd.fork = true;
@@ -1273,6 +885,7 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::encode_project_name;
     use crate::testutil::Fixture;
     use ottiri_protocol::msg::{CHAT_PAGE_MAX, CHAT_TOOL_INPUT_MAX_CHARS};
     use serde_json::json;
@@ -1593,6 +1206,116 @@ mod tests {
         ] {
             assert_eq!(codex(&v), vec![], "{v}");
         }
+    }
+
+    fn pi(id: &str, parent: Option<&str>, message: Value) -> Value {
+        json!({"type": "message", "id": id, "parentId": parent,
+               "timestamp": "2026-12-20T10:00:00.250Z", "message": message})
+    }
+
+    /// Pi's messages, calls and results, with what only Pi writes: how a turn ended.
+    #[test]
+    fn pi_lines() {
+        let items = |v: &Value| -> Vec<ChatItem> {
+            let es = items_from_line(ChatAgent::Pi, v, 1, 0);
+            stepless(es.into_iter().map(|e| e.item).collect())
+        };
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let asked =
+            json!({"role": "user", "content": [text("look"), {"type": "image", "data": "x"}]});
+        assert_eq!(items(&pi("a", None, asked)), [u("look\n\n[image]")]);
+        let call = json!({"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "thinking", "thinking": "hidden"}, text("I look."),
+            {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "ls"}}]});
+        let got = items(&pi("b", Some("a"), call));
+        assert_eq!(got[0], a("I look."));
+        assert!(
+            matches!(&got[1], ChatItem::ToolCall { call, name, summary, .. }
+            if call.as_deref() == Some("c1") && name == "bash" && summary == "ls"),
+            "{got:?}"
+        );
+        assert_eq!(got.len(), 2);
+        let done = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "bash",
+            "content": [text("no such file")], "isError": true});
+        assert_eq!(
+            items(&pi("c", Some("b"), done)),
+            [res("c1", "no such file", true)]
+        );
+        let end = |why: &str| {
+            json!({"role": "assistant", "content": [], "stopReason": why,
+            "errorMessage": "no credit"})
+        };
+        assert_eq!(items(&pi("d", Some("c"), end("aborted"))), [u(INTERRUPTED)]);
+        assert_eq!(items(&pi("d", Some("c"), end("error"))), [a("no credit")]);
+        let short = json!({"type": "compaction", "id": "e", "parentId": "d", "summary": "so far"});
+        assert_eq!(items(&short), [compacted("so far")]);
+        for other in [
+            pi("f", None, json!({"role": "system", "content": "rules"})),
+            json!({"type": "custom", "id": "g", "parentId": "f", "customType": "ottiri.leaf"}),
+            json!({"type": "session", "version": 3, "id": "s", "cwd": "/w"}),
+        ] {
+            assert_eq!(items(&other), [], "{other}");
+        }
+    }
+
+    /// The conversation shows the branch that Pi stands on, however it is paged; a move to
+    /// another branch is noticed by who reads along.
+    #[test]
+    fn pi_shows_the_branch_it_is_on() {
+        let say = |id: &str, parent: Option<&str>| {
+            pi(
+                id,
+                parent,
+                json!({"role": "user", "content": format!("m-{id}")}),
+            )
+        };
+        let leaf = |id: &str, parent: &str| json!({"type": "custom", "id": id, "parentId": parent, "customType": "ottiri.leaf"});
+        let mut lines = vec![
+            json!({"type": "session", "version": 3, "id": "s", "cwd": "/w"}),
+            say("a", None),
+            say("b", Some("a")),
+            say("c", Some("b")),
+            // Back to `a`, on from there, and back to the first branch.
+            say("d", Some("a")),
+            say("e", Some("d")),
+        ];
+        let fx = Fixture::new();
+        let shown = |lines: &[Value], limit: usize| {
+            let mut f = File::open(fx.write_jsonl("s.jsonl", lines)).unwrap();
+            let (mut upper, mut back) = (f.metadata().unwrap().len(), Back::Free);
+            let mut all = Vec::new();
+            loop {
+                let pg = page(&mut f, ChatAgent::Pi, 1, upper, limit, back);
+                let texts = pg.items.into_iter().map(|e| match e.item {
+                    ChatItem::User { text, .. } => text,
+                    other => panic!("{other:?}"),
+                });
+                all.splice(0..0, texts.collect::<Vec<_>>());
+                let Some(before) = pg.before else { return all };
+                (upper, back) = (before, pg.back);
+            }
+        };
+        for limit in [1, 2, 50] {
+            assert_eq!(shown(&lines, limit), ["m-a", "m-d", "m-e"]);
+        }
+        let read: u64 = lines.iter().map(|l| l.to_string().len() as u64 + 1).sum();
+        lines.push(leaf("x", "c"));
+        for limit in [1, 2, 50] {
+            assert_eq!(shown(&lines, limit), ["m-a", "m-b", "m-c"]);
+        }
+        // Back to before the first message: a second root.
+        let mut again = lines.clone();
+        again.extend([say("r", None), say("t", Some("r"))]);
+        for limit in [1, 2, 50] {
+            assert_eq!(shown(&again, limit), ["m-r", "m-t"]);
+        }
+        shown(&lines, 50);
+        let mut f = File::open(fx.dir.path().join("s.jsonl")).unwrap();
+        let len = f.metadata().unwrap().len();
+        let fwd = read_forward(&mut f, ChatAgent::Pi, 1, read, len, 50, Some("e".into()));
+        assert!(fwd.fork && fwd.items.is_empty());
+        let on = read_forward(&mut f, ChatAgent::Pi, 1, read, len, 50, Some("c".into()));
+        assert!(!on.fork);
     }
 
     /// An excerpt of a real Codex 0.174.0 rollout: messages only as

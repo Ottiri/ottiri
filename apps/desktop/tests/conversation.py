@@ -1,4 +1,4 @@
-"""The Conversation of real Claude and Codex sessions, with a synthetic home and a model server
+"""The Conversation of real Claude, Codex and Pi sessions, with a synthetic home and a model server
 on this machine. The same session is read and answered in both views, and nothing that was
 written here may be typed twice or into another session.
 """
@@ -111,7 +111,7 @@ class Sessions:
 
 def conversation(desk):
     project, = folders(desk.tmp, 'riverbank')
-    talks = Sessions(desk, project, {'markdown': MARKDOWN, 'detailed summary': '<summary>What-was-kept</summary>'}, {'lookaround': 'echo one; echo two', 'codexmakes': 'touch made-by-codex'})
+    talks = Sessions(desk, project, {'markdown': MARKDOWN, 'detailed summary': '<summary>What-was-kept</summary>'}, {'lookaround with pi': ('ash', {'command': 'echo one; echo two'}), 'lookaround': 'echo one; echo two', 'codexmakes': 'touch made-by-codex'})
     info, kept, until, stands, begin = talks.info, talks.kept, talks.until, talks.stands, talks.begin
     switch, prompts, finished, draft, prompt = talks.switch, talks.prompts, talks.finished, talks.draft, talks.prompt
     file = talks.file
@@ -355,21 +355,51 @@ def conversation(desk):
     desk.shot('sure-again')
     print('PASS: a message in doubt is asked about and never sent again')
 
-    # A shell and Pi have no conversation. The keys belong to the terminal.
+    # Pi takes everything through its extension.
     pi = begin(3)
     time.sleep(5)
     switch()
+    desk.submit('please explain in markdown to pi')
+    finished(pi, 'markdown to pi')
+    time.sleep(1.5)
     desk.shot('pi')
-    desk.submit('hello pi')
-    finished(pi, 'hello pi')
+    desk.submit('lookaround with pi')
+    until(lambda: prompts('lookaround with pi') == 1 and info(pi).get('agentStatus') == 'finished', 'the command of Pi')
+    time.sleep(1.5)
+    desk.shot('pi-tool')
+    desk.submit('slow, pi has to stop')
+    stopped(pi, STOP, 'pi')
+    desk.submit('after the stop of pi')
+    finished(pi, 'after the stop of pi')
+    desk.xd('type', '--delay', 30, '--', '/')
+    time.sleep(1.5)
+    desk.shot('pi-commands')
+    # What this one opens is on Pi's own screen.
+    desk.submit('mcp ')
+    until(lambda: not kept(pi).get('chosen'), 'the Terminal is shown')
+    time.sleep(1.5)
+    desk.shot('pi-mcp')
+    desk.xd('key', 'Escape', 'sleep', '.5')
+    switch()
+    session = info(pi)['spec'].get('sessionId')
+    desk.submit('/new ')
+    until(lambda: info(pi)['spec'].get('sessionId') != session, 'the new session of Pi')
+    desk.submit('the first of the new one')
+    finished(pi, 'the first of the new one')
+    time.sleep(1.5)
+    desk.shot('pi-new')
+    assert not kept(pi).get('replies')
+    print('PASS: Pi is read and answered, stops and starts a new session')
+
+    # A shell has no conversation. The keys belong to the terminal.
     shell = begin(4)
     time.sleep(1)
     switch()
     desk.shot('shell')
     desk.submit(f'touch {project}/from-shell')
     until((project/'from-shell').exists, 'the shell gets the keys')
-    assert not kept(pi) and not kept(shell)
-    print('PASS: Pi and a shell show only the Terminal')
+    assert not kept(shell)
+    print('PASS: a shell shows only the Terminal')
 
     # The Host restarts. Claude continues its session, and so does the Conversation.
     desk.xd('key', *['ctrl+Page_Up'] * 3, 'sleep', '1')

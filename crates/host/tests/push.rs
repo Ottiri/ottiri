@@ -31,7 +31,7 @@ const W: Duration = Duration::from_millis(1000);
 /// Long enough to be sure nothing more comes.
 const QUIET: Duration = Duration::from_millis(1600);
 
-/// Fake `claude` and `codex`: they log their `OTTIRI_*` environment and pid into their working
+/// Fake `claude`, `codex` and `pi`: they log their `OTTIRI_*` environment and pid into their working
 /// directory and wait; `codex` answers every input line with an OSC 9 notification, or with its
 /// own state (`says done`), and `claude` first shows `screen.raw`, if its directory has one.
 fn push_agents() {
@@ -40,6 +40,7 @@ fn push_agents() {
         let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("push-agents");
         fs::create_dir_all(&bin).unwrap();
         for (name, body) in [
+            ("pi", "stty -echo; exec sleep 1000"),
             ("claude", "stty -echo; [ ! -f screen.raw ] || cat screen.raw; exec sleep 1000"),
             (
                 "codex",
@@ -1736,4 +1737,34 @@ fn a_request_is_kept_when_a_later_status_of_its_terminal_is_over() {
     p.event(t, Working);
     p.exactly(2);
     assert_eq!(p.opened(&p.phone)[1].status, PushStatus::AsksAccess);
+}
+
+/// A notification about Pi goes only to an app that can read one. The others go on getting
+/// those of the other agents.
+#[test]
+fn pi_pushes_to_an_app_that_knows_it() {
+    for (caps, knows) in [(&["agent.pi"][..], true), (&[][..], false)] {
+        let mut p = harness();
+        register_access(&p, false, caps).unwrap();
+        let (pi, claude) = (p.open("a", "pi"), p.open("b", "claude"));
+        // That it is ready after its start is no news.
+        p.event(pi, Finished);
+        std::thread::sleep(QUIET);
+        assert!(p.requests().is_empty());
+        p.event(pi, Working);
+        p.event(pi, Finished);
+        if knows {
+            let got = p.exactly(1);
+            let (_, payload) = open(&p.phone, &p.ring_id(), &got[0]);
+            assert_eq!(payload.agent, PushAgent::Pi);
+            assert_eq!(payload.status, PushStatus::Finished);
+            continue;
+        }
+        std::thread::sleep(QUIET);
+        assert!(p.requests().is_empty());
+        p.event(claude, Finished);
+        let got = p.exactly(1);
+        let (_, payload) = open(&p.phone, &p.ring_id(), &got[0]);
+        assert_eq!(payload.agent, PushAgent::Claude);
+    }
 }

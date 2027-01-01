@@ -149,7 +149,7 @@ fn a_phone_is_told_what_its_app_registered_for_and_can_read() {
         push.on_head(1, &ring);
         for ([needs_you, finished, asks_access], reads, restarts) in registers {
             let asked = PushTriggers { needs_you, finished, asks_access };
-            push.register(Some(&me), "opb1.k.AAAA", &seal, asked, reads).unwrap();
+            push.register(Some(&me), "opb1.k.AAAA", &seal, asked, reads, false).unwrap();
             if restarts {
                 push = Push::new(dir.path().join("ring"), cfg());
                 push.on_head(1, &ring);

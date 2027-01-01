@@ -1,4 +1,4 @@
-// Per-launch Pi 1.4+ lifecycle and session reporting, the Ottiri tools and the user's messages
+// Per-launch Pi 1.4+ lifecycle and session reporting, the Ottiri tools and the messages
 // from Ottiri. No prompt, input, output or provider data is read: only session and entry ids and the session file's header. Every report
 // names the session Pi is in, why Pi entered it, a random id of this Pi process and a
 // number that only grows within it (kept on globalThis, so a /reload, which loads this
@@ -13,8 +13,8 @@
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readSync, realpathSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { dirname, extname } from "node:path";
 
 export default function (pi) {
   const version = typeof VERSION === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(VERSION);
@@ -42,28 +42,99 @@ export default function (pi) {
     });
   } catch { /* a Pi without it goes on as before */ }
 
-  // The user's messages from Ottiri: `ottirid inbox` prints each as a line of JSON and gets
-  // its id back once Pi has it.
+  // The messages from Ottiri: `ottirid inbox` prints each as a line of JSON and gets its id
+  // back once Pi has it.
   let inbox;
+  // Only a command's handler may start a session.
+  const NEW = "ottiri-new";
+  try {
+    pi.registerCommand?.(NEW, {
+      description: "Start a new session (used by Ottiri)",
+      handler: async (_args, ctx) => { await ctx.newSession(); },
+    });
+  } catch { /* a Pi without it goes on as before */ }
+  function commands() {
+    try {
+      const line = text => (text ?? "").trim().split("\n")[0].slice(0, 200);
+      return pi.getCommands().filter(it => it.name !== NEW).slice(0, 500)
+        // What an extension's own command does shows only on Pi's screen.
+        .map(it => ({ name: it.name, text: `/${it.name}`, about: line(it.description), in_terminal: it.source === "extension" }));
+    } catch { return []; }
+  }
+  const PICTURES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+  // What the models take. Pi reads a larger one from its path, smaller.
+  const PICTURE_MAX = 3 * 1024 * 1024;
+  function withFiles(text, files) {
+    const pictures = [], paths = [];
+    for (const path of files) {
+      const mimeType = PICTURES[extname(path).toLowerCase()];
+      try {
+        if (!mimeType || statSync(path).size > PICTURE_MAX) throw undefined;
+        pictures.push({ type: "image", data: readFileSync(path).toString("base64"), mimeType });
+      } catch { paths.push(path); }
+    }
+    const all = [text, ...paths].filter(Boolean).join("\n") || "See the picture.";
+    return [{ type: "text", text: all }, ...pictures];
+  }
   // Handed to Pi and not yet seen there. Pi refuses some without a word to us (while it
   // compacts, without a login), so only its own events confirm one.
   let handed = [];
-  function has(text) {
-    const at = handed.findIndex(one => one.text === text);
-    if (at < 0) return;
-    const [one] = handed.splice(at, 1);
+  function confirm(one) {
+    handed = handed.filter(it => it !== one);
     if (inbox === one.child) one.child.stdin.write(`${one.reply}\n`);
+  }
+  function refuse(one) {
+    handed = handed.filter(it => it !== one);
+    if (inbox === one.child) one.child.stdin.write(`!${one.reply}\n`);
+  }
+  function has(text) {
+    const one = handed.find(it => it.text === text);
+    if (one) confirm(one);
+  }
+  function take(one, { text, files = [], command, act }, ctx) {
+    if (act === "stop") { ctx.abort(); return confirm(one); }
+    if (act === "compact") {
+      one.compacts = true;
+      handed = [...handed.slice(-20), one];
+      ctx.compact({
+        ...(text ? { customInstructions: text } : {}),
+        onError: error => {
+          // It began when it is not waiting any more.
+          if (handed.includes(one)) refuse(one);
+          try { ctx.ui.notify(String(error?.message ?? error), "error"); } catch { /* stale */ }
+        },
+      });
+      return;
+    }
+    // Ottiri sees the new session.
+    if (act === "new-session") return pi.sendUserMessage(`/${NEW}`, { expandPromptTemplates: true });
+    if (act) return;
+    const content = files.length ? withFiles(text, files) : text;
+    one.text = files.length ? content[0].text : text;
+    handed = [...handed.slice(-20), one];
+    // Plain text unless Ottiri says that it is a command; while Pi works, its model reads it
+    // at the next step.
+    pi.sendUserMessage(content, {
+      expandPromptTemplates: command === true, ...(ctx.isIdle() ? {} : { deliverAs: "steer" }),
+    });
+    if (!command) return;
+    // An extension's own command runs at once and no event tells of it. The text of the
+    // others changes on its way, which `input` sees before.
+    const name = text.slice(1).split(/\s/)[0];
+    if (pi.getCommands().some(it => it.name === name && it.source === "extension")) confirm(one);
+    else one.expands = true;
   }
   function listen(s) {
     if (s.closed || inbox || !env.OTTIRI_TERMINAL_KEY || s.ctx.hasUI === false) return;
     let child, rest = "";
     try {
-      child = spawn(exe, ["inbox", "--socket", env.OTTIRI_EVENT_SOCKET], {
+      child = spawn(exe, ["inbox", "--socket", env.OTTIRI_EVENT_SOCKET, "--acts"], {
         shell: false, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
       });
     } catch { return; }
     inbox = child;
     child.stdin.on("error", () => {});
+    child.stdin.write(`${JSON.stringify(commands())}\n`);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", data => {
       const lines = (rest + data).split("\n");
@@ -72,12 +143,8 @@ export default function (pi) {
         const now = session;
         if (inbox !== child || !now || now.closed) return;
         try {
-          const { reply, text } = JSON.parse(line);
-          handed = [...handed.slice(-20), { reply, text, child }];
-          // Plain text, never a command; while Pi works, its model reads it at the next step.
-          pi.sendUserMessage(text, {
-            expandPromptTemplates: false, ...(now.ctx.isIdle() ? {} : { deliverAs: "steer" }),
-          });
+          const message = JSON.parse(line);
+          take({ reply: message.reply, child }, message, now.ctx);
         } catch { /* not confirmed: Ottiri says so */ }
       }
     });
@@ -225,7 +292,15 @@ export default function (pi) {
   });
   for (const event of ["before_agent_start", "agent_start", "session_before_compact"]) {
     pi.on(event, async said => {
-      if (event === "before_agent_start") has(said?.prompt);
+      if (event === "session_before_compact") {
+        // Pi makes room first and then goes on with the message it accepted.
+        handed.filter(one => one.compacts || one.seen).forEach(confirm);
+      }
+      if (event === "before_agent_start") {
+        has(said?.prompt);
+        const expanded = handed.find(one => one.expands && one.seen);
+        if (expanded) confirm(expanded);
+      }
       const s = session;
       if (!s || s.closed) return;
       const sent = desire(s, "working");
@@ -234,7 +309,11 @@ export default function (pi) {
     });
   }
   // Into a run that goes on, Pi queues it after this; without one, before_agent_start follows.
-  pi.on("input", said => { if (said?.source === "extension" && said.streamingBehavior) has(said.text); });
+  pi.on("input", said => {
+    if (said?.source !== "extension") return;
+    if (said.streamingBehavior) return has(said.text);
+    for (const one of handed) if (one.text === said.text) one.seen = true;
+  });
   pi.on("message_start", said => {
     const message = said?.message;
     if (message?.role !== "user" || !handed.length) return;

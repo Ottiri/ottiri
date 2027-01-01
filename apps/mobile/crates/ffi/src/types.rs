@@ -643,6 +643,10 @@ pub struct TerminalView {
     /// The agent shows a screen of its own in place of its input: only the Terminal View can
     /// show and close it.
     pub own_screen: bool,
+    /// The session has a Chat View, as far as its Host says.
+    pub talks: bool,
+    /// The agent takes replies from the Chat View.
+    pub takes_replies: bool,
     /// That agent session's id (`has_session`): a past session open in this Terminal is
     /// resumed here instead of in a second agent.
     pub session_id: Option<String>,
@@ -739,6 +743,8 @@ impl From<&TerminalInfo> for TerminalView {
             }),
             input_held: t.input_held,
             own_screen: t.own_screen,
+            talks: t.talks().is_some(),
+            takes_replies: t.talks().is_some_and(|it| it.replies),
             session_id: t.spec.session_id.clone().filter(|s| !s.is_empty()),
             rights: t.rights.as_ref().filter(|r| !r.is_empty()).map(Into::into),
         }
@@ -1526,6 +1532,7 @@ mod terminal_name_tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,
@@ -1736,6 +1743,7 @@ mod tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,

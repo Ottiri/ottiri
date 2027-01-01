@@ -656,6 +656,43 @@ fn reply_reaches_agent_and_shows_in_chat() {
     c.expect_input(&typed("/status "));
 }
 
+/// Nothing is typed for Pi: its extension takes the reply, which is sent once Pi has it.
+#[test]
+fn reply_reaches_pi() {
+    let mut e = env(false);
+    let cwd = e.w.home.project("web");
+    let sid = uuid::Uuid::new_v4().to_string();
+    let id = e.desk.open_session("pi", &cwd, Some(&sid), "pi");
+    let claim = e.w.home.claim_of(&cwd, &id);
+    let mut pi = Desk::surface(e.w.srv.as_ref().unwrap());
+    let mut look = |taken: Vec<uuid::Uuid>, wait: u64| {
+        let op = AgentOp::Inbox {
+            fresh: false,
+            taken,
+            refused: vec![],
+            timeout_s: Some(wait),
+            commands: None,
+        };
+        let caller = Some(claim.clone());
+        pi.request(&ClientMsg::AgentOp { caller, op }).unwrap()
+    };
+    look(vec![], 0);
+    let t = Term {
+        id,
+        agent: "pi",
+        cwd,
+        sid,
+        sent: Mutex::new(0),
+    };
+    e.listed_where(&t, "takes replies", |x| x.takes_replies);
+    let sending = e.send(&t, "make it longer");
+    let got = look(vec![], 20);
+    assert_eq!(got["messages"][0]["text"], "make it longer", "{got}");
+    let reply = got["messages"][0]["reply"].as_str().unwrap();
+    look(vec![reply.parse().unwrap()], 0);
+    assert_eq!(sending.outcome(), Ok(()));
+}
+
 /// A message of an agent that stayed in the input box is told to whoever opens the conversation
 /// later: a person who does not know of it would send it with their own words.
 #[test]

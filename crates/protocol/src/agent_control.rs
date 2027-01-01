@@ -867,11 +867,18 @@ pub enum AgentOp {
     Inbox {
         #[serde(default)]
         taken: Vec<Uuid>,
+        /// Those that Pi refused.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<Uuid>,
         /// The first look of this process: what waited for the one before is not for it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_s: Option<u64>,
+        /// What Pi takes after a `/`. An extension that says it also knows
+        /// [`InboxMessage::act`] and `files`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commands: Option<Vec<crate::msg::AgentCommand>>,
     },
     /// Delete one of them.
     ArtifactDelete { artifact: Uuid },
@@ -964,10 +971,28 @@ pub struct Held {
 /// The longest one [`AgentOp::Inbox`] waits.
 pub const INBOX_WAIT_MAX_S: u64 = 50;
 
+/// What Pi's extension does instead of passing a message on.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum InboxAct {
+    Stop,
+    /// The text says what the summary must keep.
+    Compact,
+    NewSession,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct InboxMessage {
     pub reply: Uuid,
     pub text: String,
+    /// Files on this Host that go with it. Pictures are shown to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// It starts with one of Pi's commands, which runs. Every other text stays text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<InboxAct>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]

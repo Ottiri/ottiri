@@ -28,7 +28,7 @@ use ottiri_core::launch::LaunchSpec;
 use ottiri_core::paths::stays_inside;
 use ottiri_core::sessions::valid_session_id;
 use ottiri_core::sessions::CodexProjectInfo;
-use ottiri_core::{antigravity, claude, codex, cursor, opencode, HostCtx};
+use ottiri_core::{antigravity, claude, codex, cursor, opencode, pi, HostCtx};
 use ottiri_protocol::msg::{ClientMsg, MOBILE_DROP_EXTENSIONS, MOBILE_DROP_MAX_BYTES};
 use serde_json::Value;
 use std::fs;
@@ -116,6 +116,7 @@ pub(crate) const MOBILE_CALLS: &[&str] = &[
     "list_project_session_ids",
     "detect_session_branch",
     "list_codex_projects",
+    "list_pi_projects",
     "list_cursor_projects",
     "list_opencode_projects",
     "list_antigravity_projects",
@@ -131,7 +132,6 @@ pub(crate) const MOBILE_CALLS: &[&str] = &[
 /// client-chosen path (skills, memories, agent contexts) and host probes.
 #[cfg(test)]
 pub(crate) const MOBILE_REFUSED_CALLS: &[&str] = &[
-    "list_pi_projects",
     "get_pi_context",
     "read_text_file",
     "list_dir",
@@ -175,7 +175,7 @@ pub(crate) fn known_project(ctx: &HostCtx, cwd: &str) -> bool {
     };
     let paths = |v: Vec<CodexProjectInfo>| v.into_iter().map(|p| p.path).collect::<Vec<_>>();
     // Claude first, and each agent's history only read if the ones before it missed.
-    let agents: [&dyn Fn() -> Vec<String>; 5] = [
+    let agents: [&dyn Fn() -> Vec<String>; 6] = [
         &|| {
             claude::list_claude_projects(ctx)
                 .into_iter()
@@ -188,6 +188,7 @@ pub(crate) fn known_project(ctx: &HostCtx, cwd: &str) -> bool {
                 .map(|r| r.meta.cwd)
                 .collect()
         },
+        &|| paths(pi::list_pi_projects(ctx)),
         &|| paths(cursor::list_cursor_projects(ctx)),
         &|| paths(opencode::list_opencode_projects(ctx)),
         &|| paths(antigravity::list_antigravity_projects(ctx)),
@@ -201,19 +202,20 @@ pub(crate) fn known_folders(ctx: &HostCtx) -> std::collections::HashSet<String> 
     let claude = claude::list_claude_projects(ctx);
     let mut all: std::collections::HashSet<_> = claude.into_iter().map(|it| it.path).collect();
     all.extend(codex::rollouts(ctx).into_iter().map(|it| it.meta.cwd));
+    all.extend(of(pi::list_pi_projects(ctx)));
     all.extend(of(cursor::list_cursor_projects(ctx)));
     all.extend(of(opencode::list_opencode_projects(ctx)));
     all.extend(of(antigravity::list_antigravity_projects(ctx)));
     all
 }
 
-/// A Mobile's `term.open`: Claude or Codex, run directly, in a known Project, on a session id
+/// A Mobile's `term.open`: Claude, Codex or Pi, run directly, in a known Project, on a session id
 /// that is safe to pass on. `skipPermissions` is allowed (ADR-0004).
 pub(crate) fn check_open(ctx: &HostCtx, spec: &LaunchSpec) -> Result<(), String> {
     if !spec.is_direct_agent() {
         return Err(forbidden("term.open of a shell"));
     }
-    if !matches!(spec.agent.as_deref(), Some("claude" | "codex")) {
+    if !matches!(spec.agent.as_deref(), Some("claude" | "codex" | "pi")) {
         return Err(forbidden(format!(
             "term.open of agent {}",
             spec.agent.as_deref().unwrap_or("(none)")
@@ -409,6 +411,7 @@ fn check_call(ctx: &HostCtx, method: &str, params: &Value) -> Result<(), String>
     match method {
         "list_claude_projects"
         | "list_codex_projects"
+        | "list_pi_projects"
         | "list_cursor_projects"
         | "list_opencode_projects"
         | "list_antigravity_projects"
@@ -880,19 +883,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pi_methods_and_launch_are_refused_to_mobile() {
+    fn pi_context_is_refused_to_mobile() {
         let ctx = HostCtx::with_home("/nonexistent-home", "/tmp");
-        for method in ["list_pi_projects", "get_pi_context"] {
-            assert_eq!(
-                check_call(&ctx, method, &json!({"projectPath":"/work"})),
-                Err(format!("{FORBIDDEN}: call {method}"))
-            );
-        }
-        let pi = LaunchSpec {
-            agent: Some("pi".into()),
-            ..agent("/work")
-        };
-        assert!(check_open(&ctx, &pi).unwrap_err().contains("agent"));
+        let method = "get_pi_context";
+        assert_eq!(
+            check_call(&ctx, method, &json!({"projectPath":"/work"})),
+            Err(format!("{FORBIDDEN}: call {method}"))
+        );
     }
 
     #[test]
@@ -982,11 +979,12 @@ pub(crate) mod tests {
             ),
             Ok(())
         );
+        let pi = LaunchSpec {
+            agent: Some("pi".into()),
+            ..ok.clone()
+        };
+        assert_eq!(check_open(&ctx, &pi), Ok(()));
         for s in [
-            LaunchSpec {
-                agent: Some("pi".into()),
-                ..ok.clone()
-            },
             LaunchSpec {
                 agent: Some("cursor".into()),
                 ..ok.clone()

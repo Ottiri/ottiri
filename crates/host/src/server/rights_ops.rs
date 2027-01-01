@@ -8,6 +8,7 @@
 //! is logged in one audit line without the text, names or reasons it carries. [`authorize`]
 //! is the whole table of who may do what.
 
+use super::inbox::Letter;
 use super::outbox::Outbox;
 use super::registry::{now_ms, Daemon, Registry, SaveError};
 use super::rights::{self, is_agent};
@@ -16,6 +17,7 @@ use super::role::{self, Role};
 use super::terminal::{self, Terminal};
 use super::ConnId;
 use ottiri_core::launch::LaunchSpec;
+use ottiri_protocol::agent_control::InboxAct;
 use ottiri_protocol::agent_control::{
     AgentCommand, AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender,
     ChosenProject, Closed, ErrorCode, Grantor, HasRole, Held, InProject, LinkView, Named, Opened,
@@ -136,6 +138,8 @@ pub(crate) struct SendRecord {
     pub run: u64,
     /// Once its Enter was written: the target's run and its `statusAtMs` right after.
     pub typed: Option<(u64, u64)>,
+    /// The target's status as Pi was handed it, and when that was stamped.
+    pub handed: Option<(Option<AgentStatus>, u64)>,
     pub at: Instant,
     /// What it is remembered by once typed (`super::attribution`); taken at its Enter.
     pub mark: Option<super::attribution::Typed>,
@@ -405,6 +409,30 @@ impl AgentOps {
         });
         self.waits.notify();
         mark
+    }
+
+    /// Pi was handed message `reply`. What it is remembered by, as [`Self::typed`].
+    fn handed(
+        &self,
+        reply: Uuid,
+        status: (Option<AgentStatus>, u64),
+    ) -> Option<super::attribution::Typed> {
+        let mut sends = self.sends.lock().unwrap();
+        let r = sends.get_mut(&reply)?;
+        r.handed = Some(status);
+        r.mark.take()
+    }
+
+    /// Pi has message `reply`, and its status is stamped `at_ms` now. A run that went on when
+    /// it was handed over may have ended before: its end is not the answer. When Pi was idle
+    /// the answer can be there already, so what counts is how it stood then.
+    fn accepted(&self, reply: Uuid, run: u64, at_ms: u64) {
+        let handed = self.send_record(reply).and_then(|r| r.handed);
+        let at = match handed {
+            Some((status, at)) if status != Some(AgentStatus::Working) => at,
+            _ => at_ms,
+        };
+        self.typed(reply, run, at);
     }
 
     /// The sender of message `reply`, if it is one of the surface's.
@@ -1061,9 +1089,11 @@ impl Ops<'_> {
             ),
             AgentOp::Inbox {
                 taken,
+                refused,
                 fresh,
                 timeout_s,
-            } => self.inbox(&taken, fresh, timeout_s),
+                commands,
+            } => self.inbox(&taken, &refused, fresh, timeout_s, commands),
             AgentOp::ArtifactList => super::artifacts::of(self.d, self.me().map(|t| &**t)),
             AgentOp::ArtifactDelete { artifact } => {
                 super::artifacts::delete(self.d, self.me().map(|t| &**t), artifact)
@@ -1224,12 +1254,21 @@ impl Ops<'_> {
     fn inbox(
         &self,
         taken: &[Uuid],
+        refused: &[Uuid],
         mut fresh: bool,
         timeout_s: Option<u64>,
+        commands: Option<Vec<ottiri_protocol::msg::AgentCommand>>,
     ) -> Result<Value, AgentError> {
         use ottiri_protocol::agent_control::{InboxMessages, INBOX_WAIT_MAX_S};
-        let me = self.me().filter(|t| t.spec().direct_agent() == Some("pi"));
-        let me = me.ok_or_else(|| err(ErrorCode::NotAgent, "only a Pi Terminal has an inbox"))?;
+        let me = self
+            .me()
+            .filter(|t| ottiri_core::chat::inbox_agent(&t.spec()).is_some());
+        let me = me.ok_or_else(|| err(ErrorCode::NotAgent, "this Terminal has no inbox"))?;
+        self.d.inbox.offers(me.id, commands);
+        for (reply, state) in self.d.inbox.refused(me.id, refused, Instant::now()) {
+            super::replies::tell(self.d, me.id, reply, &state);
+            self.d.agent_ops.waits.notify();
+        }
         let wait = timeout_s.unwrap_or(INBOX_WAIT_MAX_S).min(INBOX_WAIT_MAX_S);
         let until = Instant::now() + Duration::from_secs(wait);
         let waits = &self.d.agent_ops.waits;
@@ -1247,21 +1286,95 @@ impl Ops<'_> {
             if self.cancel.load(Ordering::SeqCst) {
                 return to_value(InboxMessages::default());
             }
-            let looked = self.d.inbox.look(
-                me.id,
-                me.run,
-                taken.take(),
-                std::mem::take(&mut fresh),
-                Instant::now(),
-            );
+            let looked = self.hand_out(me, taken.take(), std::mem::take(&mut fresh));
             for (reply, state) in &looked.1 {
+                if *state == ReplyState::Sent {
+                    let at = me.info().status_at_ms.unwrap_or(0);
+                    self.d.agent_ops.accepted(*reply, me.run, at);
+                }
                 super::replies::tell(self.d, me.id, *reply, state);
+            }
+            if !looked.1.is_empty() {
+                waits.notify();
             }
             if !looked.0.is_empty() || Instant::now() >= until {
                 return to_value(InboxMessages { messages: looked.0 });
             }
             waits.sleep(gen, until.min(Instant::now() + Duration::from_secs(1)));
         }
+    }
+
+    /// What waits for Pi Terminal `me`, each message only while its sender still may: checked
+    /// and handed out with the fence held, as a typed message is (`super::rights_fence`).
+    fn hand_out(
+        &self,
+        me: &Arc<Terminal>,
+        taken: Option<&[Uuid]>,
+        fresh: bool,
+    ) -> (
+        Vec<ottiri_protocol::agent_control::InboxMessage>,
+        Vec<super::inbox::Change>,
+    ) {
+        let fence = &self.d.agent_ops.fence;
+        let guards = self.d.inbox.guards(me.id);
+        let (mut may, mut sessions) = (HashMap::new(), Vec::new());
+        let mut held;
+        let mut tries = 0;
+        loop {
+            let resolved: Vec<_> = {
+                let reg = self.d.reg.lock().unwrap();
+                let all = guards.iter().map(|(_, g)| g.resolve(fence, &reg));
+                all.collect()
+            };
+            held = fence.read();
+            let mut moved = false;
+            for ((reply, guard), records) in guards.iter().zip(&resolved) {
+                let allowed = match guard.enter_session() {
+                    Ok(session) => {
+                        sessions.push(session);
+                        let between =
+                            guard.between.is_none() || guard.between == me.between_turns();
+                        guard.allows(fence, records, me).map(|ok| ok && between)
+                    }
+                    Err(()) => Ok(false),
+                };
+                match allowed {
+                    Ok(allowed) => _ = may.insert(*reply, allowed),
+                    Err(_) => moved = true,
+                }
+            }
+            tries += 1;
+            if !moved || tries == 16 {
+                break;
+            }
+            drop(held);
+            may.clear();
+            sessions.clear();
+        }
+        for (reply, status_at) in self.d.inbox.turns(me.id) {
+            may.insert(reply, me.in_turn(status_at).is_ok());
+        }
+        let info = me.info();
+        let status = (info.agent_status, info.status_at_ms.unwrap_or(0));
+        let looked = self
+            .d
+            .inbox
+            .look(me.id, me.run, taken, fresh, &may, Instant::now());
+        // Where the conversation ends now: the message's entry comes after.
+        let marks: Vec<_> = looked
+            .0
+            .iter()
+            .filter_map(|m| self.d.agent_ops.handed(m.reply, status)?.at_enter())
+            .collect();
+        drop(sessions);
+        drop(held);
+        let session = ottiri_core::chat::stream_session(&info.spec);
+        for mark in marks {
+            let now = now_ms();
+            self.d.attribution.typed(me.id, mark, session, now);
+            self.d.last_lines.request(me.id);
+        }
+        looked
     }
 
     fn rights(&mut self, of: Option<TerminalArg>) -> Result<Value, AgentError> {
@@ -2069,7 +2182,7 @@ impl Ops<'_> {
         if info.input_held || info.own_screen {
             return busy("has unsent text or a screen of its own open in its Terminal");
         }
-        if self.d.replies.waiting(t.id) > 0 {
+        if self.d.replies.waiting(t.id) > 0 || self.d.inbox.waiting(t.id) {
             return busy("has a message waiting for it: wait until that is answered");
         }
         // No status shows that an agent compacts. One that never says how it ended does not
@@ -2104,10 +2217,11 @@ impl Ops<'_> {
             .map_err(|e| err(ErrorCode::Failed, e.to_string()))?;
         let until = Instant::now() + COMMAND_WAIT;
         loop {
-            let states = self.d.replies.status(t.id, &[reply]);
+            let states = super::inbox::states(self.d, t.id, &[reply]);
             let mut state = states.into_iter().next().map(|s| s.state);
             if state == Some(ReplyState::Queued) && Instant::now() >= until {
-                state = Some(self.d.replies.cancel(t.id, reply));
+                let pi = self.d.inbox.cancel(t.id, reply);
+                state = Some(pi.unwrap_or_else(|| self.d.replies.cancel(t.id, reply)));
             }
             let state = match state {
                 Some(ReplyState::Queued | ReplyState::Typing) => {
@@ -2128,9 +2242,13 @@ impl Ops<'_> {
                             ErrorCode::Busy,
                             "began a turn: wait until it has finished it",
                         ),
+                        _ if agent == Some(ottiri_core::chat::ChatAgent::Pi) => (
+                            ErrorCode::Busy,
+                            "refused it, as Pi does while its conversation is too short to compact",
+                        ),
                         _ => (ErrorCode::Busy, "does not show a free input box"),
                     };
-                    return Err(err(code, format!("{} {why}: nothing was typed", t.id)));
+                    return Err(err(code, format!("{} {why}: nothing was changed", t.id)));
                 }
                 Some(ReplyState::Unconfirmed) => SendState::Unconfirmed,
                 // Forgotten with its Terminal, which closed before anything was typed.
@@ -2141,7 +2259,7 @@ impl Ops<'_> {
             };
             sent["state"] = to_value(state)?;
             if state == SendState::Unconfirmed {
-                sent["leftInInput"] = true.into();
+                sent["leftInInput"] = ottiri_core::chat::typed_agent(&spec).is_some().into();
             }
             return Ok(sent);
         }
@@ -2170,7 +2288,8 @@ impl Ops<'_> {
             &full,
             from.clone(),
             ottiri_core::chat::stream_session(&spec).map(str::to_string),
-            ottiri_core::chat::session_file_within(&self.d.ctx, &spec, 100_000),
+            ottiri_core::chat::session_file_within(&self.d.ctx, &spec, 100_000)
+                .or_else(|| ottiri_core::chat::coming_file(&self.d.ctx, &spec)),
         );
         let reply = mint_reply(self.d.agent_ops.run_tag(), |b| {
             self.d.attribution.reply_mac(b)
@@ -2184,12 +2303,14 @@ impl Ops<'_> {
             reply: Some(reply),
             between: command.as_ref().map(|c| c.mark),
         };
+        let given = command.as_ref().map(|c| c.command);
         self.d.agent_ops.record_send(
             reply,
             SendRecord {
                 target: t.id,
                 run,
                 typed: None,
+                handed: None,
                 at: Instant::now(),
                 mark: Some(mark),
                 from: Some(from),
@@ -2201,7 +2322,7 @@ impl Ops<'_> {
         let agent = ottiri_core::chat::chat_agent(&spec);
         let make = || -> Result<super::replies::Payload, String> {
             let text = ottiri_protocol::msg::submit_reply(&full, 0).map_err(|e| e.to_string())?;
-            let typing = terminal::Typing::reply(&[], text.as_deref()).guarded(check);
+            let typing = terminal::Typing::reply(&[], text.as_deref()).guarded(check.clone());
             Ok(super::replies::Payload {
                 typing,
                 handled: None,
@@ -2209,15 +2330,35 @@ impl Ops<'_> {
                 expect: super::replies::Expect::of(text.as_deref(), 0, agent),
             })
         };
-        let (tx, rx) = mpsc::channel();
-        self.d
-            .replies
-            .submit(self.d, t, reply, mobile, make, move |r| {
-                let _ = tx.send(r);
+        let r = if agent.is_some_and(|a| a.takes() == ottiri_core::chat::Takes::Inbox) {
+            let text = ottiri_protocol::msg::submit_reply(&full, 0).map_err(|e| e.to_string());
+            let taken = text.and_then(|text| {
+                let text = text.unwrap_or_default();
+                let mut letter = match given {
+                    Some(AgentCommand::Compact) => {
+                        let keep = text.strip_prefix("/compact").unwrap_or_default();
+                        Letter::act(InboxAct::Compact, keep)
+                    }
+                    Some(AgentCommand::NewSession) => Letter::act(InboxAct::NewSession, ""),
+                    None => Letter::text(text),
+                };
+                letter.guard = Some(check.clone());
+                self.d
+                    .inbox
+                    .submit(t.id, run, reply, letter, Instant::now())
             });
-        let r = rx
-            .recv()
-            .map_err(|_| err(ErrorCode::Failed, "the message was not admitted"));
+            self.d.agent_ops.waits.notify();
+            Ok(taken)
+        } else {
+            let (tx, rx) = mpsc::channel();
+            self.d
+                .replies
+                .submit(self.d, t, reply, mobile, make, move |r| {
+                    let _ = tx.send(r);
+                });
+            rx.recv()
+                .map_err(|_| err(ErrorCode::Failed, "the message was not admitted"))
+        };
         let state = match r.and_then(|r| {
             r.map_err(|e| {
                 let code = match e.as_str() {
@@ -2890,7 +3031,7 @@ fn sender(caller: &Caller) -> super::rights_fence::Sender {
     }
 }
 
-/// Whether a Terminal takes messages from the surface: Claude Code and Codex, run directly.
+/// Whether a Terminal takes messages from the surface: Claude Code, Codex and Pi, run directly.
 fn check_takes_messages(t: &Terminal, spec: &LaunchSpec) -> Result<(), AgentError> {
     if !is_agent(spec) {
         return Err(err(
@@ -2908,7 +3049,7 @@ fn check_takes_messages(t: &Terminal, spec: &LaunchSpec) -> Result<(), AgentErro
         return Err(err(
             ErrorCode::UnsupportedAgent,
             format!(
-                "{agent}{how} does not take messages from Ottiri yet (Claude Code and Codex do)"
+                "{agent}{how} does not take messages from Ottiri yet (Claude Code, Codex and Pi do)"
             ),
         ));
     }
@@ -2937,18 +3078,17 @@ fn command_text(
             ),
         ));
     }
-    let claude = agent == Some(ChatAgent::Claude);
-    if !keep.is_empty() && !(claude && command == AgentCommand::Compact) {
+    let keeps = agent.is_some_and(ChatAgent::keeps);
+    if !keep.is_empty() && !(keeps && command == AgentCommand::Compact) {
         return Err(err(
             ErrorCode::BadRequest,
-            "keep works only with compact, and only for Claude Code",
+            "keep works only with compact, and only for Claude Code and Pi",
         ));
     }
     Ok(match command {
         AgentCommand::Compact if keep.is_empty() => "/compact".into(),
         AgentCommand::Compact => format!("/compact {keep}"),
-        AgentCommand::NewSession if claude => "/clear".into(),
-        AgentCommand::NewSession => "/new".into(),
+        AgentCommand::NewSession => agent.map_or("/new", ChatAgent::new_session).into(),
     })
 }
 

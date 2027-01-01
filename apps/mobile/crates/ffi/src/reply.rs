@@ -63,9 +63,6 @@ pub(crate) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// The name a photo is saved under on the Host (the Daemon makes the file name unique).
 const PHOTO_NAME: &str = "photo.jpg";
 
-/// The agents a reply can go to (the ones with a Chat View).
-const REPLY_AGENTS: [&str; 2] = ["claude", "codex"];
-
 /// The Daemon's refusals that are not constants of ottiri-protocol (ottiri-host `terminal.rs`).
 const EXITED: &str = "terminal has exited";
 const BACKLOG_FULL: &str = "input backlog full";
@@ -92,15 +89,11 @@ fn invalid(e: SubmitTextError) -> FfiError {
 }
 
 /// The Host's session is still number `epoch`, and its current list has Terminal `id` as a
-/// running Claude Code or Codex Terminal that neither needs you nor shows a Permission
-/// Prompt. Checked under the lock that captures the session's channel.
+/// running Terminal whose agent takes replies, as the Host says, and that neither needs you
+/// nor shows a Permission Prompt. Checked under the lock that captures the session's channel.
 fn fence(host: &crate::hosts::Host, epoch: u64, id: &str) -> Result<(), FfiError> {
     let t = request::fence_terminal(host, epoch, id)?;
-    let agent_ok = t
-        .agent
-        .as_deref()
-        .is_some_and(|a| REPLY_AGENTS.contains(&a));
-    if t.exit_code.is_some() || !agent_ok {
+    if t.exit_code.is_some() || !t.takes_replies {
         return Err(FfiError::Stale {
             reason: "terminal".into(),
         });

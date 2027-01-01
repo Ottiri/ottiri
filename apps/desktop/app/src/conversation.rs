@@ -1006,6 +1006,7 @@ mod tests {
                 name: name.into(),
                 text: format!("/{name}"),
                 about: String::new(),
+                in_terminal: false,
             })
             .into();
         let found = |typed| -> Vec<&str> {

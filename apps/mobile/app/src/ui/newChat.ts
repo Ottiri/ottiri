@@ -8,8 +8,10 @@ import { daemonText } from './daemonText';
 
 /** The Daemon's limit on a first message (ottiri-protocol FIRST_MESSAGE_MAX_BYTES). */
 export const FIRST_MESSAGE_MAX_BYTES = 16 * 1024;
-/** The agents a new chat can run, in the order offered. */
-export const NEW_CHAT_AGENTS = ['claude', 'codex'] as const;
+/** The agents a new chat on `host` can run, in the order offered. */
+export function newChatAgents(host: Host | undefined): string[] {
+  return ['claude', 'codex', ...(host?.features?.pi ? ['pi'] : [])];
+}
 
 export interface HostChoice {
   host: Host;
@@ -53,8 +55,9 @@ export function projectFolder(host: Host | undefined, project: string, list: Pro
 }
 
 /** The agent that used the Project most recently; Claude Code when none did. */
-export function defaultAgent(project: ProjectChoice | undefined): string {
-  const a = project?.agents.find((x) => (NEW_CHAT_AGENTS as readonly string[]).includes(x));
+export function defaultAgent(project: ProjectChoice | undefined, host?: Host): string {
+  const agents = newChatAgents(host);
+  const a = project?.agents.find((x) => agents.includes(x));
   return a ?? 'claude';
 }
 

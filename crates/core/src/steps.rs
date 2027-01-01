@@ -61,13 +61,14 @@ fn read(name: &str, input: &Value) -> Told {
         path => path,
     };
     match name {
-        "Bash" | "PowerShell" | "exec_command" | "shell" | "shell_command" => {
+        "Bash" | "PowerShell" | "exec_command" | "shell" | "shell_command" | "bash"
+        | "powershell" => {
             let Some(cmd) = command(input) else {
                 return told(Other, name);
             };
             let mut t = match name {
                 // Its words follow other rules.
-                "PowerShell" => step(Run, cmd.trim()),
+                "PowerShell" | "powershell" => step(Run, cmd.trim()),
                 _ => by_command(&cmd),
             };
             t.about = Some(match text("description") {
@@ -84,7 +85,7 @@ fn read(name: &str, input: &Value) -> Told {
             Some(patch) => patched(patch),
             None => told(Edit, ""),
         },
-        "Read" | "NotebookRead" | "view_image" => told(
+        "Read" | "NotebookRead" | "view_image" | "read" | "ls" => told(
             Read,
             match file() {
                 "" => text("path"),
@@ -104,13 +105,32 @@ fn read(name: &str, input: &Value) -> Told {
                 .collect();
             changed(file(), &edits)
         }
+        // Pi's.
+        "edit" => {
+            let edits: Vec<_> = input["edits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    let text = |k: &str| e[k].as_str().unwrap_or_default();
+                    (text("oldText"), text("newText"))
+                })
+                .collect();
+            changed(text("path"), &edits)
+        }
+        "write" => {
+            let mut t = changed(text("path"), &[("", text("content"))]);
+            t.step.kind = Write;
+            t
+        }
+        "codemode" => told(Run, "a script"),
         "NotebookEdit" => changed(file(), &[("", text("new_source"))]),
         "Write" => {
             let mut t = changed(file(), &[("", text("content"))]);
             t.step.kind = Write;
             t
         }
-        "Grep" | "Glob" => told(Search, text("pattern")),
+        "Grep" | "Glob" | "grep" | "find" => told(Search, text("pattern")),
         "WebFetch" => told(Web, text("url")),
         "WebSearch" | "web_search" => told(WebSearch, text("query")),
         "Task" | "Agent" | "spawn_agent" => told(

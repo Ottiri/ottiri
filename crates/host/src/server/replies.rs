@@ -1916,7 +1916,10 @@ pub(crate) fn tell(d: &Daemon, terminal: Uuid, reply: Uuid, state: &ReplyState) 
     let sender = d.agent_ops.sender_of(reply);
     let reg = d.reg.lock().unwrap();
     let from = sender.map(|s| super::rights_mobile::Shown::of(&reg).sender(&s));
-    let left_in_input = from.is_some() && *state == ReplyState::Unconfirmed;
+    let typed = |t: &Arc<Terminal>| ottiri_core::chat::typed_agent(&t.spec()).is_some();
+    let left_in_input = from.is_some()
+        && *state == ReplyState::Unconfirmed
+        && reg.terminals.get(&terminal).is_some_and(typed);
     let Some(f) = super::registry::frame(&ottiri_protocol::msg::ServerMsg::TermSubmitState {
         terminal,
         reply,

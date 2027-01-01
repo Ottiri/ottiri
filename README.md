@@ -60,7 +60,7 @@ New versions appear in **Settings**, **Computers**. More help is on [ottiri.com/
 - The **Ring** is the group of your machines and phones. They prove to each other who they are.
 - The **Relay** connects devices that cannot reach each other directly. It cannot read what it carries.
 
-The [glossary](docs/CONTEXT.md) explains the other words, and the [decision records](docs/adr) explain why things are as they are.
+The [glossary](docs/CONTEXT.md) explains the other words, and the [decision records](docs/adr) explain why things are as they are. [Adding an agent](docs/adding-an-agent.md) says how another agent gets a Conversation.
 
 ## What is where
 

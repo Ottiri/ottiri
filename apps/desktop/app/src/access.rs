@@ -372,7 +372,8 @@ fn inbound(world: &World, target: &Key) -> Vec<Shown> {
     links.collect()
 }
 
-fn link_row(world: &World, base: &str, kind: &str, link: &Shown) -> Row {
+/// `agent`: what the target of the Link runs.
+fn link_row(world: &World, base: &str, kind: &str, link: &Shown, agent: Option<&str>) -> Row {
     let by = world.by(base, &link.by);
     let known = link.place.is_some();
     Row {
@@ -386,7 +387,8 @@ fn link_row(world: &World, base: &str, kind: &str, link: &Shown) -> Row {
             None => format!("On a Host this window does not know · {by}"),
         },
         warning: link.warning.unwrap_or_default().into(),
-        check: if known {
+        // Pi asks no permission.
+        check: if known && agent != Some("pi") {
             "May answer permission prompts".into()
         } else {
             String::new()
@@ -558,7 +560,8 @@ fn team(world: &World, key: &Key) -> Vec<Row> {
                 true => Some("Its Host is not in your Ring"),
                 false => (!knows(&other)).then_some("Update its Host first"),
             };
-            let pi = (agent == Some("pi")).then_some("Cannot receive messages yet");
+            let pi = agent == Some("pi") && !world.can(&other.0, &[cap::AGENT_PI]);
+            let pi = pi.then_some("Update its Host first");
             let role = world.work.role(info);
             let role = role.map(|it| format!("{} · ", text(&it.name)));
             rows.push(Row {
@@ -609,7 +612,11 @@ pub fn rows(
          their new sessions.",
     ));
     let links = outbound(world, key);
-    rows.extend(links.iter().map(|link| link_row(world, &key.0, "to", link)));
+    rows.extend(links.iter().map(|link| {
+        let target = link.place.as_ref().and_then(|key| world.info(key));
+        let agent = target.and_then(|info| info.spec.direct_agent());
+        link_row(world, &key.0, "to", link, agent)
+    }));
     rows.push(Row {
         id: "add".into(),
         first: "Add Link…",
@@ -623,10 +630,11 @@ pub fn rows(
             "These agents may message this one, read its conversation, compact it and start its \
              new session. So may agents with Control.",
         ));
+        let agent = world.info(key).and_then(|info| info.spec.direct_agent());
         rows.extend(
             links
                 .iter()
-                .map(|link| link_row(world, &key.0, "from", link)),
+                .map(|link| link_row(world, &key.0, "from", link, agent)),
         );
     }
     let me = world.abroad(key);

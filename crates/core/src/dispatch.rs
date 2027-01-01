@@ -159,6 +159,9 @@ struct ProjectSessions {
     cwd: String,
     limit: Option<u32>,
     before: Option<ottiri_protocol::msg::PastSessionsCursor>,
+    /// The caller also knows sessions of Pi.
+    #[serde(default)]
+    pi: bool,
 }
 
 #[derive(Deserialize)]
@@ -351,11 +354,12 @@ pub fn dispatch(ctx: &HostCtx, method: &str, params: Value) -> Result<Value, Str
         "get_codex_usage" => out(codex::get_codex_usage(ctx)),
         "get_project_sessions" => {
             let a: ProjectSessions = p.parse()?;
-            out(sessions::project_sessions(
+            out(crate::past::project_sessions_with(
                 ctx,
                 &a.cwd,
                 a.limit,
                 a.before.as_ref(),
+                a.pi,
             ))
         }
         "file_stat" => {

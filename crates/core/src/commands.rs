@@ -103,7 +103,12 @@ impl Found {
             && self.names.insert(text.clone())
         {
             let name = text.trim_start_matches(['/', '$']).to_string();
-            self.list.push(AgentCommand { name, text, about });
+            self.list.push(AgentCommand {
+                name,
+                text,
+                about,
+                in_terminal: false,
+            });
         }
     }
 

@@ -7,18 +7,18 @@ use serde_json::json;
 
 proptest! {
     #![proptest_config(few(64))]
-    /// Bug: a session kept the title "Session <id>" for good. It gets its real one as soon as the
+    /// Bug: a session kept the title "Session <id>" or "New chat" for good. It gets its real one as soon as the
     /// session has it, but never over a title that says something, and never over a name.
     #[test]
     fn only_a_title_that_says_nothing_is_replaced(
-        had in prop::sample::select(vec![0usize, 0, 0, 1, 2, 3]), named: bool, spoken in prop::bool::weighted(0.8), codex: bool,
+        had in prop::sample::select(vec![0usize, 1, 2, 3, 4, 5]), named: bool, spoken in prop::bool::weighted(0.8), codex: bool,
         broken in prop::bool::weighted(0.2), frozen in prop::bool::weighted(0.25),
     ) {
         let b = bench();
         let sid = "0198a000-0000-7000-8000-000000000001";
         let t = list(&b.d, id(0), agent(if codex { "codex" } else { "claude" }, Some(sid)));
         let own = ottiri_core::last_line::fallback_title(sid);
-        let title = [Some(own.clone()), Some("Session other".into()), Some("My plan".into()), None][had].clone();
+        let title = [Some(own.clone()), Some("New chat".into()), Some("New Chat".into()), Some("Session other".into()), Some("My plan".into()), None][had].clone();
         let mut meta = serde_json::Map::new();
         if let Some(title) = &title { meta.insert("title".into(), json!(title)); }
         if named { meta.insert("customTitle".into(), json!("Name")); }
@@ -41,7 +41,7 @@ proptest! {
         prop_assert!(lines.inner.daemon.set(Arc::downgrade(&b.d)).is_ok());
         lines.inner.read(t.id);
         let now = t.info().meta;
-        if had == 0 && spoken && !broken && !frozen {
+        if had < 3 && spoken && !broken && !frozen {
             prop_assert_eq!(now["title"].as_str(), Some("Fix the tests"));
             meta.insert("title".into(), json!("Fix the tests"));
         }

@@ -2,6 +2,7 @@
 //! its role in the introduction of the MCP server (`crate::mcp::team`); nothing there reaches an
 //! agent that runs already, so this types a line for it, as soon as its input is free.
 
+use super::inbox::Letter;
 use super::registry::Daemon;
 use super::terminal::{self, Terminal};
 use ottiri_protocol::agent_control::NOTE;
@@ -101,8 +102,10 @@ enum End {
 fn deliver(d: Arc<Daemon>, t: &Arc<Terminal>, role: &Option<Role>) -> End {
     let text = line(role.as_ref());
     let (reply, spec) = (Uuid::new_v4(), t.spec());
-    if spec.direct_agent() == Some("pi") {
-        let taken = d.inbox.submit(t.id, t.run, reply, text, Instant::now());
+    if ottiri_core::chat::inbox_agent(&spec).is_some() {
+        let taken = d
+            .inbox
+            .submit(t.id, t.run, reply, Letter::text(text), Instant::now());
         d.agent_ops.waits.notify();
         return match taken.is_ok() {
             true => End::Done,

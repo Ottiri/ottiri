@@ -76,6 +76,8 @@ class Model(BaseHTTPRequestHandler):
         if tools:
             Model.asked = data.decode()
             Model.prompts.append(text)
+        # A session is named after what it was first asked: that is not a word for the model.
+        text = re.sub(r'(From Ottiri Terminal) "[^"\n]*"', r'\1', text)
         Model.images += any(block.get('type') == 'image' for block in blocks if isinstance(block, dict))
         if 'slow' in text and tools:
             time.sleep(5)
@@ -219,7 +221,9 @@ trust_level = "trusted"
     (home/'.pi/agent').mkdir(parents=True)
     (home/'.pi/agent/models.json').write_text(json.dumps({'providers': {'mock': {
         'baseUrl': url, 'api': 'anthropic-messages', 'apiKey': 'mock', 'models': [{'id': 'mock'}]}}}))
-    (home/'.pi/agent/settings.json').write_text(json.dumps({'defaultProvider': 'mock', 'defaultModel': 'mock'}))
+    (home/'.pi/agent/settings.json').write_text(json.dumps({'defaultProvider': 'mock', 'defaultModel': 'mock',
+                                                                  # A short conversation can be compacted, a very short one not.
+                                                                  'compaction': {'keepRecentTokens': 200}}))
     return {'ANTHROPIC_BASE_URL': url, 'ANTHROPIC_API_KEY': key, 'DISABLE_AUTOUPDATER': '1',
             'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'PI_OFFLINE': '1',
             # On Windows it asks the system for the home and not the environment.

@@ -214,6 +214,10 @@ export interface Terminal {
   inputHeld?: boolean;
   /** The agent shows a screen of its own in place of its input: only the Terminal View has it. */
   ownScreen?: boolean;
+  /** It has a Chat View, as far as its Host says. */
+  talks?: boolean;
+  /** Its agent takes replies from the Chat View. */
+  takesReplies?: boolean;
   /** That agent session's id: a past session open here is opened, not resumed again. */
   sessionId?: string;
   /** Its rights (Links, Control, access requests), as its Host shows them; absent: none. */
@@ -305,6 +309,8 @@ export interface HostFeatures {
   projects?: boolean;
   /** Its agents can have a role (`roles`). */
   roles?: boolean;
+  /** Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. */
+  pi?: boolean;
 }
 
 /** A skill or an own command that an agent offers. */

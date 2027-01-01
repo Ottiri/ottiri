@@ -4,6 +4,7 @@
 
 use super::agent;
 use super::calls::spawn_call;
+use super::inbox::Letter;
 use super::outbox::{writer_loop, Outbox, PaceCfg};
 use super::prompt_cell::InputCarry;
 use super::registry::SaveError;
@@ -14,11 +15,12 @@ use super::role::{self, Role};
 use super::terminal::{self, SessionHold, Terminal};
 use super::transport::Stream;
 use super::{ConnId, TestPoint};
+use ottiri_protocol::agent_control::InboxAct;
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{
     decode_inbound, encode_res, submit_reply, ClientMsg, DecodeError, Hello, Inbound, OpenReply,
     OpenSpec, ReplyState, ReplyStatusEntry, ServerMsg, SubmitAccepted, SESSION_CLOSING,
-    SESSION_OPEN, SUBMIT_STATUS_MAX, SUBMIT_STATUS_TOO_MANY, SUBMIT_UNSUPPORTED,
+    SESSION_OPEN, STOP_NOT_NOW, SUBMIT_STATUS_MAX, SUBMIT_STATUS_TOO_MANY, SUBMIT_UNSUPPORTED,
 };
 use ottiri_protocol::negotiate::negotiate;
 use ottiri_protocol::ring::Member;
@@ -33,6 +35,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// How long a `term.stop` waits for an agent that takes it from its inbox.
+const STOP_WAIT: Duration = Duration::from_secs(7);
 
 pub(crate) fn reply(ob: &Outbox, id: Option<u64>, r: Result<Value, String>) {
     if let Some(id) = id {
@@ -102,6 +107,7 @@ struct Conn {
     peer_pid: Option<u32>,
     /// A Mobile whose hello lists `push.asks-access`: its app reads that push status.
     reads_asks_access: bool,
+    reads_pi: bool,
     /// A Mobile that negotiated `term.rights.mobile` (offered here, listed in its hello):
     /// only then may it change rights.
     rights_mobile: bool,
@@ -380,6 +386,10 @@ pub(crate) fn handle_from(
             .capabilities
             .iter()
             .any(|c| c == ottiri_protocol::cap::PUSH_ASKS_ACCESS);
+    let reads_pi = theirs
+        .capabilities
+        .iter()
+        .any(|c| c == ottiri_protocol::cap::AGENT_PI);
     let rights_mobile = role == Role::Mobile
         && offered(&d.cfg, ottiri_protocol::cap::TERM_RIGHTS_MOBILE)
         && theirs
@@ -392,6 +402,7 @@ pub(crate) fn handle_from(
         role,
         peer,
         reads_asks_access,
+        reads_pi,
         rights_mobile,
         ingress,
         ob: ob.clone(),
@@ -538,18 +549,67 @@ impl Conn {
         text: &str,
         files: &[String],
     ) -> Result<Value, String> {
+        let accepted =
+            |state| serde_json::to_value(SubmitAccepted { state }).map_err(|e| e.to_string());
+        // A known id is answered whatever it carries, also after Pi has ended.
+        if let Some(state) = self.d.inbox.state(t.id, rid, Instant::now()) {
+            return accepted(state);
+        }
         let text = submit_reply(text, files.len()).map_err(|e| e.to_string())?;
-        let text = text.filter(|_| files.is_empty());
-        let text = text.ok_or("Pi takes no files this way")?;
+        let mut letter = self.d.inbox.read(t.id, text.unwrap_or_default())?;
+        if !files.is_empty() {
+            let (_, held) = self.d.drops.reserve(&self.d.ctx, files)?;
+            letter.files = held.paths();
+            letter.hold = Some(replies::hold(held));
+        }
         if t.is_exited() {
             return Err("terminal has exited".into());
         }
         let state = self
             .d
             .inbox
-            .submit(t.id, t.run, rid, text, Instant::now())?;
+            .submit(t.id, t.run, rid, letter, Instant::now())?;
         self.d.agent_ops.waits.notify();
-        serde_json::to_value(SubmitAccepted { state }).map_err(|e| e.to_string())
+        accepted(state)
+    }
+
+    /// A `term.stop` to an agent with an inbox, answered when the agent has it.
+    fn stop_by_inbox(&self, id: Option<u64>, t: Arc<Terminal>, status_at: u64) {
+        let (d, ob) = (self.d.clone(), self.ob.clone());
+        let stop = Uuid::new_v4();
+        let given = t.in_turn(status_at).and_then(|()| {
+            let letter = Letter {
+                turn: Some(status_at),
+                ..Letter::act(InboxAct::Stop, "")
+            };
+            d.inbox.submit(t.id, t.run, stop, letter, Instant::now())
+        });
+        if let Err(e) = given {
+            return reply(&ob, id, Err(e));
+        }
+        d.agent_ops.waits.notify();
+        let asked = std::thread::Builder::new()
+            .name("stop".into())
+            .spawn(move || {
+                let until = Instant::now() + STOP_WAIT;
+                let r = loop {
+                    let late = Instant::now() >= until;
+                    if late {
+                        d.inbox.cancel(t.id, stop);
+                    }
+                    match d.inbox.state(t.id, stop, Instant::now()) {
+                        Some(ReplyState::Sent) => break Ok(Value::Null),
+                        Some(ReplyState::Queued | ReplyState::Typing) if !late => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        _ => break t.in_turn(status_at).and(Err(STOP_NOT_NOW.into())),
+                    }
+                };
+                reply(&ob, id, r);
+            });
+        if let Err(e) = asked {
+            reply(&self.ob, id, Err(e.to_string()));
+        }
     }
 
     /// Whether this connection may ask about the replies to Terminal `id`: `Ok(true)` when
@@ -1079,8 +1139,13 @@ impl Conn {
                 status_at_ms,
             } => {
                 let r = if offered(&d.cfg, ottiri_protocol::cap::TERM_STOP) {
-                    self.terminal(&terminal)
-                        .and_then(|t| t.stop_turn(&d, status_at_ms))
+                    let t = self.terminal(&terminal);
+                    if let Ok(t) = &t {
+                        if ottiri_core::chat::inbox_agent(&t.spec()).is_some() {
+                            return self.stop_by_inbox(id, t.clone(), status_at_ms);
+                        }
+                    }
+                    t.and_then(|t| t.stop_turn(&d, status_at_ms))
                         .map(|()| Value::Null)
                 } else {
                     Err("stopping an agent is unsupported".into())
@@ -1088,6 +1153,10 @@ impl Conn {
                 reply(&self.ob, id, r);
             }
             ClientMsg::TermCommands { terminal } => match self.terminal(&terminal) {
+                Ok(t) if ottiri_core::chat::inbox_agent(&t.spec()).is_some() => {
+                    let list = serde_json::to_value(d.inbox.commands(terminal));
+                    reply(&self.ob, id, list.map_err(|e| e.to_string()));
+                }
                 Ok(t) => super::calls::spawn_commands(&d, &self.ob, &self.inflight, id, t.spec()),
                 Err(e) => reply(&self.ob, id, Err(e)),
             },
@@ -1111,7 +1180,7 @@ impl Conn {
                     Ok(t) => t,
                     Err(e) => return reply(&self.ob, id, Err(e)),
                 };
-                if t.spec().direct_agent() == Some("pi") {
+                if ottiri_core::chat::inbox_agent(&t.spec()).is_some() {
                     return reply(&self.ob, id, self.to_pi(&t, rid, &text, &files));
                 }
                 // Checked after the dedup lookup: a known id is answered whatever it carries.
@@ -1155,14 +1224,7 @@ impl Conn {
                 } else {
                     self.reply_queue(&terminal).and_then(|listed| {
                         let states = if listed {
-                            let mut states = d.replies.status(terminal, &replies);
-                            let now = Instant::now();
-                            for one in &mut states {
-                                if let Some(state) = d.inbox.state(terminal, one.reply, now) {
-                                    one.state = state;
-                                }
-                            }
-                            states
+                            super::inbox::states(&d, terminal, &replies)
                         } else {
                             replies
                                 .iter()
@@ -1250,9 +1312,14 @@ impl Conn {
                 triggers,
             } => {
                 let peer = self.peer.as_ref().filter(|_| self.role == Role::Mobile);
-                let r = d
-                    .push
-                    .register(peer, &blob, &seal_key, triggers, self.reads_asks_access);
+                let r = d.push.register(
+                    peer,
+                    &blob,
+                    &seal_key,
+                    triggers,
+                    self.reads_asks_access,
+                    self.reads_pi,
+                );
                 reply(&self.ob, id, r)
             }
             // Answered by the session-stream worker.

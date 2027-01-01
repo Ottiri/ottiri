@@ -386,6 +386,9 @@ struct Reg {
     gen: u64,
     /// The last `seq` sealed to this Mobile.
     seq: u64,
+    /// Its app knows the agent Pi in a notification. An older one could not read it.
+    #[serde(default)]
+    pi: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -852,6 +855,7 @@ impl Push {
         seal_key: &str,
         mut triggers: PushTriggers,
         reads_asks_access: bool,
+        pi: bool,
     ) -> Result<Value, String> {
         let peer = peer.filter(|m| m.role == Role::Mobile).ok_or(MOBILE_ONLY)?;
         // Only an app that said it reads `asks-access` is sent it.
@@ -889,6 +893,7 @@ impl Push {
                     dormant: None,
                     gen,
                     seq,
+                    pi,
                 },
             );
             st.paused_until = None;
@@ -1195,8 +1200,7 @@ impl Inner {
         let agent = match hook_agent(&info.spec)? {
             HookAgent::Claude => PushAgent::Claude,
             HookAgent::Codex => PushAgent::Codex,
-            // Live Pi status uses the existing snapshots, not a new sealed-push schema.
-            HookAgent::Pi => return None,
+            HookAgent::Pi => PushAgent::Pi,
         };
         let needs_you = reg
             .terminals
@@ -1245,7 +1249,10 @@ impl Inner {
             if self.attended(&c.ev.terminal) {
                 return None;
             }
-            self.current(&c.ev).map(|s| (c, s))
+            let snap = self.current(&c.ev)?;
+            let reads = snap.agent != PushAgent::Pi
+                || lock(self).file.mobiles.get(&key).is_some_and(|r| r.pi);
+            reads.then_some((c, snap))
         }) else {
             return self.release(&key, id);
         };
@@ -1768,6 +1775,7 @@ mod tests {
             dormant: None,
             gen,
             seq: 5,
+            pi: false,
         }
     }
 
@@ -1852,16 +1860,22 @@ mod tests {
             asks_access: false,
         };
         // No head adopted yet: refused, nothing stored.
-        assert!(p.register(Some(&m), "opb1.k.AAAA", &sk, tr, false).is_err());
+        assert!(p
+            .register(Some(&m), "opb1.k.AAAA", &sk, tr, false, false)
+            .is_err());
         assert!(lock(&p.inner).file.ring_id.is_none());
         p.on_head(3, &c);
-        assert!(p.register(Some(&m), "opb1.k.AAAA", &sk, tr, false).is_ok());
+        assert!(p
+            .register(Some(&m), "opb1.k.AAAA", &sk, tr, false, false)
+            .is_ok());
         // Another Ring adopted, then the old Ring's late callback: the store follows the
         // newer adoption and a registration for the old Ring is refused.
         let other = chain(&[], 50);
         p.on_head(4, &other);
         p.on_head(3, &c);
-        assert!(p.register(Some(&m), "opb1.k.AAAA", &sk, tr, false).is_err());
+        assert!(p
+            .register(Some(&m), "opb1.k.AAAA", &sk, tr, false, false)
+            .is_err());
         assert!(lock(&p.inner).file.mobiles.is_empty());
         assert_eq!(lock(&p.inner).file.ring_id.as_ref(), Some(other.ring_id()));
     }
@@ -1937,47 +1951,6 @@ mod tests {
             run: t.run,
             what: What::Status(AgentStatus::NeedsYou),
             at: 0,
-        }
-    }
-
-    #[test]
-    fn pi_live_status_never_becomes_a_sealed_push_candidate() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = daemon(dir.path());
-        let t = terminal::unresolved(
-            &d,
-            PersistedTerminal {
-                rights: Default::default(),
-                terminal: Uuid::new_v4(),
-                spec: LaunchSpec {
-                    agent: Some("pi".into()),
-                    shell_mode: Some("claude".into()),
-                    cwd: "/pi".into(),
-                    ..Default::default()
-                },
-                meta: Map::new(),
-                cols: 80,
-                rows: 24,
-                created_at_ms: 0,
-                leader: None,
-                prompt_id_floor: None,
-                closing: false,
-                ended: None,
-            },
-        );
-        t.reset_status_for_test();
-        d.reg.lock().unwrap().terminals.insert(t.id, t.clone());
-        for status in [AgentStatus::Working, AgentStatus::Finished] {
-            assert_eq!(t.on_agent_event(&d, t.run, status), Ok(true));
-            assert_eq!(t.info().agent_status, Some(status));
-            assert!(t.info().status_at_ms.is_some());
-            let event = AgentEvent {
-                terminal: t.id,
-                run: t.run,
-                what: What::Status(status),
-                at: 0,
-            };
-            assert!(Inner::current_in(&d.reg.lock().unwrap(), &event).is_none());
         }
     }
 

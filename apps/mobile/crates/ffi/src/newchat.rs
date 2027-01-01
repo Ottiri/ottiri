@@ -1,5 +1,5 @@
-//! A new chat from the phone: the Projects a Host's agents know, and starting Claude Code or
-//! Codex in one of them with a first message (`term.open` with `firstMessage`).
+//! A new chat from the phone: the Projects a Host's agents know, and starting Claude Code,
+//! Codex or Pi in one of them with a first message (`term.open` with `firstMessage`).
 //!
 //! - **Projects** merge the Daemon's `list_claude_projects` and `list_codex_projects` (both
 //!   allowed for a Mobile). The Daemon accepts a Mobile's `term.open` only in a Project its
@@ -16,6 +16,7 @@ use crate::hosts::now_ms;
 use crate::request::{self, LIST_TIMEOUT};
 use crate::ring::Core;
 use crate::types::ProjectView;
+use ottiri_protocol::cap;
 use ottiri_protocol::msg::{ClientMsg, OpenSpec, FIRST_MESSAGE_MAX_BYTES};
 use ottiri_protocol::LaunchSpec;
 use serde_json::{json, Map, Value};
@@ -27,7 +28,15 @@ use std::sync::Arc;
 pub(crate) const FIRST_MESSAGE: &str = crate::caps::TERM_FIRST_MESSAGE;
 
 /// The agents a new chat can run.
-pub(crate) const AGENTS: [&str; 2] = ["claude", "codex"];
+pub(crate) const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
+
+/// What a Host needs to start or resume `agent`, past what every start needs.
+pub(crate) fn needs(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "pi" => &[cap::AGENT_PI],
+        _ => &[],
+    }
+}
 
 /// The title the Desktop gives a new chat's Tab until its title sync names it.
 const NEW_CHAT_TITLE: &str = "New Chat";
@@ -42,7 +51,11 @@ pub(crate) async fn list_projects(
     core: Arc<Core>,
     host: String,
 ) -> Result<Vec<ProjectView>, FfiError> {
-    let t = request::target(&core, &host, &[])?;
+    let mut pi = false;
+    let t = request::target_checked(&core, &host, &[], |h| {
+        pi = h.features().pi;
+        Ok(())
+    })?;
     let ask = |method: &str| ClientMsg::Call {
         method: method.into(),
         params: json!({}),
@@ -52,27 +65,33 @@ pub(crate) async fn list_projects(
         .channel
         .request(&ask("list_claude_projects"), LIST_TIMEOUT);
     let codex = t.channel.request(&ask("list_codex_projects"), LIST_TIMEOUT);
+    let pi = pi.then(|| t.channel.request(&ask("list_pi_projects"), LIST_TIMEOUT));
     let claude = request::read_outcome(claude.await);
     let codex = request::read_outcome(codex.await);
+    let pi = match pi {
+        Some(pi) => request::read_outcome(pi.await).unwrap_or(Value::Null),
+        None => Value::Null,
+    };
     match (claude, codex) {
         (Err(e), Err(_)) => Err(e),
         (a, b) => Ok(merge_projects(
             &a.unwrap_or(Value::Null),
             &b.unwrap_or(Value::Null),
+            &pi,
         )),
     }
 }
 
-/// Merges the two lists by exact path: the newest use wins, the agents are ordered by their
+/// Merges the lists by exact path: the newest use wins, the agents are ordered by their
 /// own newest use. Malformed entries are skipped.
-pub(crate) fn merge_projects(claude: &Value, codex: &Value) -> Vec<ProjectView> {
+pub(crate) fn merge_projects(claude: &Value, codex: &Value, pi: &Value) -> Vec<ProjectView> {
     struct P {
         name: Option<String>,
         uses: Vec<(String, &'static str)>,
     }
     let mut by_path: HashMap<String, P> = HashMap::new();
     let mut order: Vec<String> = vec![];
-    for (list, agent) in [(claude, "claude"), (codex, "codex")] {
+    for (list, agent) in [(claude, "claude"), (codex, "codex"), (pi, "pi")] {
         let Some(items) = list.as_array() else {
             continue;
         };
@@ -227,6 +246,7 @@ pub(crate) async fn start_chat(
     }
     check_message(&first_message)?;
     let mut needs = vec![FIRST_MESSAGE];
+    needs.extend(self::needs(&agent));
     needs.extend(chosen.as_ref().map(|_| crate::projects::PROJECTS));
     needs.extend(role.as_ref().map(|_| crate::roles::ROLES));
     let t = request::target(&core, &host, &needs)?;
@@ -237,8 +257,8 @@ pub(crate) async fn start_chat(
         crate::projects::bring_role(&core, &t, id).await?;
     }
     let terminal = random_uuid()?;
-    // Claude Code takes the session id it will write; Codex picks its own.
-    let session = if agent == "claude" {
+    // Claude Code and Pi take the session id they will write; Codex picks its own.
+    let session = if agent != "codex" {
         Some(random_uuid()?.to_string())
     } else {
         None
@@ -286,7 +306,7 @@ mod tests {
             {"path": "/p/docs", "last_active": "2026-08-01T00:00:00Z"},
             {"path": "/p/only-codex"},
         ]);
-        let got = merge_projects(&claude, &codex);
+        let got = merge_projects(&claude, &codex, &Value::Null);
         let rows: Vec<(&str, &str, &str, Vec<&str>)> = got
             .iter()
             .map(|p| {
@@ -318,8 +338,8 @@ mod tests {
             ]
         );
         // One list missing (failed): the other alone.
-        assert_eq!(merge_projects(&Value::Null, &codex).len(), 3);
-        assert!(merge_projects(&Value::Null, &json!({"x": 1})).is_empty());
+        assert_eq!(merge_projects(&Value::Null, &codex, &Value::Null).len(), 3);
+        assert!(merge_projects(&Value::Null, &json!({"x": 1}), &Value::Null).is_empty());
     }
 
     #[test]

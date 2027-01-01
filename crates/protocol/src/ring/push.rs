@@ -78,6 +78,8 @@ pub enum PushStatus {
 pub enum PushAgent {
     Claude,
     Codex,
+    /// Only to an app that says it reads it (`cap::AGENT_PI`).
+    Pi,
 }
 
 /// A push's plaintext.

@@ -56,6 +56,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_PERSISTENT,
     cap::PROJECTS,
     cap::ROLES,
+    cap::AGENT_PI,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -119,6 +120,9 @@ pub struct HostFeatures {
     pub projects: bool,
     /// The roles of agents (`roles`). Without it the Host's agents have none and get none.
     pub roles: bool,
+    /// Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
+    /// it a Terminal of Pi has the Terminal View only.
+    pub pi: bool,
 }
 
 impl HostFeatures {
@@ -149,6 +153,7 @@ impl HostFeatures {
             persistent: has(cap::TERM_PERSISTENT),
             projects: has(cap::PROJECTS),
             roles: has(cap::ROLES),
+            pi: has(cap::AGENT_PI),
         }
     }
 
@@ -167,6 +172,7 @@ impl HostFeatures {
             cap::TERM_PERSISTENT => self.persistent,
             cap::PROJECTS => self.projects,
             cap::ROLES => self.roles,
+            cap::AGENT_PI => self.pi,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -438,6 +444,8 @@ mod tests {
             cap::PROJECTS => Consumer::Feature(|f| f.projects),
             // The list and the choice (roles.rs).
             cap::ROLES => Consumer::Feature(|f| f.roles),
+            // Its chat, a new one and past ones (newchat.rs, history.rs).
+            cap::AGENT_PI => Consumer::Feature(|f| f.pi),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.
@@ -509,6 +517,7 @@ mod tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,

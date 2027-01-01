@@ -265,7 +265,7 @@ pub enum ClientMsg {
     /// normalized by [`submit_text`]) into the agent's chat composer as one bracketed paste,
     /// then Enter after a short pause, as soon as a settled screen shows the composer with
     /// bracketed paste on and the agent does not need you. It never takes the Terminal's
-    /// size. Only for a direct Claude Code or Codex Terminal ([`SUBMIT_NOT_CHAT`]).
+    /// size. Only for a direct agent that takes replies ([`SUBMIT_NOT_CHAT`]).
     ///
     /// `reply` is the sender's own id for this reply: a repeated `term.submit` with an id the
     /// Daemon still knows types nothing and answers that reply's current state (the dedup
@@ -501,6 +501,9 @@ pub struct AgentCommand {
     /// What it says about itself, in one line. It can be empty.
     #[serde(default)]
     pub about: String,
+    /// What it does shows only in the agent's terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_terminal: bool,
 }
 
 /// One reply's state in a `term.submit-status` answer: `{"reply":…,"state":…}`.
@@ -1182,6 +1185,25 @@ pub struct CompletionAttention {
     pub input_handled: bool,
 }
 
+/// What a Conversation of a session can do besides being read.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Talks {
+    /// The agent takes messages: with pictures, its own commands, and it can be stopped.
+    #[serde(default)]
+    pub replies: bool,
+}
+
+impl TerminalInfo {
+    /// What a Conversation of this session can do, `None` when it has none. A Daemon that does
+    /// not say reads those of Claude Code and Codex.
+    pub fn talks(&self) -> Option<Talks> {
+        let known = || matches!(self.spec.direct_agent(), Some("claude" | "codex"));
+        self.conversation
+            .or_else(|| known().then_some(Talks { replies: true }))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalInfo {
@@ -1227,7 +1249,7 @@ pub struct TerminalInfo {
     )]
     pub completion_attention: Option<CompletionAttention>,
     /// The newest text message of the agent's session (capability `agent.last-line`).
-    /// Absent for Terminals that are not a direct Claude or Codex agent, without a linked
+    /// Absent for Terminals without a Conversation, without a linked
     /// session, before the session has a text message, and from older Daemons.
     #[serde(
         default,
@@ -1269,6 +1291,14 @@ pub struct TerminalInfo {
         deserialize_with = "lenient_flag"
     )]
     pub own_screen: bool,
+    /// What a Conversation of this session can do. Absent when it has none, and from older
+    /// Daemons: ask [`TerminalInfo::talks`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub conversation: Option<Talks>,
     /// The Terminal's rights (ADR-0012, capability `agent.control`): its Links, the Links
     /// to it, Control and pending requests. Absent when it has none, and from older
     /// Daemons; a value this side cannot read reads as absent.
@@ -1936,6 +1966,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                conversation: None,
                 older_agent: None,
                 place: None,
                 projects: None,
@@ -2082,6 +2113,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                conversation: None,
                 older_agent: None,
                 place: None,
                 projects: None,
@@ -2114,6 +2146,7 @@ mod tests {
                 input_refused: false,
                 input_held: false,
                 own_screen: false,
+                conversation: None,
                 older_agent: None,
                 place: None,
                 projects: None,
@@ -2226,6 +2259,7 @@ mod tests {
             input_refused: false,
             input_held: false,
             own_screen: false,
+            conversation: None,
             older_agent: None,
             place: None,
             projects: None,
@@ -2356,6 +2390,32 @@ mod tests {
             .unwrap(),
         );
         assert!(!String::from_utf8_lossy(&b).contains("agentStatus"));
+    }
+
+    /// The Host says which sessions have a Conversation, also for an agent that this side never
+    /// heard of. Of one that does not say, only those of Claude Code and Codex are known.
+    #[test]
+    fn the_host_says_what_a_conversation_can_do() {
+        let talks = |agent: &str, more: &str| {
+            let info = format!(
+                r#"{{"terminal":"{}","spec":{{"agent":"{agent}","cwd":"/p"}},"meta":{{}},"createdAtMs":5{more}}}"#,
+                Uuid::nil()
+            );
+            serde_json::from_str::<TerminalInfo>(&info).unwrap().talks()
+        };
+        let (reads, replies) = (
+            Some(Talks { replies: false }),
+            Some(Talks { replies: true }),
+        );
+        assert_eq!(
+            talks("heron", r#","conversation":{"replies":true}"#),
+            replies
+        );
+        assert_eq!(talks("heron", r#","conversation":{"later":1}"#), reads);
+        assert_eq!(talks("heron", ""), None);
+        assert_eq!(talks("claude", ""), replies);
+        assert_eq!(talks("codex", ""), replies);
+        assert_eq!(talks("pi", ""), None);
     }
 
     #[test]

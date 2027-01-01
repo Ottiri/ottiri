@@ -1,7 +1,7 @@
 import { ThemedText as Text, ThemedButton as Button, minimumTarget } from '../../ui/ThemedControls';
 import { useAppearance } from '../../theme/AppearanceProvider';
 import type { Palette } from '../../theme/palette';
-// A Project's past sessions: its Claude Code and Codex sessions on one Host, newest
+// A Project's past sessions: its Claude Code, Codex and Pi sessions on one Host, newest
 // first, paged; a tap resumes one in a new agent Terminal, or opens the Terminal that has it
 // open already. Rows are kept in memory only, for this screen.
 //

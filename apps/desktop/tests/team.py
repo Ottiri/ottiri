@@ -1,5 +1,5 @@
-"""The agents of one Project as a team, in the workspace window: real Claude Code and Codex CLIs,
-each with a role that a person gave it, find each other, hand over work and read the result.
+"""The agents of one Project as a team, in the workspace window: real Claude Code, Codex and Pi
+CLIs, each with a role that a person gave it, find each other, hand over work and read the result.
 
 A mock model server says what the agents do, as in agents.py. No account or remote service is used."""
 import argparse
@@ -16,7 +16,7 @@ from window import menu
 from workspace import ACCESS, Desk, repositories
 
 BY_PROJECT = 290, 99
-HEADING, FIRST, SECOND = (150, 144), (150, 192), (150, 248)
+HEADING, FIRST, SECOND, THIRD = (150, 144), (150, 192), (150, 248), (150, 304)
 TALK, ROLE = 3, 5
 
 
@@ -24,7 +24,7 @@ def team(desk):
     project, = repositories(desk.tmp, 'riverbank')
     server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    desk.env |= configure(desk.tmp/'home', project, server.server_port)
+    desk.env |= configure(desk.tmp/'home', project, server.server_port) | {'ENABLE_TOOL_SEARCH': 'false'}
     allow_tools(desk.tmp/'home')
     desk.command.insert(1, '--user-shell-env')
     desk.open()
@@ -110,6 +110,27 @@ def team(desk):
     got('Is the ferry ready', 'the question of Codex')
     print('PASS: the two agents hand over work and ask back, with no Link')
 
+    # Pi joins while the switch is on, and is told its role.
+    reader = begin(2)
+    Model.commands |= {
+        'handtopi': call('send', target=reader, text='Read the line about the harbour'),
+        'fetchpi': call('read', target=reader),
+        'askcodex': ('ottiri_send', {'target': writer, 'text': 'Who wrote the line about the harbour?'}),
+    }
+    Model.answers['line about the harbour'] = 'The harbour line reads well.'
+    menu(desk, *THIRD, ROLE)
+    desk.xd('sleep', '.4', 'key', 'Home', 'Down', 'Down', 'Return', 'sleep', '.8')
+    got('Your role is Reviewer now', 'the role of Pi')
+    say(FIRST, 'handtopi please')
+    got('Read the line about the harbour', 'the work for Pi')
+    time.sleep(4)
+    say(FIRST, 'fetchpi please')
+    answered('harbour line reads well', 'the result of Pi')
+    say(THIRD, 'askcodex please')
+    got('Who wrote the line about the harbour?', 'the question of Pi')
+    desk.shot('pi-in-the-team')
+    print('PASS: Pi is in the team: told its role, gets work, and asks Codex')
+
     desk.click(*FIRST)
     desk.click(*ACCESS)
     time.sleep(.8)
@@ -137,14 +158,14 @@ def team(desk):
     print('PASS: a role of their own is made and given')
 
     # The Host and the window start again.
-    roles = [info(id)['meta'].get('role') for id in (builder, writer)]
+    roles = [info(id)['meta'].get('role') for id in (builder, writer, reader)]
     stop(desk.window)
     desk.signal_host(15)
     assert desk.host_ended(20)
     desk.open()
-    wait_for(lambda: len(reported(desk)) == 2, 'both sessions again', desk.window)
+    wait_for(lambda: len(reported(desk)) == 3, 'all sessions again', desk.window)
     time.sleep(8)
-    assert [info(id)['meta'].get('role') for id in (builder, writer)] == roles
+    assert [info(id)['meta'].get('role') for id in (builder, writer, reader)] == roles
     before = len(Model.prompts)
     Model.results.clear()
     say(FIRST, 'lookaround again')

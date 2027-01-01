@@ -17,9 +17,6 @@ import type { PhotoAttachment } from './photo';
 import { promptCard } from './prompt';
 import { type AgentNow, goOn, ran, type Step, stepOf, withResult } from './steps';
 
-/** The agents whose conversations a Daemon streams. */
-const CHAT_AGENTS = ['claude', 'codex'];
-
 export interface ChatModel {
   /** Oldest first. */
   entries: ChatEntry[];
@@ -439,15 +436,17 @@ export function wantsMore(m: ChatModel, rows: ChatRow[]): boolean {
 export type ChatMode = 'chat' | 'fallback-daemon' | 'fallback-agent';
 
 /**
- * Whether a Terminal gets the Chat View: only Claude and Codex, on a Host whose Ottiri has
- * it (`features.chatView`). Before the Host has said (no session so far) it tries; the core
+ * Whether a Terminal gets the Chat View: its Host says so, and its Ottiri has it
+ * (`features.chatView`). Before the Host has said (no session so far) it tries; the core
  * reports `unsupported` if the Host turns out not to have it.
  */
 export function chatMode(host: Host | undefined, t: Terminal): ChatMode {
-  if (!t.agent || !CHAT_AGENTS.includes(t.agent)) {
+  // A newer Ottiri on the computer reads this one.
+  const old = t.agent === 'pi' && host?.features?.pi === false;
+  if (!t.talks && !old) {
     return 'fallback-agent';
   }
-  if (host?.features && !host.features.chatView) {
+  if (old || (host?.features && !host.features.chatView)) {
     return 'fallback-daemon';
   }
   return 'chat';
@@ -495,7 +494,7 @@ export function replyGate(host: Host | undefined, t: Terminal, gone: boolean): R
   if (gone) {
     return 'gone';
   }
-  if (host?.features && !host.features.reply) {
+  if ((host?.features && !host.features.reply) || t.takesReplies === false) {
     return 'unsupported';
   }
   if (t.exitCode !== undefined && t.exitCode !== null) {

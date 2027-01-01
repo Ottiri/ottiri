@@ -267,9 +267,12 @@ impl Inner {
     }
 }
 
-/// Whether `t`'s automatic title is still the bare fallback for the session `spec` runs
-/// (`Session <id>`), as listings gave it before the session had a prompt they could
-/// read. Such a title is replaced by the session's real one;
+/// What Ottiri's windows and phones call a session that they start.
+const NEW_CHAT: [&str; 2] = ["New chat", "New Chat"];
+
+/// Whether `t`'s automatic title says nothing yet: it is the one a new session starts with, or
+/// the bare fallback for the session `spec` runs (`Session <id>`), as listings gave it before
+/// the session had a prompt they could read. Such a title is replaced by the session's real one;
 /// any other automatic title is a Desktop's to keep, and a custom name is a separate key
 /// that is never touched.
 fn fallback_titled(t: &Terminal, spec: &LaunchSpec) -> bool {
@@ -277,8 +280,11 @@ fn fallback_titled(t: &Terminal, spec: &LaunchSpec) -> bool {
         return false;
     };
     let (_, meta) = t.updated(None, None);
-    meta.get("title").and_then(|v| v.as_str())
-        == Some(ottiri_core::last_line::fallback_title(sid).as_str())
+    meta.get("title")
+        .and_then(|v| v.as_str())
+        .is_some_and(|title| {
+            NEW_CHAT.contains(&title) || title == ottiri_core::last_line::fallback_title(sid)
+        })
 }
 
 #[cfg(test)]

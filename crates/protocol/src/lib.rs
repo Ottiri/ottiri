@@ -76,10 +76,15 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM_COMMANDS,
     cap::PROJECTS,
     cap::ROLES,
+    cap::AGENT_PI,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
 pub mod cap {
+    /// Pi does what Claude Code and Codex do: its conversation is read, and it takes messages,
+    /// files, commands, a Stop and a first message. From a Mobile: it also lists past sessions
+    /// of Pi and formats its notifications.
+    pub const AGENT_PI: &str = "agent.pi";
     /// Artifacts ([`crate::artifact`]): `TerminalInfo.artifacts`, and the calls
     /// `artifact_open`, `artifact_read` and `artifact_delete`, for a Desktop and a Mobile. For
     /// one that is `unseen` also `artifact_seen`.

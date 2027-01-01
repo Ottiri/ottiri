@@ -428,14 +428,14 @@ fn first_message_refused_for_shells_and_bad_messages() {
     let mut e = env();
     let (ok, _) = new_claude(&e.cwd);
     let cases = [
-        (sh_spec(&e.cwd), MSG, "needs Claude Code or Codex"),
+        (sh_spec(&e.cwd), MSG, "needs Claude Code, Codex or Pi"),
         (
             LaunchSpec {
                 agent: Some("cursor".into()),
                 ..claude_spec(&e.cwd, None)
             },
             MSG,
-            "needs Claude Code or Codex",
+            "needs Claude Code, Codex or Pi",
         ),
         (ok.clone(), "  \n ", "must not be blank"),
         (ok.clone(), "a\0b c", "must not contain NUL"),

@@ -36,6 +36,13 @@ pub(crate) struct Reservation {
     paths: Vec<PathBuf>,
 }
 
+impl Reservation {
+    pub fn paths(&self) -> Vec<String> {
+        let paths = self.paths.iter();
+        paths.map(|p| p.to_string_lossy().into_owned()).collect()
+    }
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
         let until = Instant::now() + self.drops.grace;

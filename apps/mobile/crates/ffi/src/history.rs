@@ -82,7 +82,7 @@ pub(crate) async fn list_past_sessions(
     let before = before.as_ref().map(PastSessionsCursor::from);
     let call = ClientMsg::Call {
         method: "get_project_sessions".into(),
-        params: json!({"cwd": cwd, "limit": PAGE, "before": before}),
+        params: json!({"cwd": cwd, "limit": PAGE, "before": before, "pi": true}),
     };
     let v = request::read_outcome(t.channel.request(&call, LIST_TIMEOUT).await)?;
     let page: PastSessionsPage = serde_json::from_value(v)
@@ -150,7 +150,7 @@ fn decide(core: &Core, host: &str, agent: &str, sid: &str) -> Result<(Decision, 
     let mut found = None;
     let mut epoch = 0;
     let mut adopt = false;
-    let target = request::target_checked(core, host, &[], |h| {
+    let target = request::target_checked(core, host, newchat::needs(agent), |h| {
         let list = h.current_terminals().ok_or_else(not_listed)?;
         epoch = h.epoch();
         adopt = h.features().atomic_resume;

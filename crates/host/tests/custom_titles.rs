@@ -190,6 +190,8 @@ fn postinstall_sync_error_lists_installed_value_and_equal_retry_confirms_durabil
     let (mut c, mut watcher) = (connect(&srv), connect(&srv));
     let t = Uuid::new_v4();
     c.open(t, sh_spec(&h.project("app")));
+    // Where it started is saved a moment later.
+    c.terminals_where(|l| l.iter().all(|i| i.meta.contains_key("startPlace")));
     update(&mut c, t, json!({"customTitle":"old"})).unwrap();
     for (patch, expected) in [
         (

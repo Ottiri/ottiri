@@ -248,9 +248,7 @@ pub(crate) fn wait(
             let sent = d.agent_ops.send_record(r);
             let typed = sent.as_ref().and_then(|s| s.typed);
             command = sent.and_then(|s| s.command);
-            let state = d
-                .replies
-                .status(id, &[r])
+            let state = super::inbox::states(d, id, &[r])
                 .into_iter()
                 .next()
                 .map(|s| s.state)
@@ -264,7 +262,7 @@ pub(crate) fn wait(
                 }
                 (ReplyState::Unconfirmed, _) => {
                     let mut w = done(WaitOutcome::Unconfirmed, Some(&cur), reply, resume(floor));
-                    w.left_in_input = true;
+                    w.left_in_input = chat::typed_agent(&cur.spec()).is_some();
                     return Ok(w);
                 }
                 (_, Some((typed_run, at))) => {

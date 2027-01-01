@@ -1,4 +1,4 @@
-import type { ProjectChoice } from '../ring/types';
+import type { HostFeatures, ProjectChoice } from '../ring/types';
 import { strings } from '../strings';
 import {
   startHint,
@@ -11,7 +11,7 @@ import {
   utf8Length,
   validMessage,
 } from '../ui/newChat';
-import { featuresWithout, host, snap } from '../../test/fixtures';
+import { allFeatures, featuresWithout, host, snap } from '../../test/fixtures';
 
 const online = { kind: 'online' as const, since: 1 };
 const ready = { kind: 'ready' as const };
@@ -63,6 +63,10 @@ describe('new chat logic', () => {
     expect(defaultAgent(project('web', ['claude']))).toBe('claude');
     expect(defaultAgent(project('x', []))).toBe('claude');
     expect(defaultAgent(undefined)).toBe('claude');
+    // Pi only where the computer can start it.
+    const at = (features: HostFeatures) => host('h', online, ready, [], { features });
+    expect(defaultAgent(project('p', ['pi', 'codex']), at(allFeatures))).toBe('pi');
+    expect(defaultAgent(project('p', ['pi', 'codex']), at(featuresWithout('pi')))).toBe('codex');
   });
 
   it('a first message must not be blank or over 16 KiB (UTF-8)', () => {

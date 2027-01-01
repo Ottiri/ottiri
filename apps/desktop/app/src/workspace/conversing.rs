@@ -104,11 +104,6 @@ impl Conversing {
     }
 }
 
-/// Only an agent that was started directly keeps a conversation its Host can read.
-fn talks(info: &TerminalInfo) -> bool {
-    matches!(info.spec.direct_agent(), Some("claude" | "codex"))
-}
-
 impl App {
     /// Whether the session on the screen shows its Conversation.
     pub(super) fn conversing(&self) -> bool {
@@ -154,10 +149,11 @@ impl App {
         });
         let offer = active.as_ref().and_then(|key| talk.offers.get(&key.0));
         let (reads, replies, stops) = offer.copied().unwrap_or_default();
+        let replies = replies && info.is_none_or(|it| it.talks().is_some_and(|it| it.replies));
         // A connection that starts has no list for a moment. The session stays as it was.
         let known = host.is_some_and(|host| host.status.usable() && host.terminals.is_some());
         let can = match info {
-            Some(info) => reads && talks(info),
+            Some(info) => reads && info.talks().is_some(),
             None => !known && active.is_some() && active == talk.can,
         };
         talk.can = active.clone().filter(|_| can);
@@ -724,7 +720,22 @@ impl App {
             }
         };
         talk.called = text.starts_with('/').then(|| (key.clone(), Instant::now()));
+        let name = text.split_whitespace().next();
+        let there = talk.commands.as_ref().is_some_and(|(of, _, list)| {
+            *of == key
+                && list
+                    .iter()
+                    .any(|it| it.in_terminal && Some(it.text.as_str()) == name)
+        });
         drop(talk);
+        if there {
+            let key = key.clone();
+            post(move |app| {
+                if app.state.borrow().active.as_ref() == Some(&key) {
+                    app.choose_conversation(false);
+                }
+            });
+        }
         self.ui.invoke_talk_write(Default::default());
         self.complete();
         // Before it leaves: a window that ends now must not forget that it did.

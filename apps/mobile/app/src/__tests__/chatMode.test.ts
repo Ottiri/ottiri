@@ -18,9 +18,14 @@ describe('chatMode', () => {
     expect(chatMode(listed, terminal('t'))).toBe('fallback-daemon');
   });
 
-  it('only Claude and Codex', () => {
+  it('what the Host says has one, and Pi asks for a newer Host', () => {
     const h = host('h', online, ready, []);
     expect(chatMode(h, terminal('t', { agent: 'codex' }))).toBe('chat');
+    expect(chatMode(h, terminal('t', { agent: 'pi' }))).toBe('chat');
+    const old = host('h', online, ready, [], { features: featuresWithout('pi') });
+    expect(chatMode(old, terminal('t', { agent: 'pi', talks: false }))).toBe('fallback-daemon');
+    // One this app never heard of, which its computer reads.
+    expect(chatMode(h, terminal('t', { agent: 'heron', talks: true }))).toBe('chat');
     expect(chatMode(h, terminal('t', { agent: 'cursor' }))).toBe('fallback-agent');
     expect(chatMode(h, terminal('t', { agent: undefined }))).toBe('fallback-agent');
   });

@@ -148,6 +148,8 @@ class Host:
             wait_for(lambda: self.reply(id, reply) == 'sent', what or text, self.process, seconds=seconds)
         except TimeoutError:
             raise TimeoutError(f'{what or text}: {self.reply(id, reply)}') from None
+        if self.info[id]['spec']['agent'] == 'pi':
+            return
         log = (self.tmp/'host.log').read_text(errors='replace').splitlines()
         assert sum(reply in line and 'Enter written' in line for line in log) == 1, (text, 'one Enter')
 
@@ -158,18 +160,21 @@ class Host:
         self.send({'t': 'term.stop', 'terminal': id, 'statusAtMs': since or self.since[id], 'id': number})
         return wait_for(lambda: self.answers.get(number), 'the Stop', self.process).get('err')
 
-    def tool(self, name, **given):
+    def tool(self, name, error=False, **given):
         """Calls one of Ottiri's tools as the user."""
         call = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': given}}
         said = sp.run([str(self.program), 'mcp', '--socket', str(self.tmp/'profile/xdg/runtime/ottirid.sock')], env=self.env,
                       input=json.dumps(call) + '\n', capture_output=True, text=True, timeout=60).stdout
         result = next(one for one in map(json.loads, said.splitlines()) if one.get('id') == 1)['result']
-        assert not result['isError'], (name, given, result)
+        assert bool(result.get('isError')) == error, (name, given, result)
+        if error:
+            return json.loads(result['content'][0]['text'])
         return result['structuredContent']
 
     def conversation(self, id):
         """What the agent keeps of the conversation, one line per entry."""
-        files = [*self.tmp.glob('home/.claude/projects/*/*.jsonl'), *self.tmp.glob('home/.codex/sessions/**/*.jsonl')]
+        files = [*self.tmp.glob('home/.claude/projects/*/*.jsonl'), *self.tmp.glob('home/.codex/sessions/**/*.jsonl'),
+                 *self.tmp.glob('home/.pi/agent/sessions/*/*.jsonl')]
         return [line for file in files if (self.sessions[id] or '?') in file.name for line in file.read_text().splitlines()]
 
     def close(self, raw=None):
@@ -708,7 +713,15 @@ def commands_agent(host, size, agent, end):
     wait_for(lambda: host.sessions[id], 'the session', host.process)
     first = host.sessions[id]
     assert not any(end in line for line in host.conversation(id))
-    run('compact', **({'keep': ('the first task ' * 34)[:500].strip()} if agent == 'claude' else {}))
+    if agent == 'pi':
+        # Too short for Pi, which the other agent hears at once.
+        refused = host.tool('ottiri_command', error=True, target=id, command='compact')
+        assert 'too short' in refused['message'], refused
+        host.sent(id, 'the first task ' * 200)
+        host.until(id, 'finished', 'a long turn')
+        host.sent(id, 'and more')
+        host.until(id, 'finished', 'a turn after it')
+    run('compact', **({} if agent == 'codex' else {'keep': ('the first task ' * 34)[:500].strip()}))
     assert any(end in line for line in host.conversation(id)), 'not compacted'
     # It is free again: no turn that never ends.
     host.until(id, 'finished', 'after the compaction')
@@ -728,6 +741,76 @@ def commands(host, size):
 
 def commands_codex(host, size):
     commands_agent(host, size, 'codex', '"type":"compacted"')
+
+
+def commands_pi(host, size):
+    commands_agent(host, size, 'pi', '"type":"compaction"')
+
+
+def talks_pi(host, size):
+    """Pi takes what a person sends from the Conversation, and ends only the turn that is meant."""
+    prompts = host.tmp/'home/.pi/agent/prompts'
+    prompts.mkdir(parents=True, exist_ok=True)
+    (prompts/'tidy.md').write_text('---\ndescription: Tidies a folder\n---\nPlease tidy up the folder $1 now\n')
+    picture = host.trusted/'shot.png'
+    picture.write_bytes(PNG)
+    id = host.start('pi', host.trusted, size)
+    name = f'pi, {size[0]} columns'
+
+    def sent(text, at_model=None, **more):
+        asked, reply = len(Model.prompts), str(uuid.uuid4())
+        host.ask({'t': 'term.submit', 'terminal': id, 'reply': reply, 'text': text} | more)
+        wait_for(lambda: host.reply(id, reply) == 'sent', f'{name}: {text}', host.process)
+        if at_model != '':
+            wait_for(lambda: any((at_model or text) in one for one in Model.prompts[asked:]), f'{name}: {text}: at the model', host.process)
+        return reply
+
+    def over(what, seconds=15):
+        host.until(id, 'finished', f'{name}: {what}', seconds)
+
+    sent('hello')
+    over('the first turn')
+    assert host.stop(id), f'{name}: an idle agent was stopped'
+    host.ask({'t': 'term.commands', 'terminal': id})
+    listed = {one['text']: one['about'] for one in host.answers[host.count]['ok']}
+    assert listed.get('/tidy') == 'Tidies a folder' and {'/new', '/compact'} <= set(listed) and '/ottiri-new' not in listed, listed
+    sent('/tidy src', 'Please tidy up the folder src now')
+    over('a template')
+    sent('/etc/hosts looks odd')
+    over('a path')
+    host.ask({'t': 'call', 'method': 'save_dropped_file', 'params': {'bytesBase64': base64.b64encode(PNG).decode(), 'name': 'shot.png'}})
+    dropped = host.answers[host.count]['ok']
+    sent('look at this', files=[dropped])
+    over('a picture')
+    assert any('"type":"image"' in line and 'look at this' in line for line in host.conversation(id)), f'{name}: no picture'
+
+    sent('slow work', '')
+    host.until(id, 'working', f'{name}: the turn')
+    old = host.since[id]
+    assert host.stop(id, old - 1), f'{name}: another turn was stopped'
+    time.sleep(1)
+    assert (why := host.stop(id)) is None, (name, why, host.seen(id))
+    over('the stopped turn', 3)
+    time.sleep(1.5)
+    assert host.status(id) == 'finished', (name, host.seen(id))
+    # A draft in Pi's own input stays there.
+    host.type(id, 'a draft')
+    sent('say this next')
+    over('the next turn')
+    sent('slow again', '')
+    host.until(id, 'working', f'{name}: the turn after')
+    assert host.stop(id, old), f'{name}: the wrong turn was stopped'
+    sent('this while it works')
+    over('the message that came while it worked', 30)
+    wait_for(lambda: any('this while it works' in line for line in host.conversation(id)), f'{name}: it is kept', host.process)
+
+    first = host.sessions[id]
+    sent('/new', '')
+    wait_for(lambda: host.sessions[id] != first, f'{name}: the new session', host.process)
+    sent('the first of the new one')
+    over('the new session')
+    assert 'say this next' not in Model.asked, f'{name}: the new session knows the old one'
+    print(f'PASS: Pi takes messages, pictures and commands, and stops ({size[0]} columns)', flush=True)
 
 
 def background(host, size):
@@ -821,11 +904,8 @@ def opens(host, size):
         return set(host.info) - before
 
     for agent in 'claude', 'codex', 'pi':
-        # Pi takes no messages from Ottiri.
-        talks = agent != 'pi'
-        first = {'firstMessage': f'the first words for {agent}'} if talks else {}
-        other, = turn('open', project=str(host.trusted), agent=agent, **first)
-        for words in ('the first', 'more') if talks else ():
+        other, = turn('open', project=str(host.trusted), agent=agent, firstMessage=f'the first words for {agent}')
+        for words in 'the first', 'more':
             if words == 'more':
                 turn('send', target=other, text=f'more words for {agent}')
             wait_for(lambda: any(f'{words} words for {agent}' in one for one in Model.prompts), f'{agent} gets {words} words',
@@ -860,7 +940,7 @@ def around(host, size):
     print(f'PASS: a message reaches Claude with an unknown status line ({size[0]} columns)', flush=True)
 
 
-PARTS = around, background, opens, tools, tools_codex, tools_pi, refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
+PARTS = around, background, opens, tools, tools_codex, tools_pi, refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex, commands_pi, talks_pi
 
 
 def main():

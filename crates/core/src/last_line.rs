@@ -4,7 +4,6 @@
 use crate::chat::{self, ChatAgent};
 use crate::ctx::HostCtx;
 use crate::paths::stays_inside;
-use crate::{claude, codex};
 use ottiri_platform::files;
 use ottiri_protocol::msg::{ChatEntry, ChatItem, LastLine, Speaker, LAST_LINE_MAX_CHARS};
 use ottiri_protocol::LaunchSpec;
@@ -57,10 +56,7 @@ pub fn last_line_at_and_title(
     let Some(mut f) = chat::open(&sf) else {
         return (None, None);
     };
-    let at = match sf.agent {
-        ChatAgent::Claude => claude::last_line_at_from(&mut f, TAIL_WINDOW),
-        ChatAgent::Codex => codex::last_line_at_from(&mut f, TAIL_WINDOW),
-    };
+    let at = sf.agent.it().last_said(&mut f);
     let at = at.map(|(line, offset, json)| {
         let entry = (line.from == Speaker::User)
             .then(|| {
@@ -111,63 +107,10 @@ fn title_from(ctx: &HostCtx, agent: ChatAgent, sid: &str, f: &mut File) -> Optio
         let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         buf.truncate(end);
     }
-    let lines = buf
+    let mut lines = buf
         .split(|&b| b == b'\n')
         .filter_map(|l| serde_json::from_slice::<Value>(l).ok());
-    let title = match agent {
-        ChatAgent::Codex => {
-            let mut meta_ok = false;
-            let mut first = None;
-            for json in lines {
-                if json.get("type").and_then(Value::as_str) == Some("session_meta") {
-                    meta_ok = json["payload"]["id"].as_str() == Some(sid);
-                    if !meta_ok {
-                        return None;
-                    }
-                    continue;
-                }
-                // A picture alone gives no title; the words may come with a later prompt.
-                first = codex::message(&json)
-                    .filter(|m| codex::typed(m) && !m.text.trim().is_empty())
-                    .map(|m| m.text.trim().replace('\n', " ").chars().take(120).collect());
-                if first.is_some() {
-                    break;
-                }
-            }
-            let renamed = codex::session_names_for(ctx, &[sid]).remove(sid);
-            if !meta_ok {
-                return None;
-            }
-            renamed.or(first)?
-        }
-        ChatAgent::Claude => {
-            let (mut named, mut agent_name, mut summary, mut first) =
-                (None, None, None, None::<String>);
-            for json in lines {
-                if json
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s != sid)
-                {
-                    return None;
-                }
-                let text = |k: &str| json.get(k).and_then(Value::as_str).map(str::to_string);
-                match json.get("type").and_then(Value::as_str) {
-                    Some("custom-title") => named = text("customTitle").or(named),
-                    Some("agent-name") => agent_name = text("agentName").or(agent_name),
-                    Some("ai-title") => summary = text("aiTitle").or(summary),
-                    Some("human" | "user") if first.is_none() => {
-                        first = claude::user_prompt(&json).filter(|t| !t.is_empty())
-                    }
-                    _ => {}
-                }
-            }
-            [named, agent_name, summary, first]
-                .into_iter()
-                .flatten()
-                .find(|t| !t.is_empty())?
-        }
-    };
+    let title = agent.it().title(ctx, sid, &mut lines)?;
     (!title.trim().is_empty() && title != fallback_title(sid)).then_some(title)
 }
 
@@ -258,6 +201,9 @@ pub fn normalize(text: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// A last line, where its session line begins, and that line.
+pub(crate) type At = (LastLine, u64, Value);
+
 /// The newest entry in the last `window` bytes of `f` that `pick` turns into non-empty
 /// text. The first line is dropped when the window starts mid-file (it may be partial), and
 /// lines that are not JSON (a line still being written) are skipped.
@@ -265,7 +211,7 @@ pub(crate) fn newest_in_tail_at(
     f: &mut File,
     window: u64,
     pick: impl Fn(&Value) -> Option<(Speaker, String)>,
-) -> Option<(LastLine, u64, Value)> {
+) -> Option<At> {
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(window);
     f.seek(SeekFrom::Start(start)).ok()?;
@@ -309,6 +255,7 @@ mod tests {
     use super::*;
     use crate::claude::encode_project_name;
     use crate::testutil::Fixture;
+    use crate::{claude, codex};
     use serde_json::json;
 
     const CWD: &str = "/work/alpha";

@@ -508,6 +508,7 @@ pub fn format(
     let agent = match p.agent {
         PushAgent::Claude => texts.agent_claude.as_str(),
         PushAgent::Codex => texts.agent_codex.as_str(),
+        PushAgent::Pi => "Pi",
     };
     let (status, title, channel_name) = match p.status {
         PushStatus::NeedsYou => (

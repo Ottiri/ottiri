@@ -18,6 +18,7 @@ export const allFeatures: HostFeatures = {
   stop: true,
   projects: true,
   roles: true,
+  pi: true,
 };
 
 /** `allFeatures` with `off` turned off. */
@@ -45,6 +46,8 @@ export function terminal(id: string, over: Partial<Terminal> = {}): Terminal {
     statusAtMs: 1,
     unread: false,
     createdAtMs: 0,
+    talks: !('agent' in over) || ['claude', 'codex', 'pi'].includes(over.agent ?? ''),
+    takesReplies: true,
     ...over,
   };
 }

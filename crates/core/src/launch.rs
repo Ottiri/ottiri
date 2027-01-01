@@ -291,7 +291,7 @@ pub fn plan_command(ctx: &HostCtx, spec: &LaunchSpec) -> Result<CommandPlan, Str
 }
 
 /// The words a new chat's first message adds at the end of the agent's argv: `--`, which
-/// ends option parsing, then the message. Refused unless `spec` runs Claude Code or Codex as
+/// ends option parsing, then the message. Refused unless `spec` runs Claude Code, Codex or Pi as
 /// a new chat (Claude Code: no session or a session with no JSONL yet; Codex: no session),
 /// and unless the message is not blank, at most [`FIRST_MESSAGE_MAX_BYTES`] and free of NUL.
 ///
@@ -308,16 +308,24 @@ pub fn first_message_args(
 ) -> Result<Vec<String>, String> {
     let agent_bin = agent_binary(spec.agent.as_deref());
     let resume = resume_args(ctx, agent_bin, spec.session_id.as_deref(), &spec.cwd);
-    first_words(spec, &resume, msg)
+    first_words(ctx, spec, &resume, msg)
 }
 
 /// [`first_message_args`] against `resume`, the resume arguments already resolved for `spec`.
-fn first_words(spec: &LaunchSpec, resume: &[String], msg: &str) -> Result<Vec<String>, String> {
+fn first_words(
+    ctx: &HostCtx,
+    spec: &LaunchSpec,
+    resume: &[String],
+    msg: &str,
+) -> Result<Vec<String>, String> {
     let agent_bin = match spec.direct_agent() {
-        Some(a @ ("claude" | "codex")) => a,
-        _ => return Err("a first message needs Claude Code or Codex, run directly".into()),
+        Some(a @ ("claude" | "codex" | "pi")) => a,
+        _ => return Err("a first message needs Claude Code, Codex or Pi, run directly".into()),
     };
-    if !(resume.is_empty() || agent_bin == "claude" && resume[0] == "--session-id") {
+    // Pi opens an existing session and a new one with the same words.
+    let exists =
+        agent_bin == "pi" && crate::chat::session_file_within(ctx, spec, 100_000).is_some();
+    if exists || !(resume.is_empty() || agent_bin != "codex" && resume[0] == "--session-id") {
         return Err("a first message needs a new chat".into());
     }
     if msg.trim().is_empty() {
@@ -334,6 +342,10 @@ fn first_words(spec: &LaunchSpec, resume: &[String], msg: &str) -> Result<Vec<St
     let mut word = msg.to_string();
     if !word.chars().any(char::is_whitespace) {
         word.push(' ');
+    }
+    // Pi takes it for a file to read in, also after `--`.
+    if agent_bin == "pi" && word.starts_with('@') {
+        word.insert(0, ' ');
     }
     Ok(vec!["--".into(), word])
 }
@@ -399,7 +411,7 @@ fn plan_command_inner(
         jsonl_exists,
     );
     let first_words = first
-        .map(|msg| first_words(spec, &agent_args, msg))
+        .map(|msg| first_words(ctx, spec, &agent_args, msg))
         .transpose()?;
     // Startup Parameters: checked once, their words go after every argument Ottiri
     // sets and before a first message's `--`.
@@ -1022,7 +1034,6 @@ mod tests {
             &h,
         );
         assert!(!raw.env.iter().any(|(k, _)| k == EVENT_EXE_ENV));
-        assert!(plan_command_first(&fx.ctx(), &base, None, Some("hello")).is_err());
         let mut cmd = CommandBuilder::new("pi");
         cmd.env(EVENT_EXE_ENV, "outer-helper");
         clear_inherited_hooks(&mut cmd);
@@ -1343,7 +1354,7 @@ mod tests {
         for s in not_direct {
             assert_eq!(
                 refused(s.clone(), "hi there"),
-                "a first message needs Claude Code or Codex, run directly",
+                "a first message needs Claude Code, Codex or Pi, run directly",
                 "{s:?}"
             );
         }
@@ -1369,30 +1380,34 @@ mod tests {
     fn first_words_rules_unchanged() {
         let ok = spec("/w");
         let none: &[String] = &[];
-        assert_eq!(first_words(&ok, none, "a b"), Ok(strings(&["--", "a b"])));
+        let ctx = HostCtx::with_home("/nonexistent-home", "/tmp");
         assert_eq!(
-            first_words(&ok, none, "update"),
-            Ok(strings(&["--", "update "]))
-        );
-        assert_eq!(
-            first_words(&ok, &strings(&["--session-id", "s"]), "a b"),
+            first_words(&ctx, &ok, none, "a b"),
             Ok(strings(&["--", "a b"]))
         );
         assert_eq!(
-            first_words(&ok, &strings(&["--resume", "s"]), "a b").unwrap_err(),
+            first_words(&ctx, &ok, none, "update"),
+            Ok(strings(&["--", "update "]))
+        );
+        assert_eq!(
+            first_words(&ctx, &ok, &strings(&["--session-id", "s"]), "a b"),
+            Ok(strings(&["--", "a b"]))
+        );
+        assert_eq!(
+            first_words(&ctx, &ok, &strings(&["--resume", "s"]), "a b").unwrap_err(),
             "a first message needs a new chat"
         );
         assert_eq!(
-            first_words(&ok, none, " \n").unwrap_err(),
+            first_words(&ctx, &ok, none, " \n").unwrap_err(),
             "a first message must not be blank"
         );
         assert_eq!(
-            first_words(&ok, none, "a\0 b").unwrap_err(),
+            first_words(&ctx, &ok, none, "a\0 b").unwrap_err(),
             "a first message must not contain NUL"
         );
         let max = "x ".repeat(FIRST_MESSAGE_MAX_BYTES / 2);
-        assert!(first_words(&ok, none, &max).is_ok());
-        assert!(first_words(&ok, none, &format!("{max}x"))
+        assert!(first_words(&ctx, &ok, none, &max).is_ok());
+        assert!(first_words(&ctx, &ok, none, &format!("{max}x"))
             .unwrap_err()
             .contains("longer than 16384 bytes"));
     }
@@ -1461,7 +1476,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_has_no_bypass_or_first_message_and_missing_extension_adds_no_hooks() {
+    fn pi_takes_a_first_message_has_no_bypass_and_missing_extension_adds_no_hooks() {
         let fx = Fixture::new();
         let s = LaunchSpec {
             agent: Some("pi".into()),
@@ -1469,7 +1484,10 @@ mod tests {
             ..spec("/work")
         };
         assert_eq!(permission_flag("pi"), None);
-        assert!(first_message_args(&fx.ctx(), &s, "hello").is_err());
+        let first = |words: &str| first_message_args(&fx.ctx(), &s, words);
+        assert_eq!(first("hello there"), Ok(strings(&["--", "hello there"])));
+        // Pi would read a file of that name.
+        assert_eq!(first("@rea hello"), Ok(strings(&["--", " @rea hello"])));
         let p = plan_command_inner(
             &fx.ctx(),
             &s,

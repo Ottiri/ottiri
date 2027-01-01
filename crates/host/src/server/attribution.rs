@@ -376,6 +376,11 @@ impl Attribution {
         let before = marks.clone();
         let now = now_ms();
         marks.retain(|m| !m.expired(now));
+        for m in marks.iter_mut().filter(|m| m.file.is_none()) {
+            if chat::is_coming(&m.path, sf) {
+                m.path = path.clone();
+            }
+        }
         Self::resolve(&key, sf, &path, file, marks);
         let changed = *marks != before;
         for e in items.iter_mut() {

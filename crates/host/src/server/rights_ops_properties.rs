@@ -402,7 +402,7 @@ proptest! {
         let ops = AgentOps::default();
         for n in 0..SENDS_KEPT_MAX + over {
             ops.record_send(id(n), SendRecord {
-                target: id(0), run: 1, typed: None, at: Instant::now(), mark: None, from: None,
+                target: id(0), run: 1, typed: None, handed: None, at: Instant::now(), mark: None, from: None,
                 command: None,
             });
         }

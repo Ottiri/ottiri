@@ -2,7 +2,8 @@
 //! `get_project_sessions` (capability `project.sessions`), which a Mobile's drawer lists
 //! and resumes from.
 //!
-//! Only the agents a Mobile may resume are listed. Candidates are found by `stat` alone:
+//! Only the agents a Mobile may resume are listed, Pi to one that says it knows it. Candidates
+//! are found by `stat` alone:
 //! - Claude Code: the regular `*.jsonl` files in the Project's directory under
 //!   `~/.claude/projects` (the grouping `claude --resume` uses);
 //! - Codex: the regular rollouts whose first line names exactly this cwd, one per session id
@@ -18,6 +19,8 @@ use crate::claude::{encode_project_name, user_prompt};
 use crate::codex::{self, bounded_insert};
 use crate::ctx::HostCtx;
 use crate::sessions::valid_session_id;
+use ottiri_protocol::agent_control::NOTE;
+use ottiri_protocol::msg::Speaker;
 use ottiri_protocol::msg::{
     PastSession, PastSessionsCursor, PastSessionsPage, PAST_SESSIONS_PAGE_DEFAULT,
     PAST_SESSIONS_PAGE_MAX, PAST_SESSION_BRANCH_MAX_CHARS, PAST_SESSION_TITLE_MAX_CHARS,
@@ -33,11 +36,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const HEAD_BYTES: u64 = 512 * 1024;
 /// The most read from the end of a session's file, past what the head covered.
 pub(crate) const TAIL_BYTES: u64 = 128 * 1024;
+/// The most read for the first line of a session file of Pi.
+const HEADER_BYTES: u64 = 16 * 1024;
 /// The most session summaries cached; past that an entry is evicted.
 const SUMMARY_CACHE_MAX: usize = 4096;
 
 const CLAUDE: &str = "claude";
 const CODEX: &str = "codex";
+const PI: &str = "pi";
 
 /// A session found by `stat`, before its file is read.
 struct Candidate {
@@ -72,6 +78,17 @@ pub fn project_sessions(
     limit: Option<u32>,
     before: Option<&PastSessionsCursor>,
 ) -> PastSessionsPage {
+    project_sessions_with(ctx, cwd, limit, before, false)
+}
+
+/// [`project_sessions`]; `pi`: also those of Pi, which an older Mobile does not know.
+pub fn project_sessions_with(
+    ctx: &HostCtx,
+    cwd: &str,
+    limit: Option<u32>,
+    before: Option<&PastSessionsCursor>,
+    pi: bool,
+) -> PastSessionsPage {
     let limit = limit
         .unwrap_or(PAST_SESSIONS_PAGE_DEFAULT)
         .clamp(1, PAST_SESSIONS_PAGE_MAX) as usize;
@@ -80,6 +97,9 @@ pub fn project_sessions(
     } else {
         let mut v = claude_candidates(ctx, cwd);
         v.extend(codex_candidates(ctx, cwd));
+        if pi {
+            v.extend(pi_candidates(ctx, cwd));
+        }
         v
     };
     all.sort_by(|a, b| {
@@ -211,6 +231,79 @@ fn codex_candidates(ctx: &HostCtx, cwd: &str) -> Vec<Candidate> {
         .collect()
 }
 
+/// The session files of Pi's directory for `cwd`. Other folders can share its name, so each
+/// file's first line decides.
+fn pi_candidates(ctx: &HostCtx, cwd: &str) -> Vec<Candidate> {
+    let Some(root) = ctx.home().map(|h| h.join(".pi/agent/sessions")) else {
+        return vec![];
+    };
+    // Pi names the folder by where a link leads to.
+    let real = ottiri_platform::files::canonical(Path::new(cwd)).ok();
+    let real = real.as_ref().and_then(|p| p.to_str()).unwrap_or(cwd);
+    let mut dirs = vec![root.join(crate::pi::session_dir_name(cwd))];
+    let other = root.join(crate::pi::session_dir_name(real));
+    if other != dirs[0] {
+        dirs.push(other);
+    }
+    let files = dirs.into_iter().flat_map(|dir| fs::read_dir(dir).ok());
+    files
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if !e.file_type().ok()?.is_file() || path.extension()? != "jsonl" {
+                return None;
+            }
+            let mut head = Vec::new();
+            let file = crate::last_line::open_no_follow(&path)?;
+            file.take(HEADER_BYTES).read_to_end(&mut head).ok()?;
+            let header = json_lines(&head).next()?;
+            let here = header["cwd"]
+                .as_str()
+                .is_some_and(|it| it == cwd || it == real);
+            let id = header["id"].as_str().filter(|id| valid_session_id(id));
+            let id = id
+                .filter(|_| here && header["type"] == "session")?
+                .to_string();
+            Some(Candidate {
+                agent: PI,
+                id,
+                modified_ms: millis(e.metadata().ok()?.modified().ok()?),
+                path,
+            })
+        })
+        .collect()
+}
+
+fn summary_of(agent: &str, lines: &mut dyn Iterator<Item = serde_json::Value>) -> Summary {
+    match agent {
+        CODEX => codex_summary(lines),
+        PI => pi_summary(lines),
+        _ => claude_summary(lines),
+    }
+}
+
+/// The name the user gave it, else the first prompt.
+fn pi_summary(lines: &mut dyn Iterator<Item = serde_json::Value>) -> Summary {
+    let (mut s, mut name) = (Summary::default(), String::new());
+    for json in lines {
+        if json["type"] == "session_info" {
+            name = json["name"].as_str().unwrap_or_default().trim().to_string();
+        }
+        let said = crate::pi::said(&json).filter(|(who, _)| *who == Speaker::User);
+        if let Some((_, text)) = said.filter(|(_, text)| !text.starts_with(NOTE)) {
+            s.message_count = s.message_count.saturating_add(1);
+            if s.title.is_empty() {
+                s.title = crate::text_projection::clip(text.trim(), 120);
+            }
+        }
+    }
+    if !name.is_empty() {
+        s.title = name;
+    }
+    s
+}
+
 type SummaryCache = HashMap<PathBuf, (SystemTime, u64, Summary)>;
 
 fn summary_cache() -> &'static Mutex<SummaryCache> {
@@ -229,11 +322,7 @@ fn summary(path: &Path, agent: &str) -> Option<Summary> {
     if projected {
         let (head, tail) = read_windows(&mut f, len).ok()?;
         let mut lines = json_lines(&head).chain(json_lines(&tail));
-        return Some(if agent == CODEX {
-            codex_summary(&mut lines)
-        } else {
-            claude_summary(&mut lines)
-        });
+        return Some(summary_of(agent, &mut lines));
     }
     if let Ok(cache) = summary_cache().lock() {
         if let Some((t, l, s)) = cache.get(path) {
@@ -244,11 +333,7 @@ fn summary(path: &Path, agent: &str) -> Option<Summary> {
     }
     let (head, tail) = read_windows(&mut f, len).ok()?;
     let mut lines = json_lines(&head).chain(json_lines(&tail));
-    let s = if agent == CODEX {
-        codex_summary(&mut lines)
-    } else {
-        claude_summary(&mut lines)
-    };
+    let s = summary_of(agent, &mut lines);
     if let Ok(mut cache) = summary_cache().lock() {
         bounded_insert(
             &mut cache,
@@ -415,6 +500,50 @@ mod tests {
         );
         fx.set_mtime(&p, at(ms));
         p
+    }
+
+    /// Pi's own are listed only for a client that knows Pi, by the name the user gave or the
+    /// first prompt, and never those of a folder whose name only looks the same.
+    #[test]
+    fn lists_sessions_of_pi_to_those_who_know_it() {
+        let (fx, cwd) = (Fixture::new(), "/work/river-bank");
+        let pi = |sid: &str, cwd: &str, ms, name: Option<&str>| {
+            let said = |role: &str, text: &str| {
+                json!({"type": "message", "id": "a", "parentId": null,
+                "message": {"role": role, "content": [{"type": "text", "text": text}]}})
+            };
+            let mut lines = vec![
+                json!({"type": "session", "version": 3, "id": sid, "cwd": cwd}),
+                said("user", "the first words"),
+                said("assistant", "an answer"),
+                said("user", "more"),
+            ];
+            lines.extend(name.map(|n| json!({"type": "session_info", "name": n})));
+            let dir = crate::pi::session_dir_name(cwd);
+            let p = fx.write_jsonl(
+                format!("home/.pi/agent/sessions/{dir}/t_{sid}.jsonl"),
+                &lines,
+            );
+            fx.set_mtime(&p, at(ms));
+        };
+        pi("p1", cwd, 3000, None);
+        pi("p2", cwd, 1000, Some("My plan"));
+        pi("p3", "/work/river/bank", 4000, None);
+        claude_session(&fx, cwd, "c1", 2000);
+        let listed = |pi| {
+            let page = project_sessions_with(&fx.ctx(), cwd, None, None, pi);
+            let all = page.sessions.into_iter();
+            all.map(|s| (s.agent, s.id, s.title, s.message_count))
+                .collect::<Vec<_>>()
+        };
+        let row = |a: &str, id: &str, t: &str| (a.to_string(), id.to_string(), t.to_string(), 2);
+        let claude = row("claude", "c1", "prompt c1");
+        assert_eq!(listed(false), std::slice::from_ref(&claude));
+        let (new, named) = (
+            row("pi", "p1", "the first words"),
+            row("pi", "p2", "My plan"),
+        );
+        assert_eq!(listed(true), [new, claude, named]);
     }
 
     fn codex_session(fx: &Fixture, cwd: &str, sid: &str, ms: u64) -> PathBuf {

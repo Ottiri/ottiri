@@ -2314,7 +2314,12 @@ export type HostFeatures = {
     /**
      * The roles of agents (`roles`). Without it the Host's agents have none and get none.
      */
-    roles: boolean
+    roles: boolean,
+    /**
+     * Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
+     * it a Terminal of Pi has the Terminal View only.
+     */
+    pi: boolean
 }
 
 /**
@@ -2357,7 +2362,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 commands: FfiConverterBool.readFromCursor(c), 
                 persistent: FfiConverterBool.readFromCursor(c), 
                 projects: FfiConverterBool.readFromCursor(c), 
-                roles: FfiConverterBool.readFromCursor(c)
+                roles: FfiConverterBool.readFromCursor(c), 
+                pi: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -2381,6 +2387,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.persistent, c);
             FfiConverterBool.writeIntoCursor(value.projects, c);
             FfiConverterBool.writeIntoCursor(value.roles, c);
+            FfiConverterBool.writeIntoCursor(value.pi, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -2402,7 +2409,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.commands) +
              FfiConverterBool.allocationSize(value.persistent) +
              FfiConverterBool.allocationSize(value.projects) +
-             FfiConverterBool.allocationSize(value.roles);
+             FfiConverterBool.allocationSize(value.roles) +
+             FfiConverterBool.allocationSize(value.pi);
             
         }
     };
@@ -3921,6 +3929,14 @@ export type TerminalView = {
      */
     ownScreen: boolean,
     /**
+     * The session has a Chat View, as far as its Host says.
+     */
+    talks: boolean,
+    /**
+     * The agent takes replies from the Chat View.
+     */
+    takesReplies: boolean,
+    /**
      * That agent session's id (`has_session`): a past session open in this Terminal is
      * resumed here instead of in a second agent.
      */
@@ -3982,6 +3998,8 @@ const FfiConverterTypeTerminalView = (() => {
                 prompt: FfiConverterOptionalTypePromptView.readFromCursor(c), 
                 inputHeld: FfiConverterBool.readFromCursor(c), 
                 ownScreen: FfiConverterBool.readFromCursor(c), 
+                talks: FfiConverterBool.readFromCursor(c), 
+                takesReplies: FfiConverterBool.readFromCursor(c), 
                 sessionId: FfiConverterOptionalString.readFromCursor(c), 
                 rights: FfiConverterOptionalTypeRightsView.readFromCursor(c), 
                 artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c)
@@ -4013,6 +4031,8 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalTypePromptView.writeIntoCursor(value.prompt, c);
             FfiConverterBool.writeIntoCursor(value.inputHeld, c);
             FfiConverterBool.writeIntoCursor(value.ownScreen, c);
+            FfiConverterBool.writeIntoCursor(value.talks, c);
+            FfiConverterBool.writeIntoCursor(value.takesReplies, c);
             FfiConverterOptionalString.writeIntoCursor(value.sessionId, c);
             FfiConverterOptionalTypeRightsView.writeIntoCursor(value.rights, c);
             FfiConverterSequenceTypeArtifactView.writeIntoCursor(value.artifacts, c);
@@ -4043,6 +4063,8 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterOptionalTypePromptView.allocationSize(value.prompt) +
              FfiConverterBool.allocationSize(value.inputHeld) +
              FfiConverterBool.allocationSize(value.ownScreen) +
+             FfiConverterBool.allocationSize(value.talks) +
+             FfiConverterBool.allocationSize(value.takesReplies) +
              FfiConverterOptionalString.allocationSize(value.sessionId) +
              FfiConverterOptionalTypeRightsView.allocationSize(value.rights) +
              FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts);

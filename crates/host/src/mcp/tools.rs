@@ -477,7 +477,7 @@ the user set before stays. Needs Control.",
     ToolDef {
         name: "ottiri_send",
         also: None,
-        description: "Type a message into another agent's Terminal (Claude Code or Codex). \
+        description: "Type a message into another agent's Terminal (Claude Code, Codex or Pi). \
 Ottiri writes a first line naming you as the sender, so the receiver knows who wrote it; it \
 cannot be hidden. Works for your team, and with a Link to the target or Control; without one the error is no_right: \
 ask with ottiri_request. Returns a reply id: call ottiri_wait with it, then ottiri_read for \
@@ -505,8 +505,8 @@ submitted and waits in the target's input box: tell the user, and do not send ke
     ToolDef {
         name: "ottiri_command",
         also: None,
-        description: "Run a command of the agent itself in another agent's Terminal (Claude Code \
-or Codex). `compact` summarizes its conversation when its context is nearly full; `new-session` \
+        description: "Run a command of the agent itself in another agent's Terminal (Claude Code, \
+Codex or Pi). `compact` summarizes its conversation when its context is nearly full; `new-session` \
 starts a new, empty conversation in the same Terminal, for example before the next task: the \
 agent then remembers nothing of the old one. Only between two turns: while the agent works, asks \
 something or has unsent text in its input box, the error is `busy` or `needs_you` and nothing is \
@@ -520,7 +520,7 @@ message is only text.",
                 json!({
                     "target": prop("string", T),
                     "command": {"type": "string", "enum": ["compact", "new-session"]},
-                    "keep": prop("string", "compact, Claude Code only: what the summary should keep, in one or two sentences, at most 500 bytes"),
+                    "keep": prop("string", "compact, Claude Code and Pi only: what the summary should keep, in one or two sentences, at most 500 bytes"),
                 }),
                 &["target", "command"],
             )

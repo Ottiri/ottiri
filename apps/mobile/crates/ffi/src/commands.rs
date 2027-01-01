@@ -45,7 +45,9 @@ fn read(list: serde_json::Value) -> Result<Vec<AgentCommandView>, FfiError> {
         text: it.text,
         about: it.about,
     };
-    Ok(list.into_iter().map(view).collect())
+    // The phone could not show what the others open in the agent's terminal.
+    let here = list.into_iter().filter(|it| !it.in_terminal);
+    Ok(here.map(view).collect())
 }
 
 #[cfg(test)]
@@ -54,7 +56,11 @@ mod tests {
 
     #[test]
     fn the_answer_is_read_and_the_question_may_be_sent() {
-        let list = read(serde_json::json!([{ "name": "tidy", "text": "$tidy" }])).unwrap();
+        let list = read(serde_json::json!([
+            { "name": "mcp", "text": "/mcp", "in_terminal": true },
+            { "name": "tidy", "text": "$tidy" }
+        ]))
+        .unwrap();
         assert_eq!(
             (list[0].text.as_str(), list[0].about.as_str()),
             ("$tidy", "")

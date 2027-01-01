@@ -14,7 +14,8 @@ use ottiri_core::agent_status::AgentStatus;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::{Role, ServerHandle, TestHook, TestPoint};
 use ottiri_protocol::agent_control::{
-    AgentOp, CallerClaim, Held as Rights, RequestedRight, RightsChange, TerminalArg, TerminalRef,
+    AgentCommand, AgentOp, CallerClaim, Held as Rights, RequestedRight, RightsChange, TerminalArg,
+    TerminalRef,
 };
 use ottiri_protocol::msg::{ClientMsg, Hello, OpenSpec, ServerMsg, TerminalInfo};
 use serde_json::{json, Value};
@@ -817,17 +818,17 @@ fn send_refusals() {
     let mut e = env();
     let a = e.open("claude");
     let b = e.ready();
-    let pi = e.open("pi");
+    let cursor = e.open("cursor");
     e.link(&a, &b, false);
-    e.link(&a, &pi, false);
+    e.link(&a, &cursor, false);
     let max = ottiri_protocol::msg::SUBMIT_MAX_BYTES - 512;
     assert_eq!(
         code(&e.op(Some(&a), send(&b, &"x".repeat(max + 1))).unwrap_err()),
         "too_large"
     );
-    let err = e.op(Some(&a), send(&pi, "hi")).unwrap_err();
+    let err = e.op(Some(&a), send(&cursor, "hi")).unwrap_err();
     assert_eq!(code(&err), "unsupported_agent");
-    assert!(err.contains("pi"), "{err}");
+    assert!(err.contains("cursor"), "{err}");
     // 20 a minute, counting only messages admitted: 8 queue, the rest find the queue
     // full and leave the allowance as it was.
     let busy = e.open("claude");
@@ -1099,18 +1100,19 @@ fn read_pages_with_a_checked_cursor() {
         "unknown_terminal"
     );
     // An agent whose conversation is not read: the status, and why no entries.
-    let pi = e.open("pi");
+    let cursor = e.open("cursor");
     let p = e
         .op(
             None,
             AgentOp::Read {
-                target: pi.arg(),
+                target: cursor.arg(),
                 limit: None,
                 before: None,
             },
         )
         .unwrap();
-    assert!(p["entriesUnsupported"].as_str().unwrap().contains("pi"));
+    let why = p["entriesUnsupported"].as_str().unwrap();
+    assert!(why.contains("cursor"), "{why}");
 }
 
 /// Control does not end what a person marked as persistent, and says who can.
@@ -1351,7 +1353,7 @@ fn the_agents_of_a_project_work_together_while_its_switch_is_on() {
     // A teammate does not make another one forget its work.
     let command = AgentOp::Command {
         target: by_folder.arg(),
-        command: ottiri_protocol::agent_control::AgentCommand::NewSession,
+        command: AgentCommand::NewSession,
         keep: None,
     };
     let said = e.op(Some(&chosen), command).unwrap_err();
@@ -1843,7 +1845,8 @@ fn rights_bg(srv: &ServerHandle, t: &Term, change: RightsChange) -> Bg<Result<Va
 }
 
 fn relaunch(e: &mut Env, t: &Term) {
-    let before = argv(&t.cwd).len();
+    let named = || fs::read_to_string(t.cwd.join("terminal.id")).unwrap_or_default();
+    let before = (argv(&t.cwd).len(), named());
     let r = e
         .desk
         .request(&ClientMsg::TermRelaunch {
@@ -1854,7 +1857,9 @@ fn relaunch(e: &mut Env, t: &Term) {
         .unwrap();
     assert_eq!(r["relaunched"], json!(true), "{r}");
     let deadline = Instant::now() + T;
-    while argv(&t.cwd).len() <= before {
+    // It says who it is a moment after it started.
+    let back = |now: String| now != before.1 && now.ends_with('\n');
+    while argv(&t.cwd).len() <= before.0 || !back(named()) {
         assert!(Instant::now() < deadline, "not relaunched");
         std::thread::sleep(ms(20));
     }
@@ -1940,6 +1945,9 @@ fn a_grant_whose_save_fails_never_authorizes_a_write() {
             target: TerminalRef::local(b.id),
         },
     );
+    // Where they started is saved a moment later.
+    e.desk
+        .terminals_where(|l| l.iter().all(|i| i.meta.contains_key("startPlace")));
     let tmp = e.h.paths().state.with_file_name("terminals.json.tmp");
     fs::create_dir_all(&tmp).unwrap();
     e.hold.at(Some(TestPoint::RightsStaged));
@@ -3171,7 +3179,9 @@ fn a_message_reaches_pi_through_its_inbox() {
     let look = |taken: Vec<Uuid>, timeout_s| AgentOp::Inbox {
         fresh: false,
         taken,
+        refused: vec![],
         timeout_s: Some(timeout_s),
+        commands: None,
     };
     let refused = e.op(Some(&claude), look(vec![], 0)).unwrap_err();
     assert_eq!(code(&refused), "not_agent");
@@ -3230,4 +3240,195 @@ fn a_message_reaches_pi_through_its_inbox() {
     assert_eq!(none, json!({"messages": []}), "Pi never gets it");
     assert_eq!(phone.request(&submit).unwrap(), back);
     assert!(pi.input().is_empty(), "nothing is typed");
+}
+
+/// An agent's message reaches Pi with its sender in the first line, and waiting for it ends
+/// with the work that followed it. One whose Link is taken back before Pi looks never gets
+/// there, and its sender is told.
+#[test]
+fn an_agent_sends_to_pi_and_waits_for_it() {
+    let mut e = env();
+    let (pi, a) = (e.open("pi"), e.open("claude"));
+    let look = |taken: Vec<Uuid>| AgentOp::Inbox {
+        fresh: false,
+        taken,
+        refused: vec![],
+        timeout_s: Some(0),
+        commands: None,
+    };
+    let id = |sent: &Value| -> Uuid { sent["reply"].as_str().unwrap().parse().unwrap() };
+    let refused = e.op(Some(&a), send(&pi, "hi")).unwrap_err();
+    assert_eq!(code(&refused), "unknown_terminal");
+    e.link(&a, &pi, false);
+    let refused = e.op(Some(&a), send(&pi, "hi")).unwrap_err();
+    assert!(refused.contains("does not listen"), "{refused}");
+    e.op(Some(&pi), look(vec![])).unwrap();
+
+    // It works on something else when the message comes, and ends that first.
+    e.status(&pi, AgentStatus::Working);
+    let first = id(&e.op(Some(&a), send(&pi, "please look")).unwrap());
+    let got = e.op(Some(&pi), look(vec![])).unwrap();
+    let text = got["messages"][0]["text"].as_str().unwrap();
+    let (sender, body) = text.split_once('\n').unwrap();
+    assert_eq!(body, "please look");
+    assert!(sender.contains(&a.id.to_string()[..8]), "{sender}");
+    e.status(&pi, AgentStatus::Finished);
+    let early = e.op(Some(&a), wait(&pi, Some(first), 1)).unwrap();
+    assert_eq!(early["outcome"], "timeout", "Pi does not have it yet");
+    e.op(Some(&pi), look(vec![first])).unwrap();
+    let early = e.op(Some(&a), wait(&pi, Some(first), 1)).unwrap();
+    assert_eq!(early["outcome"], "timeout", "the work before it ended");
+    e.status(&pi, AgentStatus::Working);
+    e.status(&pi, AgentStatus::Finished);
+    let end = e.op(Some(&a), wait(&pi, Some(first), 5)).unwrap();
+    assert_eq!(end["outcome"], "finished");
+
+    // An answer that is there before Pi's word that it has the message.
+    let quick = id(&e.op(Some(&a), send(&pi, "quick")).unwrap());
+    e.op(Some(&pi), look(vec![])).unwrap();
+    e.status(&pi, AgentStatus::Working);
+    e.status(&pi, AgentStatus::Finished);
+    e.op(Some(&pi), look(vec![quick])).unwrap();
+    let end = e.op(Some(&a), wait(&pi, Some(quick), 5)).unwrap();
+    assert_eq!(end["outcome"], "finished");
+
+    // A command is for the moment between the two turns that its sender saw: not for after
+    // another one, which began and ended while it waited.
+    let mut offers = look(vec![]);
+    if let AgentOp::Inbox { commands, .. } = &mut offers {
+        *commands = Some(vec![]);
+    }
+    e.op(Some(&pi), offers.clone()).unwrap();
+    let command = |command| AgentOp::Command {
+        target: pi.arg(),
+        command,
+        keep: None,
+    };
+    let mut asks = surface(&e.srv);
+    let asked = asks.request_id();
+    let new = ClientMsg::AgentOp {
+        caller: Some(a.claim()),
+        op: command(AgentCommand::NewSession),
+    };
+    asks.send(&new, Some(asked));
+    // Pi has nothing to compact, so this one never waits itself.
+    let waits = || {
+        let said = e.op(Some(&a), command(AgentCommand::Compact)).unwrap_err();
+        said.contains("waiting for it")
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while !waits() {
+        assert!(Instant::now() < until, "the command never waits");
+    }
+    e.status(&pi, AgentStatus::Working);
+    e.status(&pi, AgentStatus::Finished);
+    let got = e.op(Some(&pi), offers).unwrap();
+    assert_eq!(got, json!({"messages": []}), "a turn came between");
+    let said = asks.wait_res(asked).unwrap_err();
+    assert!(said.contains("nothing was changed"), "{said}");
+
+    let late = id(&e.op(Some(&a), send(&pi, "too late")).unwrap());
+    e.rights(
+        &a,
+        RightsChange::LinkRemove {
+            target: TerminalRef::local(pi.id),
+        },
+    );
+    let got = e.op(Some(&pi), look(vec![])).unwrap();
+    assert_eq!(got, json!({"messages": []}), "its right is gone");
+    let told = e.desk.request(&ClientMsg::TermSubmitStatus {
+        terminal: pi.id,
+        replies: vec![late],
+    });
+    let back = json!([{"reply": late, "state": "returned", "reason": "cancelled"}]);
+    assert_eq!(told.unwrap(), back);
+    assert!(pi.input().is_empty(), "nothing is typed");
+}
+
+/// What a person asks of Pi beside a message goes the same way, and only to an extension that
+/// knows it: one of an older Ottiri would take it for words.
+#[test]
+fn pi_is_stopped_and_commanded_through_its_inbox() {
+    let mut e = env();
+    let pi = e.open("pi");
+    let look = |fresh, taken: Vec<Uuid>, commands: Option<&str>| AgentOp::Inbox {
+        fresh,
+        taken,
+        refused: vec![],
+        timeout_s: Some(0),
+        commands: commands.map(|name| {
+            let one = json!([{"name": name, "text": format!("/{name}"), "about": ""}]);
+            serde_json::from_value(one).unwrap()
+        }),
+    };
+    let submit = |reply, text: &str| ClientMsg::TermSubmit {
+        terminal: pi.id,
+        reply,
+        text: text.into(),
+        files: vec![],
+        handled_completion_id: None,
+    };
+    let ids: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
+    e.op(Some(&pi), look(true, vec![], None)).unwrap();
+    let old = e.desk.request(&submit(ids[0], "/compact")).unwrap_err();
+    assert!(old.contains("older Ottiri"), "{old}");
+    e.op(Some(&pi), look(false, vec![], Some("tidy"))).unwrap();
+
+    let refused = e.desk.request(&submit(ids[0], "/model x")).unwrap_err();
+    assert!(refused.contains("/model"), "{refused}");
+    for (id, text) in [
+        (1, "/compact the plan"),
+        (2, "/tidy src"),
+        (3, "/etc/hosts is odd"),
+        (4, "/new"),
+    ] {
+        e.desk.request(&submit(ids[id], text)).unwrap();
+    }
+    // One at a time, each once the one before is confirmed.
+    let mut taken = vec![];
+    for (id, mut want) in [
+        (1, json!({"text": "the plan", "act": "compact"})),
+        (2, json!({"text": "/tidy src", "command": true})),
+        (3, json!({"text": "/etc/hosts is odd"})),
+        (4, json!({"text": "", "act": "new-session"})),
+    ] {
+        want["reply"] = json!(ids[id]);
+        let got = e.op(Some(&pi), look(false, taken, Some("tidy"))).unwrap();
+        assert_eq!(got["messages"], json!([want]));
+        taken = vec![ids[id]];
+    }
+    // The new session takes the extension with it before it can say anything.
+    e.op(Some(&pi), look(true, vec![], Some("tidy"))).unwrap();
+    let told = e.desk.request(&ClientMsg::TermSubmitStatus {
+        terminal: pi.id,
+        replies: vec![ids[4]],
+    });
+    assert_eq!(told.unwrap()[0]["state"], "sent");
+
+    let stop = |at| ClientMsg::TermStop {
+        terminal: pi.id,
+        status_at_ms: at,
+    };
+    e.status(&pi, AgentStatus::Working);
+    let at = e.info(&pi).status_at_ms.unwrap();
+    assert!(
+        e.desk.request(&stop(at - 100_000)).is_err(),
+        "an older turn"
+    );
+    let asked = e.desk.request_id();
+    e.desk.send(&stop(at), Some(asked));
+    let mut wait = look(false, vec![], Some("tidy"));
+    if let AgentOp::Inbox { timeout_s, .. } = &mut wait {
+        *timeout_s = Some(5);
+    }
+    let got = e.op(Some(&pi), wait).unwrap();
+    assert_eq!(got["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(got["messages"][0]["act"], "stop");
+    // The answer comes when Pi has it.
+    let reply = serde_json::from_value(got["messages"][0]["reply"].clone()).unwrap();
+    e.op(Some(&pi), look(false, vec![reply], Some("tidy")))
+        .unwrap();
+    e.desk.wait_res(asked).unwrap();
+    e.status(&pi, AgentStatus::Finished);
+    assert!(e.desk.request(&stop(at)).is_err(), "it has ended");
 }
