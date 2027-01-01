@@ -853,7 +853,8 @@ def around(host, size):
         host.until(id, 'working', 'the slow answer')
         host.sent(id, 'one while it works', 'a message to a working Claude')
         host.until(id, 'finished', 'the last answer', seconds=30)
-        assert any('one while it works' in text for text in Model.prompts), Model.prompts[-3:]
+        # It can finish the slow answer first.
+        wait_for(lambda: any('one while it works' in text for text in Model.prompts), 'the last message', host.process)
     finally:
         settings.write_text(kept)
     print(f'PASS: a message reaches Claude with an unknown status line ({size[0]} columns)', flush=True)
