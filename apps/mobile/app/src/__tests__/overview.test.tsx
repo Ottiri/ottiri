@@ -207,6 +207,12 @@ describe('Terminals by project', () => {
     await press('project-delete-ok');
     expect(done().slice(2)).toEqual(['deleteProject:git:x/relay', 'deleteProject:git:x/relay']);
     expect(screen.queryByTestId('project-menu')).toBeNull();
+    // A switch leaves the menu open. Without a project manager nobody could answer prompts.
+    fireEvent.press(screen.getByTestId('project-menu-git:x/relay'));
+    expect(screen.queryByTestId('project-manager-answers')).toBeNull();
+    await act(async () => { fireEvent(screen.getByTestId('project-communicate'), 'valueChange', true); });
+    expect(done().slice(4)).toEqual(['communicateProject:git:x/relay:true']);
+    expect(screen.getByTestId('project-menu')).toBeTruthy();
   });
 
   it('offers only a new session for a folder on an older computer', () => {

@@ -54,6 +54,7 @@ fn record(agent: &str, cols: u16, rows: u16) -> PersistedTerminal {
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        unheard: false,
         ended: None,
     }
 }

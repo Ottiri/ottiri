@@ -1333,6 +1333,21 @@ pub fn composer_takes(run: impl Fn(&str), cwd: &Path, shown: &str) {
     }
 }
 
+/// [`composer_takes`] with the last message that the Daemon typed, of everything in `input`.
+pub fn takes_last(run: impl Fn(&str), cwd: &Path, input: &str) {
+    let last = input.rsplit("\u{1b}[200~").next().unwrap();
+    let said = last.split("\u{1b}[201~").next().unwrap();
+    let shown = match said.matches('\n').count() {
+        0 => {
+            let all: Vec<char> = said.chars().collect();
+            let rows = all.chunks(90).map(|row| row.iter().collect::<String>());
+            rows.collect::<Vec<_>>().join("\r\n  ")
+        }
+        lines => format!("[Pasted text #1 +{lines} lines]"),
+    };
+    composer_takes(run, cwd, &shown);
+}
+
 /// Call a tool as the agent of a Terminal in `cwd`: `run` executes a shell line in it.
 pub fn terminal_mcp(
     run: impl Fn(&str),

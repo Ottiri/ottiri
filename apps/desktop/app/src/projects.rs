@@ -69,9 +69,12 @@ impl World {
         label(own.map_or_else(|| self.list.name(id), String::as_str))
     }
 
-    pub fn role(&self, info: &TerminalInfo) -> Option<Role> {
+    pub fn role(&self, host: &str, info: &TerminalInfo) -> Option<Role> {
         info.spec.direct_agent()?;
-        self.roles.of(&info.meta)
+        let id = self.of(host, info);
+        let terminal = info.terminal.to_string();
+        self.list
+            .role(&self.roles, id.as_deref(), &info.meta, &terminal)
     }
 
     /// The name of the Project of a session, else that of its folder.

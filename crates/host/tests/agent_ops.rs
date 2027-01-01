@@ -1608,6 +1608,368 @@ fn an_agent_knows_its_role() {
     assert_eq!(whoami(&e, &c)["role"], Value::Null);
 }
 
+/// A person makes one session the project manager. That one starts and closes sessions in its own
+/// Project, hears of them, answers them when the user lets it, and can do nothing else (ADR-0020).
+#[test]
+fn a_project_manager_works_in_its_project_only() {
+    use ottiri_protocol::projects::{Manager, Projects};
+    let mut e = env();
+    let (pm, other, boss) = (e.ready(), e.ready(), e.open("claude"));
+    e.rights(&boss, RightsChange::Control { on: true });
+    let project = e.h.project("work");
+    fs::write(project.join("agent.sh"), AGENT).unwrap();
+    e.reapers.push(FakeReaper(project.join("pids.log")));
+    let update = |t: &Term, meta: Value| ClientMsg::TermUpdate {
+        terminal: t.id,
+        session_id: None,
+        meta: meta.as_object().cloned(),
+    };
+    let forged = json!({ "project": "one", "startedBy": pm.id, "managerKey": pm.id });
+    e.desk.request(&update(&other, forged)).unwrap();
+    e.desk
+        .request(&update(&pm, json!({ "project": "one" })))
+        .unwrap();
+    let mut list = Projects::default();
+    list.create("one", "One", 1).unwrap();
+    list.create("two", "Two", 1).unwrap();
+    let state = std::cell::RefCell::new((list, 2));
+    let set = |e: &mut Env, talk: bool, who: Option<&Term>, answers: bool| {
+        let (list, at) = &mut *state.borrow_mut();
+        *at += 1;
+        let who = who.map(|t| Manager {
+            host: None,
+            key: t.id.to_string(),
+        });
+        list.set_talk("one", talk, *at).unwrap();
+        list.set_manager("one", who, *at).unwrap();
+        list.set_answers("one", answers, *at).unwrap();
+        e.desk
+            .call("projects_merge", json!({ "list": list }))
+            .unwrap();
+    };
+    let open = |to: Option<&str>, role: &str, skip: Option<bool>, shell: bool| AgentOp::Open {
+        agent: "claude".into(),
+        project: project.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        shell,
+        skip_permissions: skip,
+        in_project: to.map(str::to_owned),
+        role: Some(role.into()),
+    };
+    let refused = |e: &Env, who: &Term, op: AgentOp, want: &str| {
+        let said = e.op(Some(who), op.clone()).unwrap_err();
+        assert_eq!(code(&said), want, "{op:?}: {said}");
+    };
+    let good = || open(None, "Programmer", None, false);
+    let close = |t: &Term| AgentOp::Close { terminal: t.arg() };
+    let text = |t: &Term| String::from_utf8_lossy(&t.input()).into_owned();
+    let told = |t: &Term, what: &str| {
+        let end = Instant::now() + T;
+        while !text(t).contains(what) {
+            assert!(Instant::now() < end, "{what}: {:?}", text(t));
+            std::thread::sleep(ms(20));
+        }
+    };
+    // Its turn about what it was told is over.
+    let idle = |e: &mut Env, t: &Term| {
+        takes_last(|line| t.run(line), &t.cwd, &text(t));
+        e.status(t, AgentStatus::Working);
+        e.status(t, AgentStatus::Finished);
+    };
+    set(&mut e, true, None, false);
+    refused(&e, &pm, good(), "no_right");
+    set(&mut e, false, Some(&pm), true);
+    refused(&e, &pm, good(), "no_right");
+    set(&mut e, true, Some(&pm), false);
+    told(&pm, "Your role is Project manager now.");
+    idle(&mut e, &pm);
+    let me = e.op(Some(&pm), AgentOp::Whoami).unwrap();
+    assert_eq!(
+        (&me["role"], &me["manager"]),
+        (&json!("Project manager"), &json!(true))
+    );
+    // Not for the others, nor somewhere else, nor with more than it has.
+    refused(&e, &other, good(), "no_right");
+    for to in ["two", "none", "nowhere"] {
+        refused(
+            &e,
+            &pm,
+            open(Some(to), "Programmer", None, false),
+            "no_right",
+        );
+    }
+    refused(
+        &e,
+        &pm,
+        open(None, "Project manager", None, false),
+        "person_only",
+    );
+    refused(
+        &e,
+        &pm,
+        open(None, "Programmer", Some(true), false),
+        "forbidden_param",
+    );
+    refused(&e, &pm, open(None, "Programmer", None, true), "person_only");
+    for op in [
+        AgentOp::RoleSet {
+            terminal: other.arg(),
+            role: "Reviewer".into(),
+        },
+        AgentOp::Name {
+            terminal: other.arg(),
+            name: None,
+        },
+        AgentOp::ProjectMove {
+            terminal: other.arg(),
+            project: "two".into(),
+            chosen: None,
+        },
+        close(&other),
+    ] {
+        refused(&e, &pm, op, "no_right");
+    }
+    // Control gives nobody that role, and takes it from nobody.
+    for (who, role) in [
+        (&other, "Project manager"),
+        (&other, "manager"),
+        (&pm, "Reviewer"),
+    ] {
+        let op = AgentOp::RoleSet {
+            terminal: who.arg(),
+            role: role.into(),
+        };
+        refused(&e, &boss, op, "person_only");
+    }
+    let seen = e.op(Some(&pm), AgentOp::Projects).unwrap();
+    assert_eq!(seen["named"].as_array().unwrap().len(), 1, "{seen}");
+
+    let start = |e: &mut Env, who: &Term| {
+        _ = fs::remove_file(project.join("terminal.id"));
+        for n in 0..9 {
+            _ = fs::remove_file(project.join(format!("ctl.{n}")));
+            _ = fs::remove_file(project.join(format!("ack.{n}")));
+        }
+        let opened = e.op(Some(who), good()).unwrap();
+        assert_eq!(opened["inProject"], "One");
+        let t = Term {
+            id: serde_json::from_value(opened["terminal"].clone()).unwrap(),
+            cwd: project.clone(),
+        };
+        t.claim();
+        t
+    };
+    let started = start(&mut e, &pm);
+    assert_eq!(e.info(&started).meta["startedBy"], json!(pm.id));
+    e.status(&started, AgentStatus::Finished);
+    told(
+        &pm,
+        &format!("The session {}, which you started, finished", started.id),
+    );
+    idle(&mut e, &pm);
+    // Somebody else's session is the user's.
+    e.status(&other, AgentStatus::Finished);
+
+    e.status(&started, AgentStatus::Working);
+    started.show("claude-bash-100x30");
+    e.status(&started, AgentStatus::NeedsYou);
+    told(&pm, "needs an answer from the user");
+    idle(&mut e, &pm);
+    let end = Instant::now() + T;
+    let prompt = loop {
+        if let Some(it) = e.info(&started).permission_prompt {
+            break it;
+        }
+        assert!(Instant::now() < end, "no prompt");
+        std::thread::sleep(ms(20));
+    };
+    let answer = |t: &Term| AgentOp::Answer {
+        target: t.arg(),
+        prompt: prompt.id,
+        option: 0,
+    };
+    refused(&e, &pm, answer(&started), "no_right");
+    set(&mut e, true, Some(&pm), true);
+    for (who, what) in [
+        (&other, &started),
+        (&boss, &started),
+        (&pm, &other),
+        (&pm, &boss),
+    ] {
+        let said = e.op(Some(who), answer(what)).unwrap_err();
+        assert!(
+            ["no_right", "unknown_terminal"].contains(&code(&said)),
+            "{said}"
+        );
+    }
+    set(&mut e, true, Some(&pm), true);
+    started.show("claude-composer-idle");
+    e.status(&started, AgentStatus::Working);
+    started.show("claude-bash-100x30");
+    e.status(&started, AgentStatus::NeedsYou);
+    told(&pm, "then answer it with ottiri_answer");
+    idle(&mut e, &pm);
+    // It is the user's once the project manager, who knows it, may not answer it any more.
+    let read = AgentOp::Read {
+        target: started.arg(),
+        limit: None,
+        before: None,
+    };
+    e.op(Some(&pm), read).unwrap();
+    assert!(e.info(&started).quiet);
+    set(&mut e, true, Some(&pm), false);
+    assert!(!e.info(&started).quiet);
+    set(&mut e, true, Some(&pm), true);
+    let prompt = e.info(&started).permission_prompt.unwrap();
+    let op = AgentOp::Answer {
+        target: started.arg(),
+        prompt: prompt.id,
+        option: 0,
+    };
+    // Its right does not end between the check and the key.
+    e.hold.at(Some(TestPoint::KeysRightsChecked));
+    let (mut c, caller) = (surface(&e.srv), Some(pm.claim()));
+    let waits = Bg::run(move || c.request(&ClientMsg::AgentOp { caller, op }));
+    e.hold.wait_held();
+    let off = {
+        let (list, at) = &mut *state.borrow_mut();
+        *at += 1;
+        list.set_answers("one", false, *at).unwrap();
+        json!({ "list": list })
+    };
+    let mut c = Client::in_process(&e.srv, Role::Desktop);
+    let ends = Bg::run(move || c.call("projects_merge", off));
+    assert!(ends.after(ms(400)).is_none() && started.input().is_empty());
+    e.hold.at(None);
+    ends.join().unwrap();
+    waits.join().unwrap();
+    let end = Instant::now() + T;
+    let kept = loop {
+        if let Some(it) = e.info(&started).meta.get("managerAnswers") {
+            break it.clone();
+        }
+        assert!(Instant::now() < end, "the answer is not kept");
+        std::thread::sleep(ms(20));
+    };
+    assert_eq!(kept[0]["answer"], json!(prompt.options[0].label), "{kept}");
+
+    // What was interrupted does not finish any more: that is said too.
+    e.status(&started, AgentStatus::Working);
+    let sid = Uuid::new_v4().to_string();
+    claude_history(&e.h, &project, &sid);
+    let named = ClientMsg::TermEvent {
+        terminal: started.id,
+        run: started.claim().run,
+        status: AgentStatus::Working,
+        session_id: Some(sid.clone()),
+        session_reason: None,
+        session_incarnation: None,
+        session_seq: None,
+        link_only: false,
+        session_cwd: None,
+        background: Vec::new(),
+        aside: false,
+    };
+    e.desk.request(&named).unwrap();
+    let end = Instant::now() + T;
+    while e.info(&started).spec.session_id.as_ref() != Some(&sid) {
+        assert!(Instant::now() < end, "its session is not known");
+        std::thread::sleep(ms(20));
+    }
+    relaunch(&mut e, &started);
+    told(&pm, "was started again");
+    idle(&mut e, &pm);
+
+    // All of it ends with the role, also when a person gives it another one, and goes on with the
+    // session in another Terminal.
+    e.desk
+        .request(&update(&pm, json!({ "role": "reviewer" })))
+        .unwrap();
+    for op in [good(), close(&started), answer(&started)] {
+        refused(&e, &pm, op, "no_right");
+    }
+    let alone = e.open("claude");
+    let none = e
+        .desk
+        .request(&update(&alone, json!({ "role": "manager", "project": "" })));
+    assert!(none.is_err() || e.info(&alone).meta.get("role").is_none());
+    e.desk
+        .request(&update(&other, json!({ "role": "manager" })))
+        .unwrap();
+    let me = e.op(Some(&other), AgentOp::Whoami).unwrap();
+    assert_eq!(me["manager"], json!(true));
+    // The list that a device kept is older than that.
+    {
+        let held = e.desk.call("projects_get", json!({})).unwrap();
+        let (list, at) = &mut *state.borrow_mut();
+        *list = serde_json::from_value(held["list"].clone()).unwrap();
+        *at = held["list"]["one"]["at"].as_u64().unwrap();
+    }
+    for op in [good(), close(&started), answer(&started)] {
+        refused(&e, &pm, op, "no_right");
+    }
+    refused(&e, &other, close(&started), "no_right");
+    set(&mut e, true, Some(&pm), false);
+    let launch = e.info(&pm).spec;
+    e.desk
+        .request(&ClientMsg::TermClose { terminal: pm.id })
+        .unwrap();
+    let again = Term {
+        id: Uuid::new_v4(),
+        cwd: pm.cwd.clone(),
+    };
+    let msg = ClientMsg::TermOpen {
+        spec: OpenSpec {
+            terminal: again.id,
+            launch,
+            cols: 100,
+            rows: 30,
+            meta: Default::default(),
+            first_message: None,
+            adopt_existing: false,
+        },
+    };
+    let end = Instant::now() + T;
+    while let Err(why) = e.desk.request(&msg) {
+        assert!(Instant::now() < end, "{why}");
+        std::thread::sleep(ms(50));
+    }
+    e.op(Some(&again), close(&started)).unwrap();
+    let last = start(&mut e, &again);
+    e.desk
+        .request(&ClientMsg::TermClose { terminal: last.id })
+        .unwrap();
+    again.show("claude-composer-idle");
+    told(&again, "was closed by the user");
+    assert!(!text(&again).contains(&format!("{}), which you started, was", started.id)));
+    assert!(!text(&again).contains(&other.id.to_string()));
+
+    // It is none any more once it is in another Project, where it gets no right by that.
+    let who = |e: &mut Env| {
+        let held = e.desk.call("projects_get", json!({})).unwrap();
+        held["list"]["one"]["manager"]["key"].clone()
+    };
+    e.desk
+        .request(&update(&other, json!({ "role": "manager" })))
+        .unwrap();
+    assert!(who(&mut e).is_string());
+    let op = AgentOp::ProjectMove {
+        terminal: other.arg(),
+        project: "two".into(),
+        chosen: None,
+    };
+    e.op(Some(&boss), op).unwrap();
+    refused(&e, &other, good(), "no_right");
+    let end = Instant::now() + T;
+    while !who(&mut e).is_null() {
+        assert!(Instant::now() < end, "the project still has one");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let held = e.desk.call("projects_get", json!({})).unwrap();
+    assert!(held["list"]["two"]["manager"].is_null(), "{held}");
+}
+
 // ── Open and relaunch ────────────────────────────────────────────────────
 
 fn argv(cwd: &Path) -> Vec<Vec<String>> {

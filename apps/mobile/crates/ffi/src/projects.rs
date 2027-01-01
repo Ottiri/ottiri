@@ -15,10 +15,11 @@ use crate::error::FfiError;
 use crate::hosts::now_ms;
 use crate::request::{self, fence_terminal, Target};
 use crate::ring::{Core, St};
-use crate::types::{HostView, NamedProject, ProjectInfo, ProjectPart};
+use crate::types::{AnsweredPrompt, HostView, NamedProject, ProjectInfo, ProjectPart};
 use ottiri_protocol::msg::{ClientMsg, TerminalInfo};
 use ottiri_protocol::projects::{
-    self, chosen, folder_id, Held, Place, Projects, Step, FOLDERS_MAX, META, NAME_MAX_CHARS,
+    self, chosen, folder_id, manager_key, started_by, Answer, Held, Place, Projects, Step, ANSWERS,
+    FOLDERS_MAX, MANAGER_KEY, META, NAME_MAX_CHARS, STARTED_BY,
 };
 use ottiri_protocol::ring::SignKey;
 use ottiri_protocol::roles::{self, Roles};
@@ -40,7 +41,7 @@ pub(crate) struct Said {
     terminals: HashMap<String, Own>,
 }
 
-/// One Terminal's choices and the repository of its folder.
+/// One Terminal's choices, what its Host keeps about its project manager, and the repository of its folder.
 #[derive(Default)]
 struct Own {
     meta: Map<String, Value>,
@@ -52,8 +53,10 @@ impl Said {
         let own = |t: &TerminalInfo| {
             let project = chosen(&t.meta).map(|id| (META.to_owned(), id.into()));
             let role = roles::chosen(&t.meta).map(|id| (roles::META.to_owned(), id.into()));
+            let kept = [MANAGER_KEY, STARTED_BY, ANSWERS].into_iter();
+            let kept = kept.filter_map(|it| Some((it.to_owned(), t.meta.get(it)?.clone())));
             Own {
-                meta: project.into_iter().chain(role).collect(),
+                meta: project.into_iter().chain(role).chain(kept).collect(),
                 place: t.place.clone(),
             }
         };
@@ -117,6 +120,19 @@ pub(crate) fn fill(st: &St, hosts: &mut [HostView]) -> Vec<ProjectInfo> {
     let places = st.hosts.values().flat_map(|h| h.said.terminals.values());
     let names = Names::new(&list, places.filter_map(|own| own.place.as_ref()));
     let mut all: BTreeMap<String, bool> = list.named().map(|id| (id.to_owned(), true)).collect();
+    let roles = st.carrier.roles();
+    let mut starters = HashMap::new();
+    for h in hosts.iter() {
+        let said = said(&h.member.sign_key);
+        for t in &h.terminals {
+            let Some(own) = said.and_then(|it| it.terminals.get(&t.id)) else {
+                continue;
+            };
+            let name = t.custom_title.clone().or(t.title.clone());
+            let key = manager_key(&own.meta, &t.id).to_owned();
+            starters.insert(key, name.unwrap_or_default());
+        }
+    }
     for h in hosts {
         let can = h.features.is_some_and(|f| f.projects);
         let said = said(&h.member.sign_key);
@@ -137,8 +153,20 @@ pub(crate) fn fill(st: &St, hosts: &mut [HostView]) -> Vec<ProjectInfo> {
             }
             t.project = id;
             let role = h.features.filter(|f| f.roles);
-            let role = role.and_then(|_| st.carrier.roles().of(&own.meta));
+            let role = role.and_then(|_| list.role(roles, t.project.as_deref(), &own.meta, &t.id));
             (t.role, t.role_name) = role.map(|it| (it.id, it.name)).unzip();
+            if let Some(by) = started_by(&own.meta) {
+                let acts = t.project.as_deref().filter(|id| list.talks(id));
+                let acts = acts.and_then(|id| list.acting(roles, id));
+                t.managed = acts.is_some_and(|it| it.key == by);
+                t.started_by = Some(starters.get(by).cloned().unwrap_or_default());
+                let all = Answer::all(&own.meta).into_iter().rev();
+                let view = |it: Answer| AnsweredPrompt {
+                    question: it.question,
+                    answer: it.answer,
+                };
+                t.answered = all.map(view).collect();
+            }
         }
     }
     let mut all: Vec<_> = all
@@ -146,6 +174,8 @@ pub(crate) fn fill(st: &St, hosts: &mut [HostView]) -> Vec<ProjectInfo> {
         .map(|(id, changeable)| ProjectInfo {
             name: names.name(&id),
             parts: parts(&names, &id),
+            communicates: list.talks(&id),
+            manager_answers: list.acting(roles, &id).map(|_| list.answers(&id)),
             id,
             changeable,
         })

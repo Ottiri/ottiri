@@ -179,12 +179,22 @@ impl App {
         done
     }
 
+    /// Let the project manager answer the prompts of the sessions that it started, or not any more.
+    pub(super) fn let_answer(&self, id: &str) {
+        let on = !self.known_work().list.answers(id);
+        if let Err(why) = self.organise(&[id], |list, now| list.set_answers(id, on, now)) {
+            self.notice(&sentence(why));
+        }
+    }
+
     /// Let the agents of a Project communicate, or not any more.
     pub(super) fn let_talk(&self, id: &str) {
         let on = !self.known_work().list.talks(id);
         if let Err(why) = self.organise(&[id], |list, now| list.set_talk(id, on, now)) {
             return self.notice(&sentence(why));
         }
+        // What `give_role` said about it is done.
+        self.notice("");
         let of = self.hosts_of(id);
         let hosts = self.hosts.snapshot();
         let apart = of.iter().filter(|id| self.hosts.apart(id));
@@ -485,6 +495,16 @@ impl App {
     }
 
     /// The Project that was chosen, as a Host has to be told.
+    /// Whether the session that is about to start gets a Project.
+    pub(super) fn new_has_project(&self) -> bool {
+        let work = self.work.borrow();
+        match &work.choice {
+            Choice::Folder => work.suggestion.now.is_some(),
+            Choice::None => false,
+            Choice::Known(_) | Choice::New(_) => true,
+        }
+    }
+
     pub(super) fn settle_choice(
         &self,
         resumed: bool,

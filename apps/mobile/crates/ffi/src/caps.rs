@@ -56,6 +56,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_PERSISTENT,
     cap::PROJECTS,
     cap::ROLES,
+    cap::MANAGER,
     cap::AGENT_PI,
 ];
 
@@ -120,6 +121,8 @@ pub struct HostFeatures {
     pub projects: bool,
     /// The roles of agents (`roles`). Without it the Host's agents have none and get none.
     pub roles: bool,
+    /// An agent can be the project manager (`project-manager`).
+    pub manager: bool,
     /// Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
     /// it a Terminal of Pi has the Terminal View only.
     pub pi: bool,
@@ -153,6 +156,7 @@ impl HostFeatures {
             persistent: has(cap::TERM_PERSISTENT),
             projects: has(cap::PROJECTS),
             roles: has(cap::ROLES),
+            manager: has(cap::MANAGER),
             pi: has(cap::AGENT_PI),
         }
     }
@@ -172,6 +176,7 @@ impl HostFeatures {
             cap::TERM_PERSISTENT => self.persistent,
             cap::PROJECTS => self.projects,
             cap::ROLES => self.roles,
+            cap::MANAGER => self.manager,
             cap::AGENT_PI => self.pi,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
@@ -231,7 +236,7 @@ mod tests {
     #[test]
     fn features_follow_capabilities() {
         let none = HostFeatures::default();
-        let table: [(&[&str], HostFeatures); 21] = [
+        let table: [(&[&str], HostFeatures); 22] = [
             (&[], none),
             (
                 &[cap::PROJECTS],
@@ -244,6 +249,13 @@ mod tests {
                 &[cap::ROLES],
                 HostFeatures {
                     roles: true,
+                    ..none
+                },
+            ),
+            (
+                &[cap::MANAGER],
+                HostFeatures {
+                    manager: true,
                     ..none
                 },
             ),
@@ -444,6 +456,8 @@ mod tests {
             cap::PROJECTS => Consumer::Feature(|f| f.projects),
             // The list and the choice (roles.rs).
             cap::ROLES => Consumer::Feature(|f| f.roles),
+            // One more role (roles.rs), the switch and who started a session (projects.rs).
+            cap::MANAGER => Consumer::Feature(|f| f.manager),
             // Its chat, a new one and past ones (newchat.rs, history.rs).
             cap::AGENT_PI => Consumer::Feature(|f| f.pi),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
@@ -521,6 +535,7 @@ mod tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         }
     }
 

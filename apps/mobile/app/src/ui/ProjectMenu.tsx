@@ -11,7 +11,7 @@ import type { Palette } from '../theme/palette';
 import { BottomSheet } from './BottomSheet';
 import { projectError, ProjectNameForm, ProjectPicker } from './ProjectPicker';
 import { newProjectChatRoute } from './routes';
-import { minimumTarget, ThemedText as Text } from './ThemedControls';
+import { minimumTarget, ThemedSwitch, ThemedText as Text } from './ThemedControls';
 
 const p = strings.project;
 
@@ -24,13 +24,14 @@ export function ProjectMenu({ project, onClose }: { project: Project; onClose: (
   const [view, setView] = useState<'actions' | 'rename' | 'join' | 'separate' | 'delete'>('actions');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const change = async (what: ProjectChange) => {
+  const change = async (what: ProjectChange, stay = false) => {
     if (busy || isLocked()) return;
     setBusy(true);
     setError(null);
     try {
       await client.changeProject(what);
-      onClose();
+      if (stay) setBusy(false);
+      else onClose();
     } catch (e) {
       setError(projectError(e, ''));
       setBusy(false);
@@ -42,6 +43,13 @@ export function ProjectMenu({ project, onClose }: { project: Project; onClose: (
       style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
       <Text style={[styles.actionText, danger && styles.danger]}>{title}</Text>
     </Pressable>
+  );
+  const toggle = (testID: string, title: string, value: boolean, off: boolean, what: (on: boolean) => ProjectChange) => (
+    <View style={styles.switchRow}>
+      <Text style={styles.switchText}>{title}</Text>
+      <ThemedSwitch testID={testID} accessibilityLabel={title} value={value} disabled={busy || off}
+        onValueChange={(on) => void change(what(on), true)} />
+    </View>
   );
   const { id, name } = project;
   return (
@@ -78,6 +86,14 @@ export function ProjectMenu({ project, onClose }: { project: Project; onClose: (
               {action('project-rename', p.rename, () => setView('rename'))}
               {action('project-join', p.join, () => setView('join'))}
               {project.parts.length > 0 ? action('project-separate', p.separate, () => setView('separate')) : null}
+              {toggle('project-communicate', p.communicate, project.communicates === true, false, (on) => ({ kind: 'communicate', project: id, on }))}
+              {project.managerAnswers === undefined ? null : (
+                <>
+                  {toggle('project-manager-answers', p.managerAnswers, project.managerAnswers, !project.communicates, (on) => ({ kind: 'answers', project: id, on }))}
+                  <Text style={styles.hint}>{p.managerAnswersHint}</Text>
+                </>
+              )}
+              {error ? <Text testID="project-error" style={styles.danger}>{error}</Text> : null}
               {action('project-delete', p.delete, () => setView('delete'), true)}
             </>
           ) : <Text testID="project-old-host" style={styles.hint}>{p.updateHost}</Text>}
@@ -92,6 +108,8 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   title: { fontSize: 18, fontWeight: '600', color: palette.text },
   hint: { color: palette.text2, fontSize: 13, lineHeight: 18 },
   action: { minHeight: minimumTarget(), justifyContent: 'center', paddingVertical: 10 },
+  switchRow: { minHeight: minimumTarget(), flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  switchText: { color: palette.text, fontSize: 16, flexShrink: 1 },
   actionText: { color: palette.accentText, fontSize: 16 },
   danger: { color: palette.danger },
   confirm: { gap: 8 },

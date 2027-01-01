@@ -2906,6 +2906,12 @@ fn a_link_whose_save_fails_changes_nothing() {
     let t = e.open("pi", Some(PI_OLD));
     make_pi_session(&e.h, &e.cwd, PI_NEW, &e.cwd);
     let state = e.h.paths().state;
+    // Who it is for its project is the last that is written about its start.
+    let end = Instant::now() + T;
+    while !fs::read_to_string(&state).unwrap().contains("managerKey") {
+        assert!(Instant::now() < end, "its start is not written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let before = fs::read(&state).unwrap();
     let dir = state.parent().unwrap().to_path_buf();
     // No temporary file can be created next to the state file.

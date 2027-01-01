@@ -17,9 +17,20 @@
 use ottiri_core::launch::LaunchSpec;
 use ottiri_core::startup_params::normalize;
 use ottiri_core::terminal::state::PersistedSessionSettings;
-use ottiri_protocol::projects::{chosen, Started};
+use ottiri_protocol::projects::{chosen, manager_key, started_by, Started};
 use ottiri_protocol::roles;
 use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// What an entry keeps besides the settings of the agent.
+#[derive(Default)]
+struct About {
+    project: Option<String>,
+    role: Option<String>,
+    started: Option<Started>,
+    manager_key: Option<String>,
+    started_by: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SessionSettings {
@@ -49,6 +60,8 @@ fn bytes(e: &PersistedSessionSettings) -> usize {
         + e.project.as_ref().map_or(0, String::len)
         + e.role.as_ref().map_or(0, String::len)
         + e.started.as_ref().map_or(0, started_bytes)
+        + e.manager_key.as_ref().map_or(0, String::len)
+        + e.started_by.as_ref().map_or(0, String::len)
 }
 
 fn started_bytes(it: &Started) -> usize {
@@ -71,7 +84,7 @@ fn invalid(e: &PersistedSessionSettings) -> Option<String> {
     if e.agent.is_empty() || e.session_id.is_empty() {
         return Some("no agent or session id".into());
     }
-    if !set(e) && e.started.is_none() {
+    if !set(e) && e.started.is_none() && e.started_by.is_none() {
         return Some("no settings".into());
     }
     let bin = ottiri_core::launch::agent_binary(Some(&e.agent));
@@ -126,23 +139,37 @@ impl SessionSettings {
     pub fn remember(&mut self, spec: &LaunchSpec) -> bool {
         let of = spec.agent_session();
         let had = of.and_then(|(agent, sid)| self.get(agent, sid, &spec.cwd));
-        let (project, role, started) = had
-            .map(|it| (it.project.clone(), it.role.clone(), it.started.clone()))
-            .unwrap_or_default();
-        self.keep(spec, project, role, started)
+        let about = had.map(|it| About {
+            project: it.project.clone(),
+            role: it.role.clone(),
+            started: it.started.clone(),
+            manager_key: it.manager_key.clone(),
+            started_by: it.started_by.clone(),
+        });
+        self.keep(spec, about.unwrap_or_default())
     }
 
-    /// [`SessionSettings::remember`], with what `meta` says about the Project and the role
-    /// of the session.
-    pub fn remember_in(&mut self, spec: &LaunchSpec, meta: &Map<String, Value>) -> bool {
-        let project = chosen(meta).map(str::to_owned);
-        let role = roles::chosen(meta).map(str::to_owned);
-        self.keep(spec, project, role, Started::of(meta, &spec.cwd))
+    /// [`SessionSettings::remember`], with what the `meta` of `terminal` says about the Project,
+    /// the role and the start of the session.
+    pub fn remember_in(
+        &mut self,
+        spec: &LaunchSpec,
+        meta: &Map<String, Value>,
+        terminal: Uuid,
+    ) -> bool {
+        let about = About {
+            project: chosen(meta).map(str::to_owned),
+            role: roles::chosen(meta).map(str::to_owned),
+            started: Started::of(meta, &spec.cwd),
+            manager_key: Some(manager_key(meta, &terminal.to_string())),
+            started_by: started_by(meta).map(str::to_owned),
+        };
+        self.keep(spec, about)
     }
 
     /// What the folder was when the session started, learned later. No setting of a person: the
     /// entry keeps its age.
-    pub fn start_known(&mut self, spec: &LaunchSpec, meta: &Map<String, Value>) {
+    pub fn start_known(&mut self, spec: &LaunchSpec, meta: &Map<String, Value>, terminal: Uuid) {
         let of = spec.agent_session();
         let entry = of.and_then(|(agent, sid)| {
             let mut all = self.entries.iter_mut();
@@ -153,17 +180,18 @@ impl SessionSettings {
                 entry.started = Started::of(meta, &spec.cwd);
                 self.evict();
             }
-            None => _ = self.remember_in(spec, meta),
+            None => _ = self.remember_in(spec, meta, terminal),
         }
     }
 
-    fn keep(
-        &mut self,
-        spec: &LaunchSpec,
-        project: Option<String>,
-        role: Option<String>,
-        started: Option<Started>,
-    ) -> bool {
+    fn keep(&mut self, spec: &LaunchSpec, about: About) -> bool {
+        let About {
+            project,
+            role,
+            started,
+            manager_key,
+            started_by,
+        } = about;
         let Some((agent, sid)) = spec.agent_session() else {
             return false;
         };
@@ -171,7 +199,8 @@ impl SessionSettings {
         let params = normalize(spec.startup_parameters.clone()).unwrap_or_default();
         let before = self.entries.clone();
         self.entries.retain(|e| !same_key(e, agent, sid, &spec.cwd));
-        if skip || !params.is_empty() || project.is_some() || role.is_some() || started.is_some() {
+        let known = project.is_some() || role.is_some() || started.is_some();
+        if skip || !params.is_empty() || known || started_by.is_some() {
             self.entries.push(PersistedSessionSettings {
                 agent: agent.to_string(),
                 session_id: sid.to_string(),
@@ -181,6 +210,8 @@ impl SessionSettings {
                 project,
                 role,
                 started,
+                manager_key,
+                started_by,
             });
             self.evict();
         }
@@ -308,6 +339,8 @@ mod tests {
             project: None,
             role: None,
             started: None,
+            manager_key: None,
+            started_by: None,
             agent: "claude".into(),
             session_id: sid.into(),
             cwd: "/w".into(),

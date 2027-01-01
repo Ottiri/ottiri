@@ -16,6 +16,7 @@ use ottiri_protocol::{
     },
     cap,
     msg::{AgentStatus, TerminalInfo},
+    projects::{Answer, manager_key, started_by},
 };
 use ottiri_terminal::place;
 use std::collections::{HashMap, HashSet};
@@ -562,7 +563,7 @@ fn team(world: &World, key: &Key) -> Vec<Row> {
             };
             let pi = agent == Some("pi") && !world.can(&other.0, &[cap::AGENT_PI]);
             let pi = pi.then_some("Update its Host first");
-            let role = world.work.role(info);
+            let role = world.work.role(&other.0, info);
             let role = role.map(|it| format!("{} · ", text(&it.name)));
             rows.push(Row {
                 id: format!("team {} {}", other.0, other.1),
@@ -577,6 +578,62 @@ fn team(world: &World, key: &Key) -> Vec<Row> {
                 ..Default::default()
             });
         }
+    }
+    rows
+}
+
+/// Which agent started a session, and what that one answered there (docs/adr/0020).
+fn started(world: &World, key: &Key) -> Vec<Row> {
+    let Some((info, by)) = world
+        .info(key)
+        .and_then(|info| Some((info, started_by(&info.meta)?)))
+    else {
+        return Vec::new();
+    };
+    let mut all = world.hosts.iter().flat_map(|host| {
+        let list = host.terminals.iter().flatten();
+        list.map(move |info| (host.status.host.clone(), info))
+    });
+    let starter = all.find(|(_, it)| manager_key(&it.meta, &it.terminal.to_string()) == by);
+    let title = match &starter {
+        Some((host, it)) => world.title(&(host.clone(), it.terminal)),
+        None => "An agent that is not there any more".into(),
+    };
+    let list = &world.work.list;
+    let id = world.work.of(&key.0, info);
+    let manages = id.as_deref().filter(|id| {
+        let manager = list.acting(&world.work.roles, id);
+        list.talks(id) && manager.is_some_and(|it| it.key == by)
+    });
+    let may = match manages.map(|id| list.answers(id)) {
+        None => "",
+        Some(false) => {
+            "As the project manager it may close this session. It is told when this session \
+             finishes, and you are not."
+        }
+        Some(true) => {
+            "As the project manager it may close this session and answer its permission prompts. \
+             It is told when this session finishes, and you are not."
+        }
+    };
+    let mut rows = vec![
+        heading("STARTED BY", may),
+        Row {
+            title,
+            detail: starter
+                .map(|(host, it)| world.detail(&(host, it.terminal)))
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+    ];
+    let answers = Answer::all(&info.meta);
+    if !answers.is_empty() {
+        rows.push(heading("ANSWERED BY THE PROJECT MANAGER", ""));
+        rows.extend(answers.iter().rev().map(|it| Row {
+            title: text(&it.answer),
+            detail: text(&it.question),
+            ..Default::default()
+        }));
     }
     rows
 }
@@ -622,6 +679,7 @@ pub fn rows(
         first: "Add Link…",
         ..Default::default()
     });
+    rows.extend(started(world, key));
     rows.extend(team(world, key));
     let links = inbound(world, key);
     if !links.is_empty() {

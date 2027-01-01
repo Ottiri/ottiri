@@ -69,6 +69,10 @@ pub struct PeerCaller {
     /// its Project is off on its own Host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    /// What it is called as a project manager ([`crate::projects::manager_key`]), when that is not
+    /// its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Uuid>,
 }
 
 /// The condition of a write across Hosts: idempotent and conditional.
@@ -445,6 +449,7 @@ mod tests {
             agent: Some("claude".into()),
             generation: None,
             team: Some("git:h/a".into()),
+            key: None,
         };
         let v = json!({"terminal": t(1), "run": 4, "name": "api fixer", "agent": "claude", "team": "git:h/a"});
         assert_eq!(serde_json::to_value(&c).unwrap(), v);
@@ -456,6 +461,7 @@ mod tests {
             agent: None,
             generation: None,
             team: None,
+            key: None,
         };
         let v = json!({"terminal": t(1), "run": 0});
         assert_eq!(serde_json::to_value(&bare).unwrap(), v);

@@ -1367,6 +1367,7 @@ pub(crate) mod tests {
                 }
             };
         Arc::new(Daemon {
+            started: Default::default(),
             projects: crate::server::projects::Store::open(dir.join("projects.json")).unwrap(),
             agent_ops: Default::default(),
             peers: Default::default(),
@@ -1458,6 +1459,7 @@ pub(crate) mod tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                unheard: false,
                 ended: None,
             },
         );

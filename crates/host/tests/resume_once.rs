@@ -553,6 +553,7 @@ fn persisted(t: Uuid, spec: LaunchSpec, created_at_ms: u64) -> PersistedTerminal
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        unheard: false,
         ended: None,
     }
 }

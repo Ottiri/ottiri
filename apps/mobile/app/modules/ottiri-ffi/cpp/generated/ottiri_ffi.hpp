@@ -79,6 +79,8 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_gateway_request(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_join_project(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_last_chat_host(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_list_projects(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_mark_read(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
@@ -222,6 +224,8 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_gateway_request(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_join_project(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_list_projects(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_mark_read(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);

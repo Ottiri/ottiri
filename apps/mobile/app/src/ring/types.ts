@@ -187,6 +187,12 @@ export interface Terminal {
   /** The id of its agent's role; absent: it has none. */
   role?: string;
   roleName?: string;
+  /** An agent started it: what that one is called, empty when it is not there any more. */
+  startedBy?: string;
+  /** That agent is the project manager now: it is told when this session finishes, not the user. */
+  managed?: boolean;
+  /** The Permission Prompts a project manager answered here, the newest first. */
+  answered?: { question: string; answer: string }[];
   agentStatus?: AgentState;
   /** Unix ms of the last Agent Status change (the Host's clock). */
   statusAtMs?: number;
@@ -243,12 +249,18 @@ export interface Project extends NamedProject {
   changeable: boolean;
   /** What was joined to it and can be separated; `place`: the folder or repository it is. */
   parts: (NamedProject & { place?: string })[];
+  /** Its agents may message each other. */
+  communicates?: boolean;
+  /** Its project manager may answer the prompts of what it started; absent: it has none. */
+  managerAnswers?: boolean;
 }
 
 export type ProjectChange =
   | { kind: 'rename'; project: string; name: string }
   | { kind: 'join'; project: string; into: string }
   | { kind: 'separate'; part: string }
+  | { kind: 'communicate'; project: string; on: boolean }
+  | { kind: 'answers'; project: string; on: boolean }
   | { kind: 'delete'; project: string };
 
 export interface DaemonInfo {
@@ -309,6 +321,8 @@ export interface HostFeatures {
   projects?: boolean;
   /** Its agents can have a role (`roles`). */
   roles?: boolean;
+  /** An agent can be the project manager (`project-manager`). */
+  manager?: boolean;
   /** Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. */
   pi?: boolean;
 }

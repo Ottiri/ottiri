@@ -614,6 +614,13 @@ pub struct TerminalView {
     /// The id of its agent's role ([`RingSnapshot::roles`]); `None`: it has none.
     pub role: Option<String>,
     pub role_name: Option<String>,
+    /// An agent started it: what that one is called, empty when it is not there any more.
+    pub started_by: Option<String>,
+    /// That agent is the project manager now: it may close this session, and it is told when this
+    /// one finishes, in place of the user (ADR-0020).
+    pub managed: bool,
+    /// The permission prompts that a project manager answered here, the newest first.
+    pub answered: Vec<AnsweredPrompt>,
     pub agent_status: Option<AgentState>,
     /// Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
     /// `agent_status` is, from Daemons with `agent.status` that send it.
@@ -655,6 +662,12 @@ pub struct TerminalView {
     pub rights: Option<RightsView>,
     /// The pages its agent made (capability `artifact`), the newest change first.
     pub artifacts: Vec<ArtifactView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AnsweredPrompt {
+    pub question: String,
+    pub answer: String,
 }
 
 /// What an agent left running when its turn ended.
@@ -707,6 +720,9 @@ impl From<&TerminalInfo> for TerminalView {
             suggested_project: None,
             role: None,
             role_name: None,
+            started_by: None,
+            managed: false,
+            answered: Vec::new(),
             agent_status: t.agent_status.map(Into::into),
             status_at_ms: t.status_at_ms,
             background: t.background.as_ref().map(|b| BackgroundView {
@@ -841,6 +857,11 @@ pub struct ProjectInfo {
     pub changeable: bool,
     /// What was joined to it and can be separated.
     pub parts: Vec<ProjectPart>,
+    /// Its agents may message each other (ADR-0019).
+    pub communicates: bool,
+    /// Whether its project manager may answer the permission prompts of the sessions that it
+    /// started; `None`: it has no project manager.
+    pub manager_answers: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1536,6 +1557,7 @@ mod terminal_name_tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         }
     }
 
@@ -1747,6 +1769,7 @@ mod tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         }
     }
 

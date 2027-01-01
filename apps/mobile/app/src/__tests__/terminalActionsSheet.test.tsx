@@ -577,6 +577,25 @@ describe('Terminal actions', () => {
     expect(screen.queryByTestId('role-open')).toBeNull();
   });
 
+  it('offers the project manager only in a project, on a computer that knows it', () => {
+    const roles = [{ id: 'manager', name: 'Project manager', purpose: 'You run this project.' }];
+    const projects = [{ id: 'one', name: 'One', changeable: true, parts: [] }];
+    const features = { ...featuresWithout(), manager: true };
+    const offered = (h: ReturnType<typeof hosts>) => {
+      const fake = start(h);
+      act(() => fake.emit(snap(h, { roles, projects })));
+      openSheet();
+      fireEvent.press(screen.getByTestId('role-open'));
+      const it = screen.queryByTestId('pick-manager');
+      const said = it?.props.accessibilityLabel;
+      screen.unmount();
+      return said;
+    };
+    expect(offered(hosts({ project: 'one' }, { features }))).toContain(strings.role.managerNeeds);
+    expect(offered(hosts({}, { features }))).toBeUndefined();
+    expect(offered(hosts({ project: 'one' }))).toBeUndefined();
+  });
+
   it('a persistent Terminal, running or ended, closes only after its own confirmation', async () => {
     for (const exitCode of [undefined, 0]) {
       const features = { ...featuresWithout(), persistent: true };

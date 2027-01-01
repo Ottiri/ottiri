@@ -265,7 +265,7 @@ cannot be written to.",
         also: None,
         description: "List the user's projects (`named`: id, name and the parts joined to each) and the \
 folders in which agents worked (`projects`), with the agents used there, and the `roles` an agent \
-can have. Needs Control.",
+can have. Needs Control; the project manager sees its own project.",
         schema: || schema(json!({}), &[]),
         to_op: |_| Ok(AgentOp::Projects),
         example: "{}",
@@ -273,7 +273,8 @@ can have. Needs Control.",
     ToolDef {
         name: "ottiri_open",
         also: None,
-        description: "Open a new agent Terminal in a folder. Needs Control. `inProject` puts it into one \
+        description: "Open a new agent Terminal in a folder. Needs Control, or that you are the project \
+manager: then it always belongs to your project, and you are told when it finishes or needs an answer. `inProject` puts it into one \
 of the user's projects, also another one than yours; without it, it belongs to yours, or if you \
 have none, to the one its folder suggests. `role` is what it is there for (ottiri_projects lists \
 them); without it, it has none. The answer names both (missing: none, or a Host that needs an \
@@ -420,7 +421,8 @@ told. Never your own Terminal: only the user gives you a role.",
     ToolDef {
         name: "ottiri_close",
         also: None,
-        description: "Close a Terminal. Needs Control. One that is marked as persistent can only be closed by a person.",
+        description: "Close a Terminal. Needs Control; the project manager can close what it started (`yours` in \
+ottiri_terminals). One that is marked as persistent can only be closed by a person.",
         schema: || schema(json!({"terminal": prop("string", T)}), &["terminal"]),
         to_op: |a| {
             Ok(AgentOp::Close {
@@ -595,7 +597,7 @@ without one the error is no_right: ask with ottiri_request.",
         also: None,
         description: "Answer another agent's Permission Prompt with the prompt id and option \
 number from ottiri_read or ottiri_wait. Needs a Link that includes answerPrompts; Control is \
-not enough.",
+not enough. The project manager can do it for what it started, when the user switched that on.",
         schema: || {
             schema(
                 json!({
@@ -855,6 +857,12 @@ pub fn list(h: &Held) -> Vec<Value> {
                     tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
                 }
                 "ottiri_send" => {
+                    tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
+                }
+                // Where a project manager may start one, and that it may, the user decided too.
+                // Control reaches further, and closing or answering does more than add: Codex
+                // asks there, until the user allows it for good.
+                "ottiri_open" if !h.control => {
                     tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
                 }
                 "ottiri_artifact_list" | "ottiri_whoami" | "ottiri_terminals" | "ottiri_read"

@@ -5,12 +5,14 @@ use super::registry::{now_ms, Daemon, Registry};
 use super::rights_caller::Caller;
 use super::role::Role as Peer;
 use super::team_notes::changed;
-use super::terminal::Terminal;
+use super::terminal::{Team, Terminal};
 use ottiri_protocol::agent_control::{
-    AgentError, ChosenProject, ErrorCode, NamedProject, ProjectAction,
+    AgentError, ChosenProject, ErrorCode, NamedProject, ProjectAction, ProjectEntry,
 };
 use ottiri_protocol::msg::TerminalInfo;
-use ottiri_protocol::projects::{self, chosen, Held, Place, Projects, Started, FOLDERS_MAX};
+use ottiri_protocol::projects::{
+    self, chosen, Held, Manager, Place, Projects, Started, FOLDERS_MAX,
+};
 use ottiri_protocol::roles::{self, Role, Roles};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -45,6 +47,30 @@ struct State {
     looking: bool,
 }
 
+impl State {
+    /// Whose agents work together in the Project `id`, if they do.
+    fn team(&self, id: &str) -> Option<Team> {
+        let id = self.list.end(id);
+        self.list.talks(id).then(|| Team {
+            id: id.to_owned(),
+            manager: self.list.acting(&self.roles, id).cloned(),
+            answers: self.list.answers(id),
+        })
+    }
+
+    fn role(
+        &self,
+        folder: &str,
+        meta: &Map<String, Value>,
+        place: Option<&Place>,
+        terminal: Uuid,
+    ) -> Option<Role> {
+        let id = self.list.of(meta, folder, place);
+        let list = &self.list;
+        list.role(&self.roles, id, meta, &terminal.to_string())
+    }
+}
+
 pub(crate) struct Store {
     file: PathBuf,
     /// Held while the file is written, so that the last list is the one that stays.
@@ -73,7 +99,7 @@ impl Store {
         *self.daemon.lock().unwrap_or_else(|e| e.into_inner()) = daemon;
     }
 
-    fn daemon(&self) -> Weak<Daemon> {
+    pub fn daemon(&self) -> Weak<Daemon> {
         self.daemon
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -233,30 +259,120 @@ impl Store {
             }
             let place = started.and_then(|it| it.place);
             let id = state.list.of(&meta, &spec.cwd, place.as_ref())?;
-            state.list.talks(id).then(|| id.to_owned())
+            state.team(id)
         };
         for t in reg.terminals.values() {
             let (spec, meta) = t.record();
-            let role = state.roles.of(&meta);
+            let started = Started::of(&meta, &spec.cwd);
+            let place = match started {
+                Some(it) => it.place,
+                None => state.places.get(&spec.cwd).cloned().flatten(),
+            };
+            let role = state.role(&spec.cwd, &meta, place.as_ref(), t.id);
             if super::rights::is_agent(&spec) && t.told(|told| changed(told, &role)) {
                 super::team_notes::tell(self.daemon(), t.id, t.run);
             }
         }
+        self.follow_managers(d, reg, &state);
         let all = reg.terminals.values().map(|t| (t, team(t)));
-        let moved: Vec<_> = all.filter(|(t, team)| t.team() != *team).collect();
+        let moved: Vec<_> = all.filter(|(t, team)| t.team_now() != *team).collect();
         drop(state);
         if !moved.is_empty() {
             let _fence = d.agent_ops.fence.change();
-            moved.into_iter().for_each(|(t, team)| t.set_team(team));
+            for (t, team) in moved {
+                t.set_team(team);
+                super::started::follow(d, t);
+            }
+        }
+        for t in reg.terminals.values() {
+            super::started::restarted(d, t);
         }
     }
 
     pub fn role(&self, t: &Terminal) -> Option<Role> {
-        self.lock().roles.of(&t.record().1)
+        let info = t.info();
+        let place = self.place_of(&info);
+        let state = self.lock();
+        state.role(&info.spec.cwd, &info.meta, place.as_ref(), t.id)
     }
 
+    /// A person gave `t` the role of the project manager, or another one or none.
+    pub fn set_manager(&self, d: &Daemon, t: &Terminal, on: bool) -> Result<(), String> {
+        let Some((id, _)) = self.of(t) else {
+            return match on {
+                true => Err("a project manager needs a project".into()),
+                false => Ok(()),
+            };
+        };
+        let key = t.manager_key();
+        let host = d.ring.sign_key_if_any();
+        self.change(d, |list| {
+            let is = list.manager(&id).is_some_and(|it| it.key == key);
+            match (on, is) {
+                (true, _) => list.set_manager(&id, Some(Manager { host, key }), now_ms()),
+                (false, true) => list.set_manager(&id, None, now_ms()),
+                (false, false) => Ok(()),
+            }
+        })
+    }
+
+    /// [`Store::set_manager`] for one that just started: it reads its role by itself.
+    pub fn starts_as_manager(&self, d: &Daemon, t: &Terminal) -> Result<(), String> {
+        t.told(|told| *told = Default::default());
+        self.set_manager(d, t, true)
+    }
+
+    /// What the list says about the project managers that run here follows them: one that was named
+    /// before this Host was in a Ring gets its key, and one that is in another Project by now is
+    /// none any more.
+    fn follow_managers(&self, d: &Daemon, reg: &Registry, state: &State) {
+        let fix = |(id, entry): (&str, &projects::Entry)| {
+            let was = entry.manager.as_ref()?;
+            let mut all = reg.terminals.values();
+            let t = all.find(|t| t.manager_key() == was.key && !t.is_exited())?;
+            let (spec, meta) = t.record();
+            let started = Started::of(&meta, &spec.cwd);
+            if started.is_none() && chosen(&meta).is_none() {
+                return None;
+            }
+            let place = started.and_then(|it| it.place);
+            let is = match state.list.of(&meta, &spec.cwd, place.as_ref()) {
+                Some(now) if now == id => Some(Manager {
+                    host: was.host.clone().or_else(|| d.ring.sign_key_if_any()),
+                    key: was.key.clone(),
+                }),
+                _ => None,
+            };
+            (is.as_ref() != Some(was)).then(|| (id.to_owned(), was.clone(), is))
+        };
+        let fixes: Vec<_> = state.list.entries().filter_map(fix).collect();
+        if fixes.is_empty() {
+            return;
+        }
+        let daemon = self.daemon();
+        let work = move || {
+            let Some(d) = daemon.upgrade() else { return };
+            let done = d.projects.change(&d, |list| {
+                for (id, was, is) in fixes {
+                    if list.manager(&id) == Some(&was) {
+                        list.set_manager(&id, is, now_ms())?;
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = done {
+                crate::log!("WARN", "the project managers here: {e}");
+            }
+        };
+        let name = "manager".to_owned();
+        _ = std::thread::Builder::new().name(name).spawn(work);
+    }
+
+    /// Those that an agent can give: only a person makes a session the project manager.
     pub fn roles(&self) -> Vec<Role> {
-        self.lock().roles.all()
+        let mut all = self.lock().roles.all();
+        all.retain(|it| it.id != roles::MANAGER);
+        all
     }
 
     /// The role that an agent names by its name or id; `none` is none.
@@ -272,6 +388,12 @@ impl Store {
         match id.or(same.next()) {
             Some(at) => Ok(Some(all[at].clone())),
             None => {
+                let manager = self.lock().roles.get(roles::MANAGER);
+                if manager.is_some_and(|it| it.id == text || it.name.eq_ignore_ascii_case(text)) {
+                    let why =
+                        "only the user makes a session the project manager, in the Ottiri app";
+                    return Err(AgentError::new(ErrorCode::PersonOnly, why));
+                }
                 let names: Vec<_> = all.into_iter().map(|it| it.name).collect();
                 let why = format!("there is no role {text:?}; there are: {}", names.join(", "));
                 Err(AgentError::new(ErrorCode::NotFound, why))
@@ -280,10 +402,28 @@ impl Store {
     }
 
     /// The team that a Terminal of another Host says it is in, as this Host has it.
-    pub fn team(&self, id: &str) -> Option<String> {
+    pub fn team(&self, id: &str) -> Option<Team> {
+        self.lock().team(id)
+    }
+
+    /// The Project `id` for what its project manager starts.
+    pub fn exactly(&self, id: &str) -> ChosenProject {
+        self.pick(&self.lock(), id.to_owned())
+    }
+
+    /// The Project `id` alone, and those of `folders` that belong to it.
+    pub fn within(&self, id: &str, folders: &mut Vec<ProjectEntry>) -> Vec<NamedProject> {
+        folders.retain(|it| {
+            let known = self.lock().places.get(&it.path).cloned();
+            let place = known.unwrap_or_else(|| look_up(&it.path).ok().flatten());
+            self.lock().list.suggested(&it.path, place.as_ref()) == Some(id)
+        });
         let state = self.lock();
-        let id = state.list.end(id);
-        state.list.talks(id).then(|| id.to_owned())
+        vec![NamedProject {
+            id: id.to_owned(),
+            name: state.list.name(id).to_owned(),
+            parts: state.list.parts(id).map(str::to_owned).collect(),
+        }]
     }
 
     /// The id and the name of the Project of a Terminal.
@@ -478,7 +618,7 @@ fn keep(d: &Daemon, started: Started) -> bool {
     let mut staged = d.stage_settings();
     for t in kept {
         let (spec, meta) = t.record();
-        staged.start_known(&spec, &meta);
+        staged.start_known(&spec, &meta, t.id);
     }
     if let Err(e) = d.commit_staged(&reg, None, staged) {
         crate::log!(

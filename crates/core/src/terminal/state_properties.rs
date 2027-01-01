@@ -44,6 +44,7 @@ prop_compose! {
             leader,
             prompt_id_floor,
             closing,
+            unheard: false,
             ended,
             rights: TerminalRights::default(),
         }

@@ -690,13 +690,22 @@ impl Conn {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
-                spec.meta.remove(ottiri_protocol::projects::STARTED);
+                let own = ottiri_protocol::projects::HOST_ONLY;
+                spec.meta.retain(|key, _| !own.contains(&key.as_str()));
                 if let Err(e) = ottiri_protocol::projects::check_patch(&spec.meta)
                     .and_then(|_| ottiri_protocol::roles::check_patch(&spec.meta))
                 {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
+                // The Project names its project manager; nothing in `meta` does.
+                let key = ottiri_protocol::roles::META;
+                let manager = ottiri_protocol::roles::chosen(&spec.meta)
+                    == Some(ottiri_protocol::roles::MANAGER);
+                if manager {
+                    spec.meta.remove(key);
+                }
+                let mut person = true;
                 let ours = [
                     ottiri_protocol::projects::META,
                     ottiri_protocol::roles::META,
@@ -756,13 +765,29 @@ impl Conn {
                                 let key = ottiri_protocol::projects::STARTED.to_owned();
                                 spec.meta.insert(key, json!(started));
                             }
+                            if let Some(by) = e.started_by {
+                                let key = ottiri_protocol::projects::STARTED_BY.to_owned();
+                                spec.meta.insert(key, by.into());
+                            }
+                            // One Terminal is the project manager: the one it was goes on with
+                            // another session, if it is still there.
+                            let free = |it: &String| {
+                                reg.terminals.values().all(|t| t.manager_key() != *it)
+                            };
+                            if let Some(was) = e.manager_key.filter(free) {
+                                let key = ottiri_protocol::projects::MANAGER_KEY.to_owned();
+                                spec.meta.insert(key, was.into());
+                            }
                         }
                     }
                 }
                 // An agent that speaks this protocol does not choose who works together: what it
                 // starts has no Project and no role (ADR-0019). It has its own tools for that.
                 if super::rights_person::check(&reg, self.ingress, self.peer_pid).is_err() {
+                    person = false;
                     spec.meta.remove(ottiri_protocol::roles::META);
+                    spec.meta.remove(ottiri_protocol::projects::MANAGER_KEY);
+                    spec.meta.remove(ottiri_protocol::projects::STARTED_BY);
                     let key = ottiri_protocol::projects::META.to_owned();
                     spec.meta.insert(key, "".into());
                 }
@@ -798,7 +823,7 @@ impl Conn {
                         // Its session's settings are saved with it.
                         let mut staged = d.stage_settings();
                         let (spec, meta) = t.record();
-                        staged.remember_in(&spec, &meta);
+                        staged.remember_in(&spec, &meta, t.id);
                         // Put in place but not confirmed durable: the record may start at
                         // the next boot, so the Terminal stays listed and the reply says so
                         // (never reported as failed).
@@ -822,6 +847,11 @@ impl Conn {
                         d.touch_idle(&mut reg);
                         d.broadcast_terminals(&reg);
                         drop(reg);
+                        if manager && person {
+                            if let Err(e) = d.projects.starts_as_manager(&d, &t) {
+                                crate::log!("WARN", "{} is no project manager: {e}", t.id);
+                            }
+                        }
                         d.last_lines.request(t.id);
                         let r = OpenReply {
                             pid,
@@ -977,7 +1007,8 @@ impl Conn {
                     // stays a cleanup record (leader kept, its session held) until a start
                     // confirms it; another Close changes nothing.
                     Ok(t) if t.is_unresolved() && t.close_intent() => Ok(Value::Null),
-                    Ok(t) => close_listed(&d, &mut reg, t, confirmed),
+                    Ok(t) => close_listed(&d, &mut reg, t.clone(), confirmed)
+                        .inspect(|_| super::started::closed(&d, &t, "the user")),
                 };
                 drop(reg);
                 reply(&self.ob, id, r);
@@ -1010,7 +1041,8 @@ impl Conn {
                     "role::check admits only a Mobile rename or mark"
                 );
                 if let Some(meta) = &mut meta {
-                    meta.remove(ottiri_protocol::projects::STARTED);
+                    let own = ottiri_protocol::projects::HOST_ONLY;
+                    meta.retain(|key, _| !own.contains(&key.as_str()));
                 }
                 let marked = match meta
                     .as_mut()
@@ -1044,6 +1076,17 @@ impl Conn {
                         return;
                     }
                 };
+                let manager = meta.as_ref().and_then(ottiri_protocol::roles::chosen)
+                    == Some(ottiri_protocol::roles::MANAGER);
+                if let Some(meta) = meta.as_mut().filter(|_| manager) {
+                    let t = self.terminal(&terminal).ok();
+                    if t.is_some_and(|t| d.projects.name_of(&t).is_none()) {
+                        let e = "a project manager needs a project; move the session to one first";
+                        reply(&self.ob, id, Err(e.into()));
+                        return;
+                    }
+                    meta.insert(ottiri_protocol::roles::META.into(), Value::Null);
+                }
                 if role && !offered(&d.cfg, ottiri_protocol::cap::ROLES) {
                     let e = "this Host does not know roles; update it first";
                     reply(&self.ob, id, Err(e.into()));
@@ -1100,7 +1143,15 @@ impl Conn {
                         }
                     },
                 };
+                let t = reg.terminals.get(&terminal).filter(|_| role).cloned();
                 drop(reg);
+                let r = match t {
+                    Some(t) if r.is_ok() => {
+                        let done = d.projects.set_manager(&d, &t, manager);
+                        done.map(|()| Value::Null)
+                    }
+                    _ => r,
+                };
                 reply(&self.ob, id, r);
             }
             ClientMsg::TermRelaunch {

@@ -693,6 +693,13 @@ pub struct PermissionPrompt {
     pub options: Vec<PromptOption>,
 }
 
+impl PermissionPrompt {
+    /// It has options, so that it can be answered without the Terminal View.
+    pub fn answerable(prompt: Option<&Self>) -> bool {
+        prompt.is_some_and(|it| !it.options.is_empty())
+    }
+}
+
 /// One answer a [`PermissionPrompt`] offers, as its TUI labels it (key hints such as `(esc)`
 /// removed).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -1266,6 +1273,10 @@ pub struct TerminalInfo {
         deserialize_with = "lenient"
     )]
     pub permission_prompt: Option<PermissionPrompt>,
+    /// Its project manager is told about this status, and the user is not (ADR-0020). Only from
+    /// Daemons with [`crate::cap::MANAGER`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The program does not read its input: some was refused, and more is refused until what
     /// waits is read. Absent when input is taken, and from older Daemons.
     #[serde(
@@ -1970,6 +1981,7 @@ mod tests {
                 older_agent: None,
                 place: None,
                 projects: None,
+                quiet: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2117,6 +2129,7 @@ mod tests {
                 older_agent: None,
                 place: None,
                 projects: None,
+                quiet: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2150,6 +2163,7 @@ mod tests {
                 older_agent: None,
                 place: None,
                 projects: None,
+                quiet: false,
             }],
         };
         let b = body(encode_msg(&list, None).unwrap());
@@ -2263,6 +2277,7 @@ mod tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         }
     }
 
@@ -3867,6 +3882,7 @@ mod peer_tests {
                 agent: Some("claude".into()),
                 generation: None,
                 team: None,
+                key: None,
             }),
             write: None,
             op: AgentOp::Send {
@@ -3890,6 +3906,7 @@ mod peer_tests {
                 agent: None,
                 generation: None,
                 team: None,
+                key: None,
             }),
             write: Some(PeerWrite {
                 id: t(7),

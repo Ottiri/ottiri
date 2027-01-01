@@ -208,6 +208,26 @@ function Sections({
       </View>
       <Text style={styles.small}>{a.control.desc}</Text>
 
+      {/* The agent that started it */}
+      {t.startedBy === undefined ? null : (
+        <View testID="access-started-by" style={styles.row}>
+          <Text accessibilityRole="header" style={styles.heading}>{a.started.heading}</Text>
+          <Text style={styles.rowTitle}>{t.startedBy || a.started.gone}</Text>
+          {t.managed ? <Text style={styles.small}>{a.started.managed}</Text> : null}
+        </View>
+      )}
+      {t.answered?.length ? (
+        <View testID="access-answered-by-manager" style={styles.row}>
+          <Text accessibilityRole="header" style={styles.heading}>{a.started.answered}</Text>
+          {t.answered.map((x, i) => (
+            <View key={i}>
+              <Text style={styles.rowText}>{x.answer}</Text>
+              <Text style={styles.small}>{x.question}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
       {/* Links */}
       <Text accessibilityRole="header" style={styles.heading}>
         {a.links.heading}

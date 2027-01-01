@@ -249,7 +249,7 @@ pub(crate) fn on_event(
                     if (changed || shown) && !reg.frozen {
                         d.broadcast_terminals(&reg);
                     }
-                    if changed && !reg.frozen {
+                    if changed && !reg.frozen && t.for_user() {
                         // The agent reported it itself: a push may go out (input never pushes).
                         d.push.notify(terminal, run, status);
                     }

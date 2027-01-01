@@ -1936,6 +1936,7 @@ mod tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                unheard: false,
                 ended: None,
             },
         );

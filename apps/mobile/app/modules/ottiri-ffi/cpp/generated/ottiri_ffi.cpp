@@ -443,6 +443,18 @@ extern "C" {
         /*handle*/ uint64_t ptr, 
         RustCallStatus *uniffi_out_err
     );
+    void uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(
+        /*handle*/ uint64_t ptr, 
+        RustBuffer project, 
+        int8_t on, 
+        RustCallStatus *uniffi_out_err
+    );
+    void uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(
+        /*handle*/ uint64_t ptr, 
+        RustBuffer project, 
+        int8_t on, 
+        RustCallStatus *uniffi_out_err
+    );
     /*handle*/ uint64_t uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions(
         /*handle*/ uint64_t ptr, 
         RustBuffer host_sign_key, 
@@ -996,6 +1008,10 @@ extern "C" {
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_join_project(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(
+    );
+    uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(
+    );
+    uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions(
     );
@@ -4665,6 +4681,22 @@ NativeOttiriFfi::NativeOttiriFfi(
             return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_last_chat_host(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer"),
+        3,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate"),
+        3,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions"),
@@ -5807,6 +5839,22 @@ NativeOttiriFfi::NativeOttiriFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions"] = jsi::Function::createFromHostFunction(
@@ -6963,6 +7011,26 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_last_chat
         
         return uniffi::ottiri_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::ottiri_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[2]), 
+            &status
+        );
+        uniffi::ottiri_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+        
+        return jsi::Value::undefined();
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::ottiri_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[2]), 
+            &status
+        );
+        uniffi::ottiri_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+        
+        return jsi::Value::undefined();
+}
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3])
         );
@@ -8070,6 +8138,20 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_joi
 }
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(
+        );
+
+        
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(
+        );
+
+        
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(
         );
 
         

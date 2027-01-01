@@ -85,6 +85,8 @@ pub struct Attention {
     /// The last event of each session.
     known: HashMap<Key, String>,
     waiting: HashMap<Key, Instant>,
+    /// Those whose last event was for their project manager.
+    quiet: HashSet<Key>,
     announced: HashSet<Key>,
 }
 
@@ -97,6 +99,7 @@ impl Attention {
             met: HashSet::new(),
             known: HashMap::new(),
             waiting: HashMap::new(),
+            quiet: HashSet::new(),
             announced: HashSet::new(),
         };
         new.load();
@@ -188,8 +191,14 @@ impl Attention {
                     continue;
                 };
                 let key = (id.clone(), info.terminal);
-                if news && self.known.get(&key) != Some(&event) {
+                // For the user after all: that is news too.
+                let was_quiet = self.quiet.remove(&key);
+                if news && (was_quiet || self.known.get(&key) != Some(&event)) {
                     self.waiting.insert(key.clone(), now);
+                }
+                if info.quiet {
+                    self.waiting.remove(&key);
+                    self.quiet.insert(key.clone());
                 }
                 current.insert(key, (Some(what), event));
             }
@@ -386,6 +395,28 @@ mod tests {
         assert!(window.update(&host(false, &[]), None, start + LATER).again);
         let told = window.update(&news, None, start + 3 * LATER);
         assert_eq!(told.tell, [(id(1), What::Asks)]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_its_project_manager_hears_is_told_only_once_it_is_for_the_user() {
+        let root = profile();
+        let mut window = Attention::new(&root);
+        let start = Instant::now();
+        let at = |state, turn, quiet| {
+            let mut hosts = host(true, &[(1, state, turn)]);
+            hosts[0].terminals.as_mut().unwrap()[0].quiet = quiet;
+            hosts
+        };
+        window.update(&at("working", 0, false), None, start);
+        let none = Change::default();
+        assert_eq!(window.update(&at("finished", 1, true), None, start), none);
+        let later = start + LATER;
+        assert_eq!(window.update(&at("finished", 1, true), None, later), none);
+        let same = at("finished", 1, false);
+        assert!(window.update(&same, None, later).again);
+        let told = window.update(&same, None, later + LATER);
+        assert_eq!(told.tell, [(id(1), What::Finished)]);
         fs::remove_dir_all(root).unwrap();
     }
 }

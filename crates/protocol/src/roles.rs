@@ -2,7 +2,9 @@
 //! Reviewer. One list for all Projects of a Ring, carried between the Hosts together with the
 //! Projects ([`crate::projects::Carrier`]). A Terminal says its role in `meta` under [`META`].
 //!
-//! A role tells an agent and its team what it does. It gives no right and limits none.
+//! A role tells an agent and its team what it does. It gives no right and limits none, except
+//! [`MANAGER`], which is not given like the others: the Project names its project manager
+//! ([`crate::projects::Manager`], ADR-0020).
 
 use crate::projects::{ahead, later};
 use serde::{Deserialize, Serialize};
@@ -17,9 +19,12 @@ pub const ID_MAX_BYTES: usize = 64;
 /// The most entries a list takes. Those of deleted roles make room for others.
 pub const ENTRIES_MAX: usize = 200;
 
+/// The role of the project manager.
+pub const MANAGER: &str = "manager";
+
 /// Those that Ottiri brings. A list has an entry for one only after a person changed or deleted
 /// it, so a new text here reaches nobody who did.
-const PROVIDED: [(&str, &str, &str); 5] = [
+const PROVIDED: [(&str, &str, &str); 6] = [
     (
         "programmer",
         "Programmer",
@@ -54,6 +59,13 @@ const PROVIDED: [(&str, &str, &str); 5] = [
         "You find out what the team needs to know: documentation, other products, data and \
          experiences of users. Give the answer first, then your sources, and say how sure you are \
          and what you could not find out.",
+    ),
+    (
+        MANAGER,
+        "Project manager",
+        "You run this project together with the user. Talk with them about what matters, let agents \
+         that you start do the work, and look at what comes back. Come to the user when there is \
+         something to try or something that only they can decide. How you get there is up to you.",
     ),
 ];
 
@@ -191,9 +203,10 @@ impl Roles {
         }
     }
 
-    /// The role of a Terminal.
+    /// The role that was given to a Terminal. Whether it is the project manager, its Project says:
+    /// [`crate::projects::Projects::role`].
     pub fn of(&self, meta: &Map<String, Value>) -> Option<Role> {
-        self.get(chosen(meta)?)
+        self.get(chosen(meta).filter(|id| *id != MANAGER)?)
     }
 
     /// Make a role, or change one.

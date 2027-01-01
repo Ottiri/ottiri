@@ -12,7 +12,7 @@ import { agentName, relativeTime } from '../ui/inbox';
 import { BottomSheet } from '../ui/BottomSheet';
 import { moveOptions } from '../ui/MoveForm';
 import { ProjectPicker } from '../ui/ProjectPicker';
-import { RolePicker } from '../ui/RoleForm';
+import { givable, managerOf, RolePicker } from '../ui/RoleForm';
 import { useChatProject } from '../ui/useChatProject';
 import {
   LoadFence,
@@ -158,9 +158,11 @@ export default function NewChat() {
   const shown = filterProjects(list, filter);
   const [choosing, setChoosing] = useState(false);
   const hasRoles = choice?.host.features?.roles === true;
-  const role = hasRoles ? snapshot.roles?.find((r) => r.id === roleId) : undefined;
   const [choosingRole, setChoosingRole] = useState(false);
   const chatProject = useChatProject(hostKey, project?.path, supported, inProject);
+  const chosenId = chatProject.choice ? ('id' in chatProject.choice ? chatProject.choice.id : undefined) : chatProject.suggested?.id;
+  const manages = managerOf(choice?.host, snapshot.projects, chosenId);
+  const role = hasRoles ? givable(snapshot.roles ?? [], manages).find((r) => r.id === roleId) : undefined;
   const invalid = validMessage(message);
   const canStart = !starting && !unknownStart && hostEnabled && project !== undefined && invalid === null;
   const hint = startHint({ hostEnabled, hasProject: project !== undefined, message: invalid, starting, unknownStart });
@@ -476,6 +478,7 @@ export default function NewChat() {
             <BottomSheet testID="chat-role-sheet" onClose={() => setChoosingRole(false)}>
               <RolePicker
                 roles={snapshot.roles ?? []}
+                manager={manages}
                 selected={role?.id ?? ''}
                 onPick={(id) => {
                   setRoleId(id);

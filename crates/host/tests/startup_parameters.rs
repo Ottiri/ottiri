@@ -863,6 +863,8 @@ fn bad_stored_settings_entry_is_dropped_at_load() {
     let h = TestHome::new();
     let cwd = h.project("app");
     let entry = ottiri_core::terminal::state::PersistedSessionSettings {
+        manager_key: None,
+        started_by: None,
         project: None,
         role: None,
         started: None,
@@ -1027,7 +1029,16 @@ fn failed_relaunch_restores_the_store() {
     e.open(with(e.claude(Some(a)), false, &["--p-a"]));
     e.open(with(e.claude(Some(SID_B)), false, &["--p-b"]));
     let (t, _) = e.open(e.claude(Some(SID)));
-    let before = e.settings();
+    // Where each was started is written a moment after it runs.
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let before = loop {
+        let now = e.settings();
+        if now.iter().all(|it| !it["started"].is_null()) {
+            break now;
+        }
+        assert!(std::time::Instant::now() < end, "{now:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(before.len(), 2);
     refuse.store(true, Ordering::SeqCst);
     let err =
@@ -1066,6 +1077,7 @@ fn unresolved_closed_record_stays_until_confirmed_gone() {
         }),
         prompt_id_floor: None,
         closing: true,
+        unheard: false,
     };
     save_atomic_with(&h.paths().state, &[record], &[]).unwrap();
     let mut e = env_in(h, |c| c.cleanup_override = Some(unkillable));

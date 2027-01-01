@@ -133,6 +133,8 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_gateway_request(uniffiSelf: bigint, ringId: Uint8Array, platform: Uint8Array, deviceToken: Uint8Array, apnsEnv: Uint8Array, at: bigint, proof: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_join_project(uniffiSelf: bigint, project: Uint8Array, into: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_last_chat_host(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(uniffiSelf: bigint, project: Uint8Array, on: number, uniffi_out_err: UniffiRustCallStatus): void;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(uniffiSelf: bigint, project: Uint8Array, on: number, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_list_past_sessions(uniffiSelf: bigint, hostSignKey: Uint8Array, cwd: Uint8Array, before: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_list_projects(uniffiSelf: bigint, hostSignKey: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_mark_read(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, statusAtMs: bigint, completionId: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
@@ -221,6 +223,8 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_gateway_request(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_join_project(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_list_projects(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_mark_read(): number;

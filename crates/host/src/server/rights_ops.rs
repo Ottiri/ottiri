@@ -692,9 +692,14 @@ pub(crate) enum Need {
     Control,
     /// A Link to the target, its team, Control or the user.
     Use,
+    /// Control, the user, or the project manager in its own Project (ADR-0020).
+    Start,
+    /// Control, the user, or the project manager that started the target.
+    Close,
     /// As [`Need::Use`], but not for a team (ADR-0019): it ends what another agent remembers.
     Command,
-    /// A Link with Answer prompts, or the user (Control is not enough).
+    /// A Link with Answer prompts, the user (Control is not enough), or the project manager that
+    /// started the target, when the user lets it.
     Answer,
     /// A Link of this Host's (the only kind `link-remove` takes from an agent), Control or
     /// the user. Used for the tools an agent is shown.
@@ -716,8 +721,9 @@ pub(crate) fn may(need: Need, h: &Held) -> bool {
         Need::Powerful => h.user || h.control,
         Need::Control => !h.user && h.control,
         Need::Use => h.user || h.control || h.link || h.team,
+        Need::Start | Need::Close => h.user || h.control || h.manager,
         Need::Command => h.user || h.control || h.link,
-        Need::Answer => h.user || h.answer_prompts,
+        Need::Answer => h.user || h.answer_prompts || h.manager_answers,
         Need::RemoveLink => h.user || h.control || h.local_link,
         Need::Removal => h.user || h.control || h.removal,
     }
@@ -739,8 +745,13 @@ pub(crate) fn held(caller: &Caller) -> Held {
         },
         Caller::Terminal { t, .. } => {
             let r = t.rights();
+            let led = t
+                .team_now()
+                .filter(|it| it.manager.as_ref().is_some_and(|it| caller.is(it)));
             Held {
                 user: false,
+                manager: led.is_some(),
+                manager_answers: led.is_some_and(|it| it.answers),
                 agent: is_agent(&t.spec()),
                 control: r.control,
                 link: !r.links.is_empty(),
@@ -764,11 +775,9 @@ pub(crate) fn need(op: &AgentOp) -> Need {
         | AgentOp::Inbox { .. } => Need::Any,
         AgentOp::Terminals | AgentOp::LinkRemove { .. } => Need::Any,
         AgentOp::Grant { .. } | AgentOp::Decline { .. } | AgentOp::Control { .. } => Need::User,
-        AgentOp::Projects
-        | AgentOp::Open { .. }
-        | AgentOp::OpenOn { .. }
-        | AgentOp::Close { .. }
-        | AgentOp::Name { .. }
+        AgentOp::Projects | AgentOp::Open { .. } | AgentOp::OpenOn { .. } => Need::Start,
+        AgentOp::Close { .. } => Need::Close,
+        AgentOp::Name { .. }
         | AgentOp::ProjectMove { .. }
         | AgentOp::RoleSet { .. }
         | AgentOp::ProjectEdit { .. }
@@ -853,8 +862,14 @@ fn authorize(caller: &Caller, need: Need, target: Option<&Terminal>) -> Result<(
                 "a person does this in the Ottiri app",
             ))
         }
+        Need::Close => {
+            may(Need::Powerful, &held(caller))
+                || target.is_some_and(|t| caller.manages(t).is_some())
+        }
+        // In which Project: `Ops::may_start`.
         Need::Any
         | Need::Agent
+        | Need::Start
         | Need::Powerful
         | Need::Control
         | Need::RemoveLink
@@ -872,13 +887,22 @@ fn authorize(caller: &Caller, need: Need, target: Option<&Terminal>) -> Result<(
                             answer_prompts: true
                         }
                 )
-            )
+            ) || caller.manages(t) == Some(true)
         }),
     };
     if ok {
         return Ok(());
     }
     let msg = match (need, target) {
+        (Need::Answer, Some(t)) if caller.manages(t).is_some() => {
+            format!("the user answers the prompts of {} themselves", t.id)
+        }
+        (Need::Close, Some(t)) if held(caller).manager => {
+            format!(
+                "a project manager closes only what it started, and not {}",
+                t.id
+            )
+        }
         (Need::Answer, Some(t)) => format!(
             "answering {}'s prompts needs a Link with Answer prompts; request one",
             t.id
@@ -909,7 +933,32 @@ fn local_arg(a: &TerminalArg) -> Result<(), AgentError> {
     Ok(())
 }
 
+/// The Project in which `caller` may start sessions as its project manager, and no others.
+pub(crate) fn only_in(d: &Daemon, caller: &Caller) -> Option<String> {
+    if caller.is_user() || control(caller) {
+        return None;
+    }
+    let team = match caller {
+        Caller::Terminal { t, .. } => t.team_now(),
+        Caller::Peer { team, .. } => d.projects.team(team.as_ref()?),
+        Caller::User { .. } => None,
+    }?;
+    caller.is(team.manager.as_ref()?).then_some(team.id)
+}
+
 impl Ops<'_> {
+    /// Whether `caller` may start a session in the Project `chosen`.
+    fn may_start(&self, caller: &Caller, chosen: Option<&ChosenProject>) -> Result<(), AgentError> {
+        match only_in(self.d, caller) {
+            Some(own) if chosen.is_some_and(|it| it.id == own) => Ok(()),
+            Some(_) => Err(err(
+                ErrorCode::NoRight,
+                "a project manager starts sessions in its own project only",
+            )),
+            None => authorize(caller, Need::Powerful, None),
+        }
+    }
+
     fn dispatch(mut self, op: AgentOp) -> Result<Value, AgentError> {
         // This Host knows which Project its Terminal means; another one may not.
         let op = self.chosen(op)?;
@@ -923,7 +972,7 @@ impl Ops<'_> {
             }
         };
         let need = need(&op);
-        if matches!(need, Need::User | Need::Powerful) {
+        if matches!(need, Need::User | Need::Powerful | Need::Start) {
             authorize(self.caller, need, None)?;
         }
         match op {
@@ -1004,7 +1053,7 @@ impl Ops<'_> {
                 in_project,
                 role,
             } => {
-                let chosen = self.in_project(in_project.as_deref())?;
+                let chosen = self.start_in(in_project.as_deref())?;
                 self.open(
                     agent,
                     project,
@@ -1147,6 +1196,7 @@ impl Ops<'_> {
                 role: None,
                 role_purpose: None,
                 team: false,
+                manager: false,
                 agent_terminal: false,
                 rights: None,
             },
@@ -1171,12 +1221,16 @@ impl Ops<'_> {
                 role: None,
                 role_purpose: None,
                 team: false,
+                manager: false,
                 agent_terminal: true,
                 rights: None,
             },
             Caller::Terminal { t, run } => {
                 let info = t.info();
                 let role = self.d.projects.role(t);
+                let manager = role
+                    .as_ref()
+                    .is_some_and(|it| it.id == ottiri_protocol::roles::MANAGER);
                 let (role, role_purpose) = role.map(|it| (it.name, it.purpose)).unzip();
                 Whoami {
                     kind: CallerKind::Terminal,
@@ -1191,6 +1245,7 @@ impl Ops<'_> {
                     role,
                     role_purpose,
                     team: t.team().is_some(),
+                    manager,
                     agent_terminal: is_agent(&info.spec),
                     rights: Some(t.rights()).filter(|r| !r.is_empty()),
                 }
@@ -1594,6 +1649,7 @@ impl Ops<'_> {
                 in_project: names.get(&t.id).cloned(),
                 role: self.d.projects.role(t).map(|it| it.name),
                 team: in_team,
+                yours: caller.manages(t).is_some(),
                 takes_no_messages: is_agent(&info.spec)
                     && ottiri_core::chat::chat_agent(&info.spec).is_none(),
                 agent_status: info.agent_status,
@@ -1816,9 +1872,15 @@ impl Ops<'_> {
             Some(name) if !shell => d.projects.role_named(name)?,
             _ => None,
         };
-        let meta = super::projects::meta(chosen.as_ref(), role.as_ref());
+        let mut meta = super::projects::meta(chosen.as_ref(), role.as_ref());
+        if let Some(by) = self.caller.manager_key() {
+            meta.insert(ottiri_protocol::projects::STARTED_BY.into(), by.into());
+        }
         ottiri_protocol::projects::check_patch(&meta).map_err(|e| err(ErrorCode::BadRequest, e))?;
-        if let Some(chosen) = &chosen {
+        // Its own Project is known here. What another Host says about more than that is not for a
+        // project manager to bring.
+        let learns = may(Need::Powerful, &held(self.caller));
+        if let Some(chosen) = chosen.as_ref().filter(|_| learns) {
             let learned = d.projects.learn(d, chosen);
             learned.map_err(|e| err(ErrorCode::SaveFailed, e))?;
         }
@@ -1829,7 +1891,7 @@ impl Ops<'_> {
                 "ottirid is upgrading or shutting down",
             ));
         }
-        recheck(&reg, self.caller, Need::Powerful, None)?;
+        self.may_start(&current_caller(&reg, self.caller)?, chosen.as_ref())?;
         d.check_budget(&reg, id, &spec, &meta)
             .map_err(|e| err(ErrorCode::LimitReached, e))?;
         let t = match terminal::spawn_with(
@@ -1855,7 +1917,7 @@ impl Ops<'_> {
         reg.terminals.insert(id, t.clone());
         let mut staged = d.stage_settings();
         let (spec, meta) = t.record();
-        staged.remember_in(&spec, &meta);
+        staged.remember_in(&spec, &meta, t.id);
         let save_uncertain = match d.commit_staged(&reg, None, staged) {
             Ok(()) => false,
             Err(SaveError::Uncertain(e)) => {
@@ -1895,6 +1957,21 @@ impl Ops<'_> {
         }
     }
 
+    /// [`Ops::in_project`] for what this caller starts, if it may start it there.
+    fn start_in(&self, name: Option<&str>) -> Result<Option<ChosenProject>, AgentError> {
+        let chosen = match (name, only_in(self.d, self.caller)) {
+            (None, Some(own)) => Some(self.d.projects.exactly(&own)),
+            // It learns nothing about the other Projects.
+            (Some(name), Some(_)) => self.d.projects.choose(self.d, name).ok(),
+            _ => {
+                authorize(self.caller, Need::Powerful, None)?;
+                self.in_project(name)?
+            }
+        };
+        self.may_start(self.caller, chosen.as_ref())?;
+        Ok(chosen)
+    }
+
     /// `op` with the Project it names as another Host can take it. Only for a caller that may
     /// do it here: what this Host knows is not for everyone.
     fn chosen(&self, mut op: AgentOp) -> Result<AgentOp, AgentError> {
@@ -1902,8 +1979,7 @@ impl Ops<'_> {
             AgentOp::OpenOn {
                 in_project, chosen, ..
             } => {
-                authorize(self.caller, Need::Powerful, None)?;
-                *chosen = self.in_project(in_project.take().as_deref())?;
+                *chosen = self.start_in(in_project.take().as_deref())?;
             }
             AgentOp::ProjectMove {
                 project, chosen, ..
@@ -1956,6 +2032,13 @@ impl Ops<'_> {
                 "no agent changes its own role; ask the user to do it",
             ));
         }
+        let has = self.d.projects.role(&t);
+        if has.is_some_and(|it| it.id == ottiri_protocol::roles::MANAGER) {
+            return Err(err(
+                ErrorCode::PersonOnly,
+                "only the user changes who is the project manager",
+            ));
+        }
         if !is_agent(&t.spec()) {
             return Err(err(ErrorCode::NotAgent, "a shell has no role"));
         }
@@ -1978,10 +2061,15 @@ impl Ops<'_> {
     }
 
     fn close(&mut self, a: &TerminalArg) -> Result<Value, AgentError> {
+        // Without any right to close it does not learn which Terminals there are. What a Peer
+        // started is known only once its target is.
+        if self.caller.terminal().is_some() && !may(Need::Close, &held(self.caller)) {
+            authorize(self.caller, Need::Close, None)?;
+        }
         let t = self.resolve(a)?;
         let mut reg = self.d.reg.lock().unwrap();
         let t = current(&reg, &t)?;
-        recheck(&reg, self.caller, Need::Powerful, Some(&t))?;
+        recheck(&reg, self.caller, Need::Close, Some(&t))?;
         if reg.frozen {
             return Err(err(
                 ErrorCode::ShuttingDown,
@@ -2001,8 +2089,15 @@ impl Ops<'_> {
                  mark, in the Ottiri app",
             ));
         }
-        super::conn::close_listed(self.d, &mut reg, t, false)
+        super::conn::close_listed(self.d, &mut reg, t.clone(), false)
             .map_err(|e| err(ErrorCode::SaveFailed, e))?;
+        if self.caller.manages(&t).is_none() {
+            let by = match self.caller.is_user() {
+                true => "the user",
+                false => "another agent",
+            };
+            super::started::closed(self.d, &t, by);
+        }
         to_value(Closed {
             closed: true,
             save_uncertain: false,
@@ -2412,6 +2507,9 @@ impl Ops<'_> {
                 format!("{} is a shell, not an agent Terminal", t.id),
             ));
         }
+        if before.is_none() && self.caller.manages(&t).is_some() {
+            t.saw(info.status_at_ms);
+        }
         let mut page = ReadPage {
             agent_status: info.agent_status,
             status_at_ms: info.status_at_ms,
@@ -2466,6 +2564,10 @@ impl Ops<'_> {
             between: None,
         };
         let gate = super::rights_fence::keys_gate(self.d, &t);
+        let gate = match self.caller.manages(&t) {
+            Some(_) => super::started::noting(self.d, &t, prompt, option, gate),
+            None => gate,
+        };
         t.answer_checked(self.d, prompt, option, Some((check, gate)))
             .map_err(|e| {
                 let code = match e.as_str() {
@@ -2653,10 +2755,18 @@ pub(crate) fn serve_peer_op(
             hosts: Vec::new(),
         }),
         AgentOp::Projects => {
-            authorize(caller, Need::Powerful, None)?;
+            let own = only_in(d, caller);
+            if own.is_none() {
+                authorize(caller, Need::Powerful, None)?;
+            }
+            let mut projects = ops.projects()?;
+            let named = match own {
+                Some(id) => d.projects.within(&id, &mut projects),
+                None => d.projects.named(d),
+            };
             to_value(ottiri_protocol::agent_control::ProjectList {
-                projects: ops.projects()?,
-                named: d.projects.named(d),
+                projects,
+                named,
                 roles: d.projects.roles(),
                 hosts: Vec::new(),
             })
@@ -2678,7 +2788,7 @@ pub(crate) fn serve_peer_op(
                     "open-on names another Host than the one it was sent to",
                 ));
             }
-            authorize(caller, Need::Powerful, None)?;
+            ops.may_start(caller, chosen.as_ref())?;
             ops.open(
                 agent,
                 project,
@@ -2702,10 +2812,7 @@ pub(crate) fn serve_peer_op(
         }
         // The user's devices carry the list from the caller's own Host to this one.
         AgentOp::ProjectEdit { .. } => unsupported("the list of projects"),
-        AgentOp::Close { terminal } => {
-            authorize(caller, Need::Powerful, None)?;
-            ops.close(&peer_arg(d, terminal)?)
-        }
+        AgentOp::Close { terminal } => ops.close(&peer_arg(d, terminal)?),
         AgentOp::Name { terminal, name } => {
             authorize(caller, Need::Powerful, None)?;
             ops.name(&peer_arg(d, terminal)?, name)
@@ -2915,6 +3022,7 @@ pub(crate) fn current_caller(reg: &Registry, caller: &Caller) -> Result<Caller, 
             session,
             issued,
             team,
+            key,
             ..
         } => {
             if session.0.is_cut() {
@@ -2941,6 +3049,7 @@ pub(crate) fn current_caller(reg: &Registry, caller: &Caller) -> Result<Caller, 
                 control: reg.peer.active(&holder),
                 issued: *issued,
                 team: team.clone(),
+                key: *key,
                 session: session.clone(),
             })
         }
@@ -3024,9 +3133,11 @@ fn sender(caller: &Caller) -> super::rights_fence::Sender {
     match caller {
         Caller::Terminal { t, run } => Sender::Local(t.id, *run),
         Caller::User { .. } => Sender::User,
-        Caller::Peer { session, team, .. } => {
+        Caller::Peer {
+            session, team, key, ..
+        } => {
             let holder = caller.peer_ref().expect("a Peer caller");
-            Sender::Peer(holder, session.clone(), team.clone())
+            Sender::Peer(holder, session.clone(), team.clone(), *key)
         }
     }
 }

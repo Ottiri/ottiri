@@ -7,7 +7,7 @@ use crate::request::{self, fence_terminal};
 use crate::ring::{Core, St};
 use crate::types::AgentRole;
 use ottiri_protocol::msg::ClientMsg;
-use ottiri_protocol::roles::META;
+use ottiri_protocol::roles::{MANAGER, META};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -36,7 +36,9 @@ pub(crate) async fn give(
     let terminal: uuid::Uuid = id
         .parse()
         .map_err(|_| FfiError::internal("not a Terminal id"))?;
-    let t = request::target_checked(&core, &host, &[ROLES], |h| {
+    let mut needs = vec![ROLES];
+    needs.extend((role == MANAGER).then_some(ottiri_protocol::cap::MANAGER));
+    let t = request::target_checked(&core, &host, &needs, |h| {
         let view = fence_terminal(h, epoch, &id)?;
         match view.agent {
             Some(_) => Ok(()),

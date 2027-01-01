@@ -85,6 +85,8 @@ pub(crate) struct Daemon {
     pub artifacts: ottiri_core::artifacts::Store,
     /// The list of Projects and the repositories of folders.
     pub projects: super::projects::Store,
+    /// The sessions of project managers that have something to report.
+    pub started: super::started::Started,
     /// The user's messages to Pi Terminals.
     pub inbox: super::inbox::Inbox,
     /// The Chat View replies waiting for their Terminals, and their worker.
@@ -427,7 +429,7 @@ impl Daemon {
         let had = t.record().1;
         if relinked || chosen(&meta) != chosen(&had) || roles::chosen(&meta) != roles::chosen(&had)
         {
-            staged.remember_in(&spec, &meta);
+            staged.remember_in(&spec, &meta, t.id);
         }
         let saved = self.commit_staged(reg, Some((t, &spec, &meta)), staged);
         if let Err(SaveError::NotSaved(e)) = saved {
@@ -831,6 +833,7 @@ impl Daemon {
                     // Prompt ids continue above the previous run's, whatever the clock says.
                     t.restore_prompt_floor(floor);
                     t.set_rights(p.rights);
+                    t.set_restarted(p.unheard);
                     reg.terminals.insert(t.id, t);
                 }
                 Err(e) if ottiri_protocol::terminal_meta::persistent(&p.meta) => {

@@ -37,6 +37,7 @@ fn caller(t: Uuid) -> PeerCaller {
         agent: None,
         generation: None,
         team: None,
+        key: None,
     }
 }
 
@@ -264,6 +265,64 @@ fn peer_allowlist_over_wire() {
 }
 
 /// A Peer's first frame (its hello) is read with the hello limit.
+/// What another Host says about a Project when its project manager starts a session here brings no
+/// folder into that Project: its agents could then be read from there.
+#[test]
+fn a_project_manager_elsewhere_changes_no_project_here() {
+    use ottiri_protocol::agent_control::ChosenProject;
+    use ottiri_protocol::projects::{Manager, Projects};
+    let (s, other, peer) = peer_setup(fast);
+    let (mut p, _session) = peer_client(&peer.sessions, &s.daemon, PEER);
+    let mut desk = Client::in_process(&s.srv, Role::Desktop);
+    let cwd = s.h.project("p");
+    claude_history(&s.h, &cwd, &Uuid::new_v4().to_string());
+    let mut list = Projects::default();
+    list.create("one", "One", 1).unwrap();
+    list.set_talk("one", true, 1).unwrap();
+    let who = Manager {
+        host: Some(other.sign_key().to_b64()),
+        key: Uuid::new_v4().to_string(),
+    };
+    list.set_manager("one", Some(who.clone()), 1).unwrap();
+    let lists = json!({ "list": list });
+    desk.call("projects_merge", lists).unwrap();
+    let op = |id: &str| {
+        let folder = format!("path:{}", s.h.project("secret").display());
+        let known = json!({ "one": { "into": folder }, folder: { "into": "one" } });
+        ClientMsg::PeerOp {
+            caller: Some(PeerCaller {
+                team: Some("one".into()),
+                key: who.key.parse().ok(),
+                ..caller(Uuid::new_v4())
+            }),
+            write: None,
+            op: AgentOp::OpenOn {
+                host: s.daemon.to_b64(),
+                agent: "claude".into(),
+                project: cwd.to_string_lossy().into_owned(),
+                params: vec![],
+                first_message: None,
+                skip_permissions: None,
+                in_project: None,
+                role: None,
+                chosen: Some(ChosenProject {
+                    id: id.into(),
+                    known: serde_json::from_value(known).unwrap(),
+                }),
+            },
+        }
+    };
+    let said = p.request(&op("two")).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+    // It has the right, whether this computer has that agent or not.
+    if let Err(said) = p.request(&op("one")) {
+        assert_eq!(code(&said), "failed", "{said}");
+    }
+    let held = desk.call("projects_get", json!({})).unwrap();
+    let ids: Vec<_> = held["list"].as_object().unwrap().keys().collect();
+    assert_eq!(ids, ["one"], "{held}");
+}
+
 #[test]
 fn peer_hello_over_the_hello_limit_is_refused() {
     let (s, _, peer) = peer_setup(fast);

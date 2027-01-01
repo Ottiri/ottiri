@@ -406,6 +406,7 @@ export component Workspace inherits Window {
     callback offer-roles(bool) -> bool;
     callback give-role(string);
     callback let-talk(string);
+    callback let-answer(string);
     private property <bool> choosing-role;
     private property <length> role-x;
     private property <length> role-y;
@@ -537,6 +538,7 @@ export component Workspace inherits Window {
         if deed == Deed.move && root.aim(root.menu-host, root.menu-id) { root.start-ask(WorkAsk.move, ""); }
         if deed == Deed.role && root.aim(root.menu-host, root.menu-id) { root.role-of-new = false; root.choosing-role = root.offer-roles(false); }
         if deed == Deed.talk { root.let-talk(root.menu-project); }
+        if deed == Deed.answers { root.let-answer(root.menu-project); }
         if deed == Deed.join { root.start-ask(WorkAsk.join, root.menu-project); }
         if deed == Deed.separate { root.start-ask(WorkAsk.separate, root.menu-project); }
         if deed == Deed.rename-project { root.start-ask(WorkAsk.rename, root.menu-project); }

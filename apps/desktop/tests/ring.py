@@ -870,6 +870,50 @@ def team(tmp, viewer, daemon, shots):
         wait_for(lambda: arrived('a word to the resumed Pi'), 'the work for Pi after the restart', one.window, seconds=40)
         one.shot('t3-back')
         print('PASS: a computer that was off learns the switch, and its resumed agent has its role and team')
+
+        # Pi, then Codex, is the project manager and starts an agent on the other computer.
+        home, = {it.split(':')[0] for it in find('whobuilds', 'Programmer', reader)}
+        told = lambda text: sum(text in it for it in Model.prompts)
+
+        def slowly(text):
+            # Codex takes what comes at once as a paste, with the Return in it.
+            one.xd('type', '--delay', 20, '--', text)
+            one.xd('sleep', '.5', 'key', 'Return')
+
+        for who, agent, below in ((reader, 'codex', 'hrrrr'), (writer, 'claude', 'hrrr')):
+            harbour = f'the harbour for {agent}'
+            named, ended = told('Your role is Project manager now'), told('which you started, finished its turn')
+            menu(one, *rows[who], 5)
+            one.xd('sleep', '.4', 'key', 'Home', *['Down'] * 6, 'Return')
+            wait_for(lambda: told('Your role is Project manager now') > named, 'the role of the project manager', one.window, seconds=40)
+            wait_for(lambda: info(two, who).get('agentStatus') == 'finished', 'it read that', one.window)
+            time.sleep(2)
+            before = {it['terminal'] for it in reported(one)}
+            Model.answers[harbour] = 'The harbour opens in May.'
+            Model.commands = {'hireone': ('ottiri_open', {'agent': agent, 'project': str(projects[0]), 'host': home,
+                                                          'role': 'Researcher', 'firstMessage': f'Find out about {harbour}'})}
+            one.click(*rows[who])
+            one.xd('sleep', '.5')
+            slowly('hireone please')
+            wait_for(lambda: len(reported(one)) > len(before), 'the session it started', one.window, seconds=40)
+            new, = {it['terminal'] for it in reported(one)} - before
+            wait_for(lambda: told('which you started, finished its turn') > ended, 'the report to it', one.window, seconds=90)
+            assert info(one, new).get('quiet') and info(one, new)['meta'].get('role') == 'researcher', info(one, new)
+            wait_for(lambda: info(two, who).get('agentStatus') == 'finished', 'it read that too', one.window)
+            time.sleep(2)
+            one.shot(f't4-{agent}')
+            Model.commands = {'dismissit': ('ottiri_close', {'terminal': f'{home}:{new}'})}
+            one.click(*place(below))
+            one.xd('sleep', '.5')
+            slowly('dismissit please')
+            if who == writer:
+                # Codex asks the user before it ends anything. The first answer is to allow it.
+                wait_for(lambda: info(two, who).get('agentStatus') == 'needs-you', 'the question of Codex', one.window, seconds=40)
+                time.sleep(1)
+                one.shot('t4-codex-asks')
+                one.xd('key', 'Return')
+            wait_for(lambda: {it['terminal'] for it in reported(one)} == before, 'the end of that session', one.window, seconds=40)
+        print('PASS: Pi and Codex as project manager start an agent on the other computer, hear from it and close it')
     finally:
         for machine in machines:
             if machine.showing():

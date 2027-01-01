@@ -16,7 +16,7 @@ use ottiri_protocol::ring::relay::contract::{self, FakeGateway, RawConn, Reply};
 use ottiri_protocol::ring::relay::test_relay::{Fault, TestRelay, TestRelayOptions};
 use ottiri_protocol::ring::relay::wire::ClientFrame;
 use ottiri_protocol::ring::{DeviceKeys, NoiseKey, RingId, Role as RingRole};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -552,6 +552,112 @@ fn a_turn_codex_ends_pushes_once() {
     p.event(t, Finished);
     std::thread::sleep(Duration::from_secs(3));
     p.exactly(2);
+}
+
+/// What a project manager started reports to it: the phone hears of a question that only the user
+/// can answer, and of nothing else (ADR-0020).
+#[test]
+fn what_a_project_manager_started_is_quiet() {
+    use ottiri_protocol::agent_control::{AgentOp, CallerClaim};
+    use ottiri_protocol::msg::{Hello, ServerMsg};
+    use ottiri_protocol::projects::Projects;
+    let soon = |c: &mut Config| {
+        tweak(c);
+        c.manager_back = Duration::from_millis(100);
+    };
+    let mut p = harness_with(TestRelayOptions::default(), soon, true);
+    let pm = p.open("pm", "claude");
+    let update = |meta: Value| ClientMsg::TermUpdate {
+        terminal: pm.0,
+        session_id: None,
+        meta: meta.as_object().cloned(),
+    };
+    let mut list = Projects::default();
+    list.create("one", "One", 1).unwrap();
+    list.set_talk("one", true, 1).unwrap();
+    let lists = json!({ "list": list });
+    p.desk.call("projects_merge", lists).unwrap();
+    for meta in [json!({ "project": "one" }), json!({ "role": "manager" })] {
+        p.desk.request(&update(meta)).unwrap();
+    }
+    let log = fs::read_to_string(p.s.h.project("pm").join("env.log")).unwrap();
+    let key = log
+        .lines()
+        .find_map(|it| it.strip_prefix("OTTIRI_TERMINAL_KEY="));
+    let caller = CallerClaim {
+        terminal: pm.0,
+        run: pm.1,
+        key: key.unwrap().to_owned(),
+    };
+    let mut c = Client::in_process_raw(&p.s.srv, Role::Desktop);
+    let hello = Hello {
+        protocol: range(1, 1),
+        version: "test".into(),
+        capabilities: vec!["agent.surface".into()],
+        build: None,
+    };
+    c.send(&ClientMsg::Hello(hello), None);
+    c.expect_msg("hello", |m| matches!(m, ServerMsg::Hello(_)));
+    let cwd = p.s.h.project("work");
+    p.reapers.push(FakeReaper(cwd.join("pids.log")));
+    let op = AgentOp::Open {
+        agent: "claude".into(),
+        project: cwd.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        shell: false,
+        skip_permissions: None,
+        in_project: None,
+        role: None,
+    };
+    let caller = Some(caller);
+    let opened = c.request(&ClientMsg::AgentOp { caller, op }).unwrap();
+    let id: Uuid = opened["terminal"].as_str().unwrap().parse().unwrap();
+    let started = (id, wait_run(&cwd, id, None));
+    let quiet = |p: &P| {
+        let mut c = Client::in_process_raw(&p.s.srv, Role::Desktop);
+        let list = c.hello(range(1, 1)).1;
+        list.iter().any(|it| it.terminal == id && it.quiet)
+    };
+
+    p.event(started, Finished);
+    assert!(quiet(&p));
+    std::thread::sleep(Duration::from_secs(3));
+    p.exactly(0);
+    p.event(pm, Finished);
+    p.exactly(1);
+    p.event(started, AgentStatus::Working);
+    p.event(started, NeedsYou);
+    p.exactly(2);
+    // It may answer, but it cannot answer this one: Ottiri reads no options on the screen.
+    let held = p.desk.call("projects_get", json!({})).unwrap();
+    let mut list: Projects = serde_json::from_value(held["list"].clone()).unwrap();
+    let at = held["list"]["one"]["at"].as_u64().unwrap();
+    list.set_answers("one", true, at).unwrap();
+    let lists = json!({ "list": list });
+    p.desk.call("projects_merge", lists).unwrap();
+    p.event(started, AgentStatus::Working);
+    p.event(started, NeedsYou);
+    p.exactly(3);
+    // The user is told when nobody is the project manager any more before it heard of it.
+    p.event(started, AgentStatus::Working);
+    p.event(started, Finished);
+    p.desk
+        .request(&update(json!({ "role": "reviewer" })))
+        .unwrap();
+    p.exactly(4);
+    assert!(!quiet(&p));
+    // And when it does not run.
+    p.desk
+        .request(&update(json!({ "role": "manager" })))
+        .unwrap();
+    let close = ClientMsg::TermClose { terminal: pm.0 };
+    p.desk.request(&close).unwrap();
+    p.event(started, AgentStatus::Working);
+    p.event(started, Finished);
+    assert!(quiet(&p));
+    p.exactly(5);
+    assert!(!quiet(&p));
 }
 
 /// Claude Code asks at its start whether to trust the folder, and no hook reports it: the

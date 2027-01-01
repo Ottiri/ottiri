@@ -957,6 +957,12 @@ pub struct Held {
     /// The agents of its Project work together (ADR-0019).
     #[serde(default)]
     pub team: bool,
+    /// It is the project manager of its Project (ADR-0020).
+    #[serde(default)]
+    pub manager: bool,
+    /// As that it may answer the prompts of the sessions that it started.
+    #[serde(default)]
+    pub manager_answers: bool,
     /// At least one of its Links has Answer prompts.
     #[serde(default)]
     pub answer_prompts: bool,
@@ -1166,6 +1172,9 @@ pub struct Whoami {
     /// The agents of its Project work together (ADR-0019).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team: bool,
+    /// It is the project manager of its Project (ADR-0020).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
     /// Whether the caller's Terminal runs an agent (false for a shell and for the user).
     pub agent_terminal: bool,
     /// The calling Terminal's own rights (what `rights` answers it), absent for the user
@@ -1210,6 +1219,9 @@ pub struct TerminalEntry {
     /// It is in the caller's team (ADR-0019).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team: bool,
+    /// The caller started it as its project manager, and may close it (ADR-0020).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
     /// An agent that Ottiri cannot bring messages yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_no_messages: bool,
@@ -2284,6 +2296,7 @@ mod tests {
                 in_project: None,
                 role: None,
                 team: false,
+                yours: false,
                 takes_no_messages: false,
                 host: Some("gkey".into()),
                 terminal: t(2),

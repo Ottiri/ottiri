@@ -231,6 +231,7 @@ proptest! {
             host: host(1), host_name: "far".into(), terminal: id(50), run: 1, name: None, agent: None,
             // As read when the request came: it may be out of date.
             team: None,
+            key: id(50),
             control: Some(9), issued, session,
         };
         let from = [there(1, 50), there(1, 51), there(2, 50)][holder].clone();

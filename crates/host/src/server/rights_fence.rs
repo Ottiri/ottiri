@@ -89,7 +89,13 @@ pub(crate) enum Sender {
     /// A Terminal on another Host: its Link in the target's record, or its Control
     /// across Hosts in this Host's record, at each write, while the session its request came
     /// on lives. Or its team, when it is the target's too.
-    Peer(TerminalRef, super::peer_serve::PeerSession, Option<String>),
+    /// With what it is called as a project manager.
+    Peer(
+        TerminalRef,
+        super::peer_serve::PeerSession,
+        Option<String>,
+        Uuid,
+    ),
 }
 
 /// The records a [`WriteCheck`] is checked against, resolved under the registry lock.
@@ -108,7 +114,7 @@ impl WriteCheck {
     /// that session is cut (its message is refused, never typed). Other senders: `Ok(None)`.
     pub fn enter_session(&self) -> Result<Option<super::peer_serve::GateEntry<'_>>, ()> {
         match &self.sender {
-            Sender::Peer(_, s, _) => s.0.enter().map(Some).ok_or(()),
+            Sender::Peer(_, s, ..) => s.0.enter().map(Some).ok_or(()),
             _ => Ok(None),
         }
     }
@@ -159,9 +165,12 @@ impl WriteCheck {
         let (sender_id, sender_run) = match &self.sender {
             Sender::User => return Ok(true),
             Sender::Local(id, run) => (*id, *run),
-            Sender::Peer(holder, session, team) => {
+            Sender::Peer(holder, session, team, key) => {
                 if session.0.is_cut() || !r.peer_member {
                     return Ok(false);
+                }
+                if self.answer && by_manager(on, team, &key.to_string(), holder.host.as_ref()) {
+                    return Ok(true);
                 }
                 let link = on.rights().inbound_from(holder).cloned();
                 return Ok(match link {
@@ -178,6 +187,9 @@ impl WriteCheck {
         if sender.run != sender_run || sender.close_intent() || sender.is_exited() {
             return Ok(false);
         }
+        if self.answer && by_manager(on, &sender.team(), &sender.manager_key(), None) {
+            return Ok(true);
+        }
         let link = on
             .rights()
             .inbound_from(&TerminalRef::local(sender_id))
@@ -188,6 +200,17 @@ impl WriteCheck {
             _ => !self.answer && (sender.rights().control || self.by_team(sender.team(), on)),
         })
     }
+}
+
+/// Whether the sender, `key` in `team`, started `on` as its project manager and may answer its
+/// prompts (ADR-0020). `host`: the one it is on, when that is another one.
+fn by_manager(on: &Terminal, team: &Option<String>, key: &str, host: Option<&String>) -> bool {
+    on.managed().is_some_and(|(manager, answers)| {
+        answers
+            && manager.key == key
+            && (host.is_none() || manager.host.as_ref() == host)
+            && same_team(team.clone(), on)
+    })
 }
 
 /// The gate of a guarded prompt answer to `on` (`super::terminal::Input::Keys`): its records

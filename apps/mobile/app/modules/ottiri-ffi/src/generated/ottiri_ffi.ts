@@ -296,6 +296,49 @@ const FfiConverterTypeAgentRole = (() => {
     return new FFIConverter();
 })();
 
+export type AnsweredPrompt = {
+    question: string,
+    answer: string
+}
+
+/**
+ * Generated factory for {@link AnsweredPrompt} record objects.
+ */
+export const AnsweredPrompt = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<AnsweredPrompt, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<AnsweredPrompt>,
+    });
+})();
+
+const FfiConverterTypeAnsweredPrompt = (() => {
+    type TypeName = AnsweredPrompt;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                question: FfiConverterString.readFromCursor(c), 
+                answer: FfiConverterString.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.question, c);
+            FfiConverterString.writeIntoCursor(value.answer, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.question) +
+             FfiConverterString.allocationSize(value.answer);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
 /**
  * A Terminal a right names: its id, and the Host it lives on when that is not the Host
  * that listed it (b64u sign key; `None`: the same Host).
@@ -2316,6 +2359,10 @@ export type HostFeatures = {
      */
     roles: boolean,
     /**
+     * An agent can be the project manager (`project-manager`).
+     */
+    manager: boolean,
+    /**
      * Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
      * it a Terminal of Pi has the Terminal View only.
      */
@@ -2363,6 +2410,7 @@ const FfiConverterTypeHostFeatures = (() => {
                 persistent: FfiConverterBool.readFromCursor(c), 
                 projects: FfiConverterBool.readFromCursor(c), 
                 roles: FfiConverterBool.readFromCursor(c), 
+                manager: FfiConverterBool.readFromCursor(c), 
                 pi: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -2387,6 +2435,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.persistent, c);
             FfiConverterBool.writeIntoCursor(value.projects, c);
             FfiConverterBool.writeIntoCursor(value.roles, c);
+            FfiConverterBool.writeIntoCursor(value.manager, c);
             FfiConverterBool.writeIntoCursor(value.pi, c);
         }
         allocationSize(value: TypeName): number {
@@ -2410,6 +2459,7 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.persistent) +
              FfiConverterBool.allocationSize(value.projects) +
              FfiConverterBool.allocationSize(value.roles) +
+             FfiConverterBool.allocationSize(value.manager) +
              FfiConverterBool.allocationSize(value.pi);
             
         }
@@ -3879,6 +3929,19 @@ export type TerminalView = {
      */
     role?: string,
     roleName?: string,
+    /**
+     * An agent started it: what that one is called, empty when it is not there any more.
+     */
+    startedBy?: string,
+    /**
+     * That agent is the project manager now: it may close this session, and it is told when this
+     * one finishes, in place of the user (ADR-0020).
+     */
+    managed: boolean,
+    /**
+     * The permission prompts that a project manager answered here, the newest first.
+     */
+    answered: Array<AnsweredPrompt>,
     agentStatus?: AgentState,
     /**
      * Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
@@ -3984,6 +4047,9 @@ const FfiConverterTypeTerminalView = (() => {
                 suggestedProject: FfiConverterOptionalTypeNamedProject.readFromCursor(c), 
                 role: FfiConverterOptionalString.readFromCursor(c), 
                 roleName: FfiConverterOptionalString.readFromCursor(c), 
+                startedBy: FfiConverterOptionalString.readFromCursor(c), 
+                managed: FfiConverterBool.readFromCursor(c), 
+                answered: FfiConverterSequenceTypeAnsweredPrompt.readFromCursor(c), 
                 agentStatus: FfiConverterOptionalTypeAgentState.readFromCursor(c), 
                 statusAtMs: FfiConverterOptionalUInt64.readFromCursor(c), 
                 background: FfiConverterOptionalTypeBackgroundView.readFromCursor(c), 
@@ -4017,6 +4083,9 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalTypeNamedProject.writeIntoCursor(value.suggestedProject, c);
             FfiConverterOptionalString.writeIntoCursor(value.role, c);
             FfiConverterOptionalString.writeIntoCursor(value.roleName, c);
+            FfiConverterOptionalString.writeIntoCursor(value.startedBy, c);
+            FfiConverterBool.writeIntoCursor(value.managed, c);
+            FfiConverterSequenceTypeAnsweredPrompt.writeIntoCursor(value.answered, c);
             FfiConverterOptionalTypeAgentState.writeIntoCursor(value.agentStatus, c);
             FfiConverterOptionalUInt64.writeIntoCursor(value.statusAtMs, c);
             FfiConverterOptionalTypeBackgroundView.writeIntoCursor(value.background, c);
@@ -4049,6 +4118,9 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterOptionalTypeNamedProject.allocationSize(value.suggestedProject) +
              FfiConverterOptionalString.allocationSize(value.role) +
              FfiConverterOptionalString.allocationSize(value.roleName) +
+             FfiConverterOptionalString.allocationSize(value.startedBy) +
+             FfiConverterBool.allocationSize(value.managed) +
+             FfiConverterSequenceTypeAnsweredPrompt.allocationSize(value.answered) +
              FfiConverterOptionalTypeAgentState.allocationSize(value.agentStatus) +
              FfiConverterOptionalUInt64.allocationSize(value.statusAtMs) +
              FfiConverterOptionalTypeBackgroundView.allocationSize(value.background) +
@@ -5063,7 +5135,16 @@ export type ProjectInfo = {
     /**
      * What was joined to it and can be separated.
      */
-    parts: Array<ProjectPart>
+    parts: Array<ProjectPart>,
+    /**
+     * Its agents may message each other (ADR-0019).
+     */
+    communicates: boolean,
+    /**
+     * Whether its project manager may answer the permission prompts of the sessions that it
+     * started; `None`: it has no project manager.
+     */
+    managerAnswers?: boolean
 }
 
 /**
@@ -5090,7 +5171,9 @@ const FfiConverterTypeProjectInfo = (() => {
                 id: FfiConverterString.readFromCursor(c), 
                 name: FfiConverterString.readFromCursor(c), 
                 changeable: FfiConverterBool.readFromCursor(c), 
-                parts: FfiConverterSequenceTypeProjectPart.readFromCursor(c)
+                parts: FfiConverterSequenceTypeProjectPart.readFromCursor(c), 
+                communicates: FfiConverterBool.readFromCursor(c), 
+                managerAnswers: FfiConverterOptionalBoolean.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -5098,12 +5181,16 @@ const FfiConverterTypeProjectInfo = (() => {
             FfiConverterString.writeIntoCursor(value.name, c);
             FfiConverterBool.writeIntoCursor(value.changeable, c);
             FfiConverterSequenceTypeProjectPart.writeIntoCursor(value.parts, c);
+            FfiConverterBool.writeIntoCursor(value.communicates, c);
+            FfiConverterOptionalBoolean.writeIntoCursor(value.managerAnswers, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.id) +
              FfiConverterString.allocationSize(value.name) +
              FfiConverterBool.allocationSize(value.changeable) +
-             FfiConverterSequenceTypeProjectPart.allocationSize(value.parts);
+             FfiConverterSequenceTypeProjectPart.allocationSize(value.parts) +
+             FfiConverterBool.allocationSize(value.communicates) +
+             FfiConverterOptionalBoolean.allocationSize(value.managerAnswers);
             
         }
     };
@@ -11174,6 +11261,15 @@ export interface RingHandleLike {
  */
     lastChatHost(): string | undefined;
 /**
+ * Whether the project manager of `project` may answer the permission prompts of the sessions
+ * that it started.
+ */
+    letManagerAnswer(project: string, on: boolean) /*throws*/: void;
+/**
+ * Whether the agents of `project` may message each other.
+ */
+    letProjectCommunicate(project: string, on: boolean) /*throws*/: void;
+/**
  * One page of Project `cwd`'s past sessions on Host `host_sign_key` (Claude Code and
  * Codex), newest first, starting after `before` (`None`: the newest). Needs the Host's
  * `project.sessions`. In memory only: never written to this phone's disk.
@@ -12349,6 +12445,37 @@ private constructor(pointer: UniffiHandle) {
     } finally {
         nativeModule().rustbuffer_free(__rb);
     }
+    }
+    
+/**
+ * Whether the project manager of `project` may answer the permission prompts of the sessions
+ * that it started.
+ */
+    letManagerAnswer(project: string, on: boolean): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_manager_answer(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),
+        FfiConverterBool.lower(on, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
+/**
+ * Whether the agents of `project` may message each other.
+ */
+    letProjectCommunicate(project: string, on: boolean): void /*throws*/ {uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_let_project_communicate(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(project, nativeModule().rustbuffer_alloc),
+        FfiConverterBool.lower(on, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
     }
     
 /**
@@ -13837,6 +13964,9 @@ const FfiConverterOptionalTypeHostFeatures = new FfiConverterOptional(FfiConvert
 // FfiConverter for NamedProject | undefined
 const FfiConverterOptionalTypeNamedProject = new FfiConverterOptional(FfiConverterTypeNamedProject);
 
+// FfiConverter for Array<AnsweredPrompt>
+const FfiConverterSequenceTypeAnsweredPrompt = new FfiConverterArray(FfiConverterTypeAnsweredPrompt);
+
 // FfiConverter for AgentState | undefined
 const FfiConverterOptionalTypeAgentState = new FfiConverterOptional(FfiConverterTypeAgentState);
 
@@ -13887,6 +14017,9 @@ const FfiConverterOptionalTypePastSessionsCursorView = new FfiConverterOptional(
 
 // FfiConverter for Array<ProjectPart>
 const FfiConverterSequenceTypeProjectPart = new FfiConverterArray(FfiConverterTypeProjectPart);
+
+// FfiConverter for boolean | undefined
+const FfiConverterOptionalBoolean = new FfiConverterOptional(FfiConverterBool);
 
 // FfiConverter for PushEnrollmentView | undefined
 const FfiConverterOptionalTypePushEnrollmentView = new FfiConverterOptional(FfiConverterTypePushEnrollmentView);
@@ -14120,6 +14253,12 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host() !== 57608) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_last_chat_host");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer() !== 35568) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_let_manager_answer");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate() !== 21610) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_let_project_communicate");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions() !== 44902) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_list_past_sessions");
     }
@@ -14251,6 +14390,7 @@ export default Object.freeze({
     FfiConverterTypeAgentRole,
     FfiConverterTypeAgentState,
     FfiConverterTypeAnswerOutcome,
+    FfiConverterTypeAnsweredPrompt,
     FfiConverterTypeAnsweredView,
     FfiConverterTypeApnsEnvironment,
     FfiConverterTypeApprovedView,

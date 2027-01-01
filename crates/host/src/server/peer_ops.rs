@@ -103,7 +103,11 @@ pub(crate) fn serve_peer(
             agent: pc.agent,
             control: reg.peer.active(&holder),
             issued: pc.generation,
-            team: pc.team.as_deref().and_then(|id| d.projects.team(id)),
+            team: pc
+                .team
+                .as_deref()
+                .and_then(|id| Some(d.projects.team(id)?.id)),
+            key: pc.key.unwrap_or(pc.terminal),
             session: PeerSession(gate.clone()),
         }
     };

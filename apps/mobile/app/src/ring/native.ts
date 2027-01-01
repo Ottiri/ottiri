@@ -390,6 +390,8 @@ function terminal(t: TerminalView): Terminal {
     suggestedProject: t.suggestedProject ? { ...t.suggestedProject } : undefined,
     role: t.role,
     roleName: t.roleName,
+    ...(t.startedBy === undefined ? {} : { startedBy: t.startedBy, managed: t.managed }),
+    ...(t.answered?.length ? { answered: t.answered.map((x) => ({ ...x })) } : {}),
     agentStatus: t.agentStatus === undefined ? undefined : agentStates[t.agentStatus],
     statusAtMs: num(t.statusAtMs),
     ...(t.background ? { background: { works: t.background.works, label: t.background.label, more: Number(t.background.more) } } : {}),
@@ -605,7 +607,8 @@ export function snapshot(s: RingSnapshot): Snapshot {
     relayHosted: s.relayHosted,
     notice: s.notice ? relayNotice(s.notice) : undefined,
     ringId: s.ringId,
-    projects: (s.projects ?? []).map((p) => ({ id: p.id, name: p.name, changeable: p.changeable, parts: p.parts.map((x) => ({ ...x })) })),
+    projects: (s.projects ?? []).map((p) => ({ id: p.id, name: p.name, changeable: p.changeable, parts: p.parts.map((x) => ({ ...x })),
+      communicates: p.communicates, managerAnswers: p.managerAnswers })),
     roles: (s.roles ?? []).map((r) => ({ ...r })),
   };
 }
@@ -1300,6 +1303,10 @@ export function createNativeRingClient(): RingClient {
             return h().joinProject(c.project, c.into);
           case 'separate':
             return h().separateProject(c.part);
+          case 'communicate':
+            return h().letProjectCommunicate(c.project, c.on);
+          case 'answers':
+            return h().letManagerAnswer(c.project, c.on);
           case 'delete':
             return h().deleteProject(c.project);
         }

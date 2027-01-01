@@ -153,7 +153,7 @@ def team(desk):
     menu(desk, *SECOND, ROLE)
     desk.xd('sleep', '.4')
     desk.shot('roles-with-own')
-    desk.xd('key', 'Home', *['Down'] * 6, 'Return', 'sleep', '.8')
+    desk.xd('key', 'Home', *['Down'] * 7, 'Return', 'sleep', '.8')
     got('Your role is Support now. You answer what users write.', 'the own role')
     print('PASS: a role of their own is made and given')
 

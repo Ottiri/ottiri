@@ -249,6 +249,8 @@ pub(crate) async fn start_chat(
     needs.extend(self::needs(&agent));
     needs.extend(chosen.as_ref().map(|_| crate::projects::PROJECTS));
     needs.extend(role.as_ref().map(|_| crate::roles::ROLES));
+    let manager = role.as_deref() == Some(ottiri_protocol::roles::MANAGER);
+    needs.extend(manager.then_some(ottiri_protocol::cap::MANAGER));
     let t = request::target(&core, &host, &needs)?;
     if let Some(id) = &chosen {
         crate::projects::bring(&core, &t, id).await?;

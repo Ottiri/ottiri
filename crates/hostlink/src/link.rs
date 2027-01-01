@@ -1124,6 +1124,7 @@ mod tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         }
     }
 

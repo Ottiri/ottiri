@@ -510,6 +510,17 @@ impl RingHandle {
         projects::change(&self.core, |list, now| list.separate(&part, now))
     }
 
+    /// Whether the agents of `project` may message each other.
+    pub fn let_project_communicate(&self, project: String, on: bool) -> Result<(), FfiError> {
+        projects::change(&self.core, |list, now| list.set_talk(&project, on, now))
+    }
+
+    /// Whether the project manager of `project` may answer the permission prompts of the sessions
+    /// that it started.
+    pub fn let_manager_answer(&self, project: String, on: bool) -> Result<(), FfiError> {
+        projects::change(&self.core, |list, now| list.set_answers(&project, on, now))
+    }
+
     /// Its Terminals stay and have no Project.
     pub fn delete_project(&self, project: String) -> Result<(), FfiError> {
         projects::change(&self.core, |list, now| list.delete(&project, now))

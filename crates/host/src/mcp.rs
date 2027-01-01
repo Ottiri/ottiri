@@ -10,7 +10,7 @@
 //! `notifications/tools/list_changed` when they change. Hiding is presentation: a call to
 //! any tool still goes to the Daemon, which decides.
 
-mod team;
+pub(crate) mod team;
 pub(crate) mod tools;
 
 use crate::agent_client::{call_timeout, claim_from_env, CallError, SendFn};
@@ -60,6 +60,8 @@ struct Tools {
     /// The input ended: the watcher stops.
     done: bool,
     /// Whether the caller says it is a Terminal (a claim): what the no-rights list is.
+    /// Codex reads the list of tools only once.
+    once: bool,
     claimed: bool,
 }
 
@@ -67,10 +69,15 @@ impl Tools {
     /// What the tools are listed for: the confirmed rights, else none at all (an agent
     /// Terminal's, with a claim; never the user's without a confirmed identity).
     fn effective(&self) -> Held {
-        self.now.unwrap_or(Held {
+        let mut h = self.now.unwrap_or(Held {
             agent: self.claimed,
             ..Held::default()
-        })
+        });
+        // It can become the project manager while it runs.
+        let all = self.once && h.agent;
+        h.manager |= all;
+        h.manager_answers |= all;
+        h
     }
 
     fn names(&self) -> Vec<&'static str> {
@@ -321,6 +328,7 @@ pub fn mcp_main(
         ready: false,
         done: false,
         claimed: claim.is_some(),
+        once: false,
     }));
     {
         let (state, out, send, socket, claim) = (
@@ -387,6 +395,10 @@ pub fn mcp_main(
         let respond = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
         match method {
             "initialize" => {
+                let client = params["clientInfo"]["name"].as_str();
+                if client.is_some_and(|it| it.starts_with("codex")) {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).once = true;
+                }
                 let asked = params["protocolVersion"].as_str().unwrap_or("");
                 let version = VERSIONS
                     .iter()
@@ -539,6 +551,8 @@ mod tests {
         agent: true,
         control: true,
         team: true,
+        manager: true,
+        manager_answers: true,
         link: true,
         answer_prompts: true,
         local_link: true,
@@ -1213,9 +1227,9 @@ tools were removed: those return when the person gives access."
         }
     }
 
-    /// Every combination of the eight facts of [`Held`].
+    /// Every combination of the facts of [`Held`].
     fn every_held() -> Vec<Held> {
-        (0..=255u8)
+        (0..1024u16)
             .map(|b| Held {
                 user: b & 1 != 0,
                 agent: b & 2 != 0,
@@ -1225,6 +1239,8 @@ tools were removed: those return when the person gives access."
                 local_link: b & 32 != 0,
                 removal: b & 64 != 0,
                 team: b & 128 != 0,
+                manager: b & 256 != 0,
+                manager_answers: b & 512 != 0,
             })
             .collect()
     }

@@ -402,6 +402,9 @@ export const strings = {
     separate: 'Separate…',
     separateTitle: (name: string) => `Separate from ${name}`,
     separateHint: 'The part you choose is a project of its own again.',
+    communicate: 'Let its agents communicate',
+    managerAnswers: 'Let manager answer prompts',
+    managerAnswersHint: 'Only the permission prompts of sessions that the project manager started.',
     delete: 'Delete',
     deleteTitle: (name: string) => `Delete ${name}?`,
     deleteHint: 'Its sessions stay and go to “No project”.',
@@ -425,6 +428,7 @@ export const strings = {
     title: 'Role',
     none: 'No role',
     change: 'Change role',
+    managerNeeds: 'It can work once you let the agents of the project communicate, in the menu of the project.',
     oldHost: (host: string) => `Update Ottiri on ${host} first to use roles there.`,
   },
   newChat: {
@@ -848,6 +852,12 @@ export const strings = {
         body: 'This agent can see, open, name, relaunch and close Terminals on every computer. It can message any agent, read its conversation, compact it and start its new session, give and remove Links, and manage devices in your Ring. Control does not let it answer Permission Prompts. Control stays on until you turn it off or close this Terminal.',
         ok: 'Turn on Control',
       },
+    },
+    started: {
+      heading: 'Started by',
+      gone: 'An agent that is not there any more',
+      managed: 'As the project manager it may close this session. It is told when this session finishes, and you are not.',
+      answered: 'Answered by the project manager',
     },
     links: {
       heading: 'Links',

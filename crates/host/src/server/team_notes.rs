@@ -7,7 +7,7 @@ use super::registry::Daemon;
 use super::terminal::{self, Terminal};
 use ottiri_protocol::agent_control::NOTE;
 use ottiri_protocol::msg::{ReplyState, ReturnReason};
-use ottiri_protocol::roles::Role;
+use ottiri_protocol::roles::{Role, MANAGER};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -54,9 +54,16 @@ pub(crate) fn tell(d: Weak<Daemon>, id: Uuid, run: u64) {
         let weak = Arc::downgrade(&d);
         let end = match role == known {
             true => End::Done,
-            false => deliver(d, &t, &role),
+            false => {
+                let still = |d: &Arc<Daemon>| d.projects.role(&t) == role;
+                deliver(d, &t, line(role.as_ref()), &still)
+            }
         };
-        let knows = if end == End::Done { role } else { known };
+        let knows = if matches!(end, End::Done | End::Never) {
+            role
+        } else {
+            known
+        };
         t.told(|told| *told = Told::Knows(knows));
         // What changed while this waited. One that did not arrive goes with the next change of
         // anything in the list.
@@ -77,11 +84,17 @@ fn listed(d: &Daemon, id: Uuid, run: u64) -> Option<Arc<Terminal>> {
 
 fn line(role: Option<&Role>) -> String {
     match role {
-        Some(Role { name, purpose, .. }) => format!(
-            "{NOTE}Your role is {name} now. {purpose}\nThis is for your information: go on with \
-             what you were doing, or wait for work. ottiri_whoami shows your role and your project, \
-             ottiri_terminals your team."
-        ),
+        Some(Role { id, name, purpose }) => {
+            let can = match id == MANAGER {
+                true => format!("\n{}", crate::mcp::team::MANAGER),
+                false => String::new(),
+            };
+            format!(
+                "{NOTE}Your role is {name} now. {purpose}{can}\nThis is for your information: go \
+                 on with what you were doing, or wait for work. ottiri_whoami shows your role and \
+                 your project, ottiri_terminals your team."
+            )
+        }
         None => format!(
             "{NOTE}You have no role now. This is for your information: go on with what you \
                  were doing."
@@ -90,30 +103,59 @@ fn line(role: Option<&Role>) -> String {
 }
 
 #[derive(PartialEq)]
-enum End {
-    /// It got there, or never can.
+pub(crate) enum End {
     Done,
+    /// Ottiri cannot write to this agent.
+    Never,
     /// Taken back: the role is another one by now, or the agent was started again.
     Old,
     Failed,
 }
 
 /// Waits as long as the agent works.
-fn deliver(d: Arc<Daemon>, t: &Arc<Terminal>, role: &Option<Role>) -> End {
-    let text = line(role.as_ref());
+/// `still`: whether the line still says what is so.
+pub(crate) fn deliver(
+    d: Arc<Daemon>,
+    t: &Arc<Terminal>,
+    text: String,
+    still: &dyn Fn(&Arc<Daemon>) -> bool,
+) -> End {
     let (reply, spec) = (Uuid::new_v4(), t.spec());
     if ottiri_core::chat::inbox_agent(&spec).is_some() {
         let taken = d
             .inbox
             .submit(t.id, t.run, reply, Letter::text(text), Instant::now());
         d.agent_ops.waits.notify();
-        return match taken.is_ok() {
-            true => End::Done,
-            false => End::Failed,
+        let Ok(mut state) = taken else {
+            return End::Failed;
+        };
+        let weak = Arc::downgrade(&d);
+        drop(d);
+        while !state.is_final() {
+            std::thread::sleep(LOOK);
+            let Some(d) = weak.upgrade() else {
+                return End::Done;
+            };
+            let old = listed(&d, t.id, t.run).is_none() || !still(&d);
+            let now = match old {
+                true => d.inbox.cancel(t.id, reply),
+                false => d.inbox.state(t.id, reply, Instant::now()),
+            };
+            match now {
+                Some(now) => state = now,
+                None => return End::Failed,
+            }
+            if old && matches!(state, ReplyState::Returned { .. }) {
+                return End::Old;
+            }
+        }
+        return match state {
+            ReplyState::Returned { .. } => End::Failed,
+            _ => End::Done,
         };
     }
     let Some(agent) = ottiri_core::chat::chat_agent(&spec) else {
-        return End::Done;
+        return End::Never;
     };
     let payload = || {
         Ok(super::replies::Payload {
@@ -142,14 +184,14 @@ fn deliver(d: Arc<Daemon>, t: &Arc<Terminal>, role: &Option<Role>) -> End {
         let Some(d) = weak.upgrade() else {
             return End::Done;
         };
-        if (listed(&d, t.id, t.run).is_none() || d.projects.role(t) != *role)
+        if (listed(&d, t.id, t.run).is_none() || !still(&d))
             && d.replies.cancel(t.id, reply) == taken_back
         {
             return End::Old;
         }
         match d.replies.known(t.id, reply) {
             Some(now) => state = now,
-            None => return End::Done,
+            None => return End::Failed,
         }
     }
     match state {

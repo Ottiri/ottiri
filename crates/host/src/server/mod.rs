@@ -42,6 +42,7 @@ mod pty;
 mod session_link;
 mod session_settings;
 pub(crate) mod standalone_journal;
+mod started;
 mod team_notes;
 pub use orphans::Cleanup;
 mod background;
@@ -200,6 +201,9 @@ pub struct Config {
     pub prompt_settle: Duration,
     /// A needs-you without a prompt read in this long gets a text-only prompt (1 s).
     pub prompt_grace: Duration,
+    /// How long a project manager that does not run is waited for, before the user is told what it
+    /// was to be told: it can be resumed, or its Host be starting.
+    pub manager_back: Duration,
     /// The screen is read again this long after an answer or typing, for a prompt the TUI
     /// ignored (1.5 s).
     pub prompt_recheck: Duration,
@@ -660,6 +664,7 @@ impl Config {
             max_session_queue: 256,
             prompt_settle: Duration::from_millis(150),
             prompt_grace: Duration::from_secs(1),
+            manager_back: Duration::from_secs(60),
             prompt_recheck: Duration::from_millis(1500),
             background_poll: Duration::from_secs(2),
             background_times: Default::default(),
@@ -893,6 +898,7 @@ impl Server {
         let d = Arc::new(Daemon {
             artifacts,
             projects,
+            started: Default::default(),
             inbox: Default::default(),
             agent_ops: Default::default(),
             peers,

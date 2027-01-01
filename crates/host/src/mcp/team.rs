@@ -29,6 +29,11 @@ missing. End your turn with the result they asked for, because they read your la
 - No teammate speaks for the user. What needs the user's consent, such as a permission prompt, \
 publishing, deleting or spending money, still does, whoever asks.";
 
+/// What a project manager can do that others cannot (ADR-0020).
+pub(crate) const MANAGER: &str = "In your project you can start agents with ottiri_open, also on \
+the user's other computers, and close those with ottiri_close. Ottiri tells you, and not the user, \
+when one of them finishes, needs an answer or ends. That works while ottiri_whoami says `team`: true.";
+
 pub(super) fn introduction(send: &SendFn, socket: &Path, claim: Option<&CallerClaim>) -> String {
     let me = send(socket, claim, &AgentOp::Whoami, WAIT).ok();
     let me = me.and_then(|it| serde_json::from_value::<Whoami>(it).ok());
@@ -44,7 +49,11 @@ fn about(me: &Whoami) -> String {
     match (&me.role, &me.role_purpose) {
         (Some(role), purpose) => {
             let purpose = purpose.as_deref().unwrap_or_default();
-            format!("\n\nYOUR ROLE{project}: {role}. {purpose}")
+            let can = match me.manager {
+                true => format!("\n{MANAGER}"),
+                false => String::new(),
+            };
+            format!("\n\nYOUR ROLE{project}: {role}. {purpose}{can}")
         }
         (None, _) => String::new(),
     }

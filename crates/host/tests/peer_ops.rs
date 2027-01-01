@@ -18,8 +18,10 @@ use common::ring::*;
 use common::*;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::{Config, Role, ServerHandle, TestHook, TestPoint};
-use ottiri_protocol::agent_control::{AgentOp, RightsChange, TerminalArg, TerminalRef};
-use ottiri_protocol::msg::{ClientMsg, OpenSpec, TerminalInfo};
+use ottiri_protocol::agent_control::{
+    AgentOp, CallerClaim, RightsChange, TerminalArg, TerminalRef,
+};
+use ottiri_protocol::msg::{ClientMsg, Hello, OpenSpec, ServerMsg, TerminalInfo};
 use ottiri_protocol::peer::{ControlChange, PeerCaller, PeerWrite};
 use ottiri_protocol::ring::relay::contract;
 use ottiri_protocol::ring::{DeviceKeys, Role as RingRole, SignKey};
@@ -181,6 +183,7 @@ struct Two {
 }
 
 fn tune(c: &mut Config) {
+    c.manager_back = ms(1000);
     fast(c);
     c.peer_dial_backoff = ms(100);
     c.peer_owed_retry = ms(200);
@@ -666,6 +669,7 @@ fn op_in(c: &mut Client, team: Option<&str>, op: AgentOp) -> Result<Value, Strin
             agent: Some("codex".into()),
             generation: None,
             team: team.map(str::to_owned),
+            key: None,
         }),
         write: None,
         op,
@@ -688,6 +692,7 @@ fn op_at(
             agent: Some("not-an-agent".into()),
             generation,
             team: None,
+            key: None,
         }),
         write,
         op,
@@ -1793,6 +1798,195 @@ fn a_project_reaches_across_hosts_by_the_switch_of_the_target() {
     g.show_composer(&f.s.srv);
     std::thread::sleep(ms(800));
     assert!(!g.file("input.bin").contains("queued text"));
+}
+
+/// A project manager starts, hears of, answers and closes a session on another computer, and that
+/// computer decides: by its own list, and for the session that it remembers (ADR-0020).
+#[test]
+fn a_project_manager_works_on_another_computer() {
+    use ottiri_core::agent_status::AgentStatus;
+    use ottiri_protocol::projects::{Manager, Projects};
+    let mut t = two();
+    let b = t.b.as_ref().unwrap();
+    let mut desk_a = Client::in_process(&t.a, Role::Desktop);
+    let mut desk_b = Client::in_process(b, Role::Desktop);
+    let pm = agent(&t.ha, &t.a, &mut desk_a, "pm");
+    let other = agent(&t.ha, &t.a, &mut desk_a, "other");
+    let theirs = agent(&t.hb, b, &mut desk_b, "theirs");
+    let put = |desk: &mut Client, terminal: Uuid| {
+        let meta = json!({ "project": "one" }).as_object().cloned();
+        let msg = ClientMsg::TermUpdate {
+            terminal,
+            session_id: None,
+            meta,
+        };
+        desk.request(&msg).unwrap();
+    };
+    put(&mut desk_a, pm.id);
+    put(&mut desk_a, other.id);
+    put(&mut desk_b, theirs.id);
+    let mut list = Projects::default();
+    list.create("one", "One", 1).unwrap();
+    list.set_talk("one", true, 2).unwrap();
+    let name = |key: Uuid, host: &SignKey| Manager {
+        host: Some(host.to_b64()),
+        key: key.to_string(),
+    };
+    let mut at = 3;
+    let mut set = |desk_b: &mut Client, desk_a: &mut Client, who: Option<Manager>, on: bool| {
+        at += 1;
+        list.set_manager("one", who, at).unwrap();
+        list.set_answers("one", on, at).unwrap();
+        for desk in [desk_a, desk_b] {
+            desk.call("projects_merge", json!({ "list": list }))
+                .unwrap();
+        }
+    };
+    let call = |from: &Term, op: AgentOp| {
+        let mut c = Client::in_process_raw(&t.a, Role::Desktop);
+        c.send(
+            &ClientMsg::Hello(Hello {
+                protocol: range(1, 1),
+                version: "test".into(),
+                capabilities: vec!["agent.surface".into()],
+                build: None,
+            }),
+            None,
+        );
+        c.expect_msg("hello", |m| matches!(m, ServerMsg::Hello(_)));
+        let said = from.file("terminal.id");
+        let (id, key) = said.trim().split_once(' ').unwrap();
+        let caller = CallerClaim {
+            terminal: from.id,
+            run: id.split_once('.').unwrap().1.parse().unwrap(),
+            key: key.to_owned(),
+        };
+        c.request(&ClientMsg::AgentOp {
+            caller: Some(caller),
+            op,
+        })
+    };
+    let there = |t_: Uuid| TerminalArg {
+        host: Some(t.kb.to_b64()),
+        terminal: t_.to_string(),
+    };
+    let open = || AgentOp::OpenOn {
+        host: t.kb.to_b64(),
+        agent: "claude".into(),
+        project: theirs.cwd.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        skip_permissions: None,
+        in_project: None,
+        role: Some("Programmer".into()),
+        chosen: None,
+    };
+    // The other computer was told that it is somebody else, or one of its own with this name.
+    set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.kb)), false);
+    let said = call(&pm, open()).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+
+    set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.ka)), false);
+    let said = call(&other, open()).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+    let opened = call(&pm, open()).unwrap();
+    assert_eq!(
+        (&opened["role"], &opened["inProject"]),
+        (&json!("Programmer"), &json!("One"))
+    );
+    let id: Uuid = opened["terminal"].as_str().unwrap().parse().unwrap();
+    let started = Term {
+        id,
+        cwd: theirs.cwd.clone(),
+        _reaper: FakeReaper(theirs.cwd.join("pids.log")),
+    };
+    wait_until("the other agent wrote who it is", T, || {
+        started.file("terminal.id").starts_with(&id.to_string())
+    });
+    let run = started.run_no();
+    let sid = Uuid::new_v4().to_string();
+    claude_history(&t.hb, &theirs.cwd, &sid);
+    let event = |desk: &mut Client, terminal: Uuid, run: u64, status: AgentStatus| {
+        desk.request(&ClientMsg::TermEvent {
+            terminal,
+            run,
+            status,
+            session_id: (terminal == id).then(|| sid.clone()),
+            session_reason: None,
+            session_incarnation: None,
+            session_seq: None,
+            link_only: false,
+            session_cwd: None,
+            background: Vec::new(),
+            aside: false,
+        })
+        .unwrap();
+    };
+    let report = |desk: &mut Client, status| event(desk, id, run, status);
+    let quiet = |b: &ServerHandle| {
+        let mut c = Client::in_process_raw(b, Role::Desktop);
+        let list = c.hello(range(1, 1)).1;
+        list.iter().any(|it| it.terminal == id && it.quiet)
+    };
+    wait_until("it knows its role", T, || {
+        pm.file("input.bin")
+            .contains("Your role is Project manager now")
+    });
+    takes_last(|line| pm.run(line), &pm.cwd, &pm.file("input.bin"));
+    report(&mut desk_b, AgentStatus::Finished);
+    wait_until("it was told", T, || {
+        let text = pm.file("input.bin");
+        text.contains("finished its turn") && text.contains(&id.to_string()[..8])
+    });
+    assert!(!other.file("input.bin").contains("finished its turn"));
+
+    let answer = || AgentOp::Answer {
+        target: there(id),
+        prompt: 1,
+        option: 0,
+    };
+    let said = call(&pm, answer()).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+    set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.ka)), true);
+    // There is no question now: it is only asked whether it may.
+    let said = call(&pm, answer()).unwrap_err();
+    assert_eq!(code(&said), "already_answered", "{said}");
+
+    let close = |id: Uuid| AgentOp::Close {
+        terminal: there(id),
+    };
+    for (who, what) in [(&other, id), (&pm, theirs.id)] {
+        let said = call(who, close(what)).unwrap_err();
+        assert_eq!(code(&said), "no_right", "{said}");
+    }
+    set(&mut desk_b, &mut desk_a, None, true);
+    for op in [close(id), open(), answer()] {
+        let said = call(&pm, op).unwrap_err();
+        assert_eq!(code(&said), "no_right", "{said}");
+    }
+    set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.ka)), true);
+
+    // A report that only waits there did not arrive: without the right it is the user's.
+    takes_last(|line| pm.run(line), &pm.cwd, &pm.file("input.bin"));
+    event(&mut desk_a, pm.id, pm.run_no(), AgentStatus::Working);
+    report(&mut desk_b, AgentStatus::Working);
+    report(&mut desk_b, AgentStatus::Finished);
+    std::thread::sleep(ms(6000));
+    assert!(quiet(b));
+    set(&mut desk_b, &mut desk_a, None, true);
+    wait_until("it is for the user", T, || !quiet(b));
+
+    // What its computer interrupted is reported when that is back.
+    set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.ka)), true);
+    event(&mut desk_a, pm.id, pm.run_no(), AgentStatus::Finished);
+    report(&mut desk_b, AgentStatus::Working);
+    drop(desk_b);
+    drop(t.b.take());
+    t.b = Some(start(&t.hb, tune));
+    wait_until("it was told of the restart", ms(40_000), || {
+        pm.file("input.bin").contains("was started again")
+    });
+    call(&pm, close(id)).unwrap();
 }
 
 /// A Terminal holding Control on another Host (and no Link, no flag here) is closed: that Host's

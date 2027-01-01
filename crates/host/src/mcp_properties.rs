@@ -29,7 +29,7 @@ proptest! {
     fn a_client_is_told_exactly_when_its_list_is_out_of_date(
         steps in prop::collection::vec((0usize..3, held()), 1..20), claimed: bool,
     ) {
-        let mut t = Tools { now: None, listed: None, ready: false, done: false, claimed };
+        let mut t = Tools { now: None, listed: None, ready: false, done: false, claimed, once: false };
         let mut has: Option<Vec<&str>> = None;
         for (what, h) in steps {
             match what {

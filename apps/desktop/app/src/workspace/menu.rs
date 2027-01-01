@@ -162,10 +162,11 @@ fn of_computer(
 }
 
 /// The same for a Project. `parts`: something was joined to it. `talks`: its agents communicate.
+/// `answers`: whether its project manager may answer permission prompts, if it has one.
 fn of_project(
     icons: &Icons,
     id: &str,
-    (parts, talks): (bool, bool),
+    (parts, talks, answers): (bool, bool, Option<bool>),
     can_start: bool,
 ) -> Vec<MenuEntry> {
     let folder = icons.get_folder();
@@ -187,6 +188,13 @@ fn of_project(
             )
         },
     ];
+    if let Some(answers) = answers {
+        let text = "Let manager answer prompts";
+        rows.push(MenuEntry {
+            marked: answers,
+            ..entry(Deed::Answers, &icons.get_person(), text, talks)
+        });
+    }
     if parts {
         rows.push(entry(Deed::Separate, &folder, "Separate…", true));
     }
@@ -267,7 +275,7 @@ impl App {
                     let info = host.terminals.iter().flatten();
                     let info = info.into_iter().find(|info| info.terminal == session);
                     let work = self.known_work();
-                    let role = self.gives_roles(host).then(|| work.role(info?));
+                    let role = self.gives_roles(host).then(|| work.role(&id, info?));
                     of_session(&icons, host, session, short, role)
                 })
             }
@@ -275,7 +283,12 @@ impl App {
                 let work = self.work.borrow();
                 let there = id == NONE || work.all.contains(&id);
                 let list = &work.world.list;
-                let parts = (list.parts(&id).next().is_some(), list.talks(&id));
+                let manager = list.acting(&work.world.roles, &id);
+                let parts = (
+                    list.parts(&id).next().is_some(),
+                    list.talks(&id),
+                    manager.map(|_| list.answers(&id)),
+                );
                 let can_start = self.ui.get_can_create();
                 match there {
                     true => of_project(&icons, &id, parts, can_start),

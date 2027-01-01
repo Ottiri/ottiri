@@ -10,6 +10,7 @@
 use super::registry::Registry;
 use super::terminal::Terminal;
 use ottiri_protocol::agent_control::{AgentError, CallerClaim, ErrorCode, TerminalRef};
+use ottiri_protocol::projects::Manager;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -40,6 +41,8 @@ pub(crate) enum Caller {
         issued: Option<u64>,
         /// The Project it says it works together in, when the switch of that is on here too.
         team: Option<String>,
+        /// What it is called there as a project manager.
+        key: Uuid,
         /// The session the request came on: every effect and every PTY write of the request
         /// (a queued message's included) holds it, so nothing happens once it is cut.
         session: super::peer_serve::PeerSession,
@@ -61,6 +64,31 @@ impl Caller {
             Caller::Peer { team, .. } => same_team(team.clone(), target),
             Caller::User { .. } => false,
         }
+    }
+
+    /// What it is called as a project manager. None for the user.
+    pub fn manager_key(&self) -> Option<String> {
+        match self {
+            Caller::Terminal { t, .. } => Some(t.manager_key()),
+            Caller::Peer { key, .. } => Some(key.to_string()),
+            Caller::User { .. } => None,
+        }
+    }
+
+    /// Whether `manager` is this one. Another Host speaks for its own Terminals only.
+    pub fn is(&self, manager: &Manager) -> bool {
+        let here = match self {
+            Caller::Peer { host, .. } => manager.host.as_ref() == Some(host),
+            _ => true,
+        };
+        here && self.manager_key().as_ref() == Some(&manager.key)
+    }
+
+    /// Whether it started `target` as the project manager that it is, and then whether it may
+    /// answer the prompts there (ADR-0020).
+    pub fn manages(&self, target: &Terminal) -> Option<bool> {
+        let (manager, answers) = target.managed()?;
+        (self.is(&manager) && self.in_team_with(target)).then_some(answers)
     }
 
     /// A Peer caller as the holder of a Link in this Host's records.
@@ -321,6 +349,12 @@ pub(crate) fn resolve<'a>(
     name: &str,
 ) -> Result<Arc<Terminal>, AgentError> {
     let all: Vec<&Arc<Terminal>> = candidates.collect();
+    // A project manager whose session went on in another Terminal keeps what it was called.
+    let key = name.trim().to_ascii_lowercase();
+    let moved = |t: &&&Arc<Terminal>| t.manager_key() == key;
+    if let Some(t) = all.iter().find(moved) {
+        return Ok((*t).clone());
+    }
     let ids: Vec<Uuid> = all.iter().map(|t| t.id).collect();
     let id = resolve_id(&ids, name)?;
     Ok(all

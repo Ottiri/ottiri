@@ -330,8 +330,8 @@ fn a_role_reaches_its_host_and_comes_back_and_an_older_host_is_never_sent_one() 
     });
     let names: Vec<_> = s.roles.iter().map(|it| &it.name[..]).collect();
     assert_eq!(
-        (names.len(), names[0], names[5]),
-        (6, "Programmer", "Tester")
+        (names.len(), names[0], names[6]),
+        (7, "Programmer", "Tester")
     );
     let host = |id: &str| terminal(&s, id).unwrap().0;
     let features = [&id, &elsewhere].map(|id| host(id).features.unwrap().roles);
@@ -378,4 +378,36 @@ fn a_role_reaches_its_host_and_comes_back_and_an_older_host_is_never_sent_one() 
     let project = phone.h.create_project("Launch".into()).unwrap();
     wait_host_name(&mut old, &project, Some("Launch"));
     assert!(held(&mut old).roles.is_empty());
+
+    // The project manager is one of the Project: it is named there, and not with the session.
+    assert!(give(&id, "manager").is_err());
+    move_to(&phone, &id, &project).unwrap();
+    wait_project(&phone, "moved", &id, Some(&project));
+    give(&id, "manager").unwrap();
+    wait_role(&phone, "manager", &id, Some(("manager", "Project manager")));
+    phone
+        .h
+        .let_project_communicate(project.clone(), true)
+        .unwrap();
+    phone.h.let_manager_answer(project.clone(), true).unwrap();
+    let switched = |s: &RingSnapshot| {
+        let it = s.projects.iter().find(|it| it.id == project);
+        it.is_some_and(|it| it.communicates && it.manager_answers == Some(true))
+    };
+    phone.rec.wait("both switches", switched);
+    let until = std::time::Instant::now() + T;
+    loop {
+        let list = held(&mut desk).list;
+        if list.talks(&project) && list.answers(&project) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "{list:?}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    give(&id, "tester").unwrap();
+    wait_role(&phone, "another role", &id, Some(("tester", "Tester")));
+    phone.rec.wait("no project manager", |s| {
+        let it = s.projects.iter().find(|it| it.id == project);
+        it.is_some_and(|it| it.communicates && it.manager_answers.is_none())
+    });
 }

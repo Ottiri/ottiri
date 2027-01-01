@@ -452,6 +452,7 @@ fn a_duplicate_does_not_start_after_the_other_ended() {
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        unheard: false,
         ended: None,
     };
     let (old, new) = (record(1), record(2));

@@ -65,6 +65,10 @@ pub struct PersistedTerminal {
     /// (a computer that shuts down ends the programs and the Daemon together).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i32>,
+    /// Its project manager does not know yet what it did last (ADR-0020): it is told after a
+    /// restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unheard: bool,
     /// The Terminal's rights (ADR-0012): its Links, the Links to it, Control and pending
     /// requests. Kept across restore and Relaunch; a value that cannot be read is none.
     #[serde(
@@ -98,6 +102,13 @@ pub struct PersistedSessionSettings {
     /// (ADR-0019).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<ottiri_protocol::projects::Started>,
+    /// What its Terminal was called as a project manager
+    /// ([`ottiri_protocol::projects::manager_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_key: Option<String>,
+    /// The project manager that started it ([`ottiri_protocol::projects::STARTED_BY`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -322,6 +333,7 @@ mod tests {
             }),
             prompt_id_floor: Some(1_700_000_000_123),
             closing: false,
+            unheard: false,
             ended: None,
         }
     }
@@ -492,6 +504,8 @@ mod tests {
 
     fn settings(agent: &str, sid: &str) -> PersistedSessionSettings {
         PersistedSessionSettings {
+            manager_key: None,
+            started_by: None,
             project: None,
             role: None,
             started: None,

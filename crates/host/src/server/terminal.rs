@@ -29,7 +29,7 @@ use ottiri_protocol::msg::{
     Talks, TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
     SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
-use ottiri_protocol::projects::{Started, STARTED};
+use ottiri_protocol::projects::{manager_key, started_by, Manager, Started, STARTED};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -89,12 +89,40 @@ struct Record {
     /// handed to a Relaunch's replacement under the lock that lists it.
     rights: TerminalRights,
     /// The Project whose agents it works together with now (ADR-0019). Not saved: it follows.
-    team: Option<String>,
+    team: Option<Team>,
+    /// When the status was stamped that the project manager which started it has seen.
+    seen: u64,
+    /// When the status was stamped that is for the project manager and not for the user
+    /// (`super::started`). Not saved.
+    hushed: u64,
+    /// Its project manager does not know what it did before it was started again.
+    unheard: bool,
+    /// Nobody looked after that yet.
+    fresh: bool,
     /// What its agent knows about its role. Not saved: one that starts again is introduced again.
     told: super::team_notes::Told,
     /// Bumped whenever the spec names another agent session (not saved): a read cursor of
     /// an earlier session is never taken again, also after a switch back.
     session_gen: u64,
+}
+
+/// The Project whose agents a Terminal works together with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Team {
+    pub id: String,
+    /// Its project manager, while it has its right (ADR-0020).
+    pub manager: Option<Manager>,
+    /// That one may answer the prompts of the sessions that it started.
+    pub answers: bool,
+}
+
+impl Record {
+    fn managed(&self) -> Option<(Manager, bool)> {
+        let team = self.team.as_ref()?;
+        let manager = team.manager.as_ref()?;
+        let by = started_by(&self.meta) == Some(manager.key.as_str());
+        by.then(|| (manager.clone(), team.answers))
+    }
 }
 
 struct TermIo {
@@ -1567,6 +1595,10 @@ pub(crate) fn spawn_with(
             close_intent: false,
             rights: TerminalRights::default(),
             team: None,
+            seen: 0,
+            hushed: 0,
+            unheard: false,
+            fresh: false,
             told: Default::default(),
             session_gen: 0,
         }),
@@ -1799,7 +1831,7 @@ impl Terminal {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
             // Codex's OSC 9 notification: the agent itself says it needs you.
-            if status == Some(AgentStatus::NeedsYou) {
+            if status == Some(AgentStatus::NeedsYou) && self.for_user() {
                 d.push.notify(self.id, self.run, AgentStatus::NeedsYou);
             }
         }
@@ -2090,7 +2122,9 @@ impl Terminal {
             super::agent::changed(d, self);
             d.last_lines.request(self.id);
             d.session_streams.wake(self.id);
-            d.push.notify(self.id, self.run, AgentStatus::Finished);
+            if self.for_user() {
+                d.push.notify(self.id, self.run, AgentStatus::Finished);
+            }
         }
     }
 
@@ -2119,7 +2153,7 @@ impl Terminal {
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
-            if shown.is_some() {
+            if shown.is_some() && self.for_user() {
                 d.push.notify(self.id, self.run, AgentStatus::NeedsYou);
             }
         }
@@ -2200,6 +2234,7 @@ impl Terminal {
     /// episode; anything else ends it and unlists the prompt, in the list that carries the
     /// new status.
     fn follow_status(&self, d: &Daemon, status: Option<AgentStatus>, stamp: Option<u64>) {
+        super::started::changed(d, self, status, stamp);
         // The replies waiting: a needs-you returns them now, also if it is gone by the next
         // look (latched); any other change may make the agent ready.
         if status == Some(AgentStatus::NeedsYou) {
@@ -3195,7 +3230,7 @@ impl Terminal {
         if changed.is_some() || shown {
             super::agent::changed(d, self);
         }
-        if changed.is_some() {
+        if changed.is_some() && self.for_user() {
             d.push.notify(self.id, self.run, AgentStatus::Finished);
         }
         works
@@ -3259,11 +3294,11 @@ impl Terminal {
     /// shutting down or this Terminal is not the one listed under its UUID.
     fn finish_exit(self: &Arc<Self>, d: &Arc<Daemon>, reg: &mut Registry, code: i32) {
         // Published by the `terminals` list below.
-        {
+        let ended = {
             let mut c = self.status.lock().unwrap();
             let changed = c.tracker.on_exit();
-            c.stamp(changed, now_ms());
-        }
+            c.stamp(changed, now_ms()).then(|| c.listed())
+        };
         self.prompt.lock().unwrap().end();
         {
             let mut o = self.out.lock().unwrap();
@@ -3297,6 +3332,9 @@ impl Terminal {
             code,
         }) {
             d.broadcast_about(reg, self.id, &self.spec(), f);
+        }
+        if let Some((status, stamp)) = ended.filter(|_| !closing) {
+            super::started::changed(d, self, status, stamp);
         }
         if closing {
             // Its rights ended when the close was accepted; a Link given since is dropped
@@ -3383,14 +3421,88 @@ impl Terminal {
 
     /// The Project whose agents it works together with ([`super::projects::Store::teams`]).
     pub fn team(&self) -> Option<String> {
+        let team = &self.record.lock().unwrap().team;
+        team.as_ref().map(|it| it.id.clone())
+    }
+
+    pub fn team_now(&self) -> Option<Team> {
         self.record.lock().unwrap().team.clone()
+    }
+
+    /// What it is called as a project manager.
+    pub fn manager_key(&self) -> String {
+        manager_key(&self.record.lock().unwrap().meta, &self.id.to_string())
+    }
+
+    /// The project manager that started it, while it is that in the same Project and has its
+    /// right, and whether it may answer the prompts here (ADR-0020).
+    pub fn managed(&self) -> Option<(Manager, bool)> {
+        self.record.lock().unwrap().managed()
+    }
+
+    pub fn status_now(&self) -> (Option<AgentStatus>, Option<u64>) {
+        self.status.lock().unwrap().listed()
+    }
+
+    /// Its project manager knows the status that was stamped then.
+    pub fn saw(&self, status_at: Option<u64>) {
+        let mut r = self.record.lock().unwrap();
+        r.seen = r.seen.max(status_at.unwrap_or(0));
+        r.unheard = false;
+    }
+
+    /// Whether its project manager does not know yet what it did last.
+    pub fn unheard(&self) -> bool {
+        let (status, at) = self.status_now();
+        let r = self.record.lock().unwrap();
+        r.unheard || status == Some(AgentStatus::Working) || at.unwrap_or(0) > r.seen
+    }
+
+    /// Whether its project manager is to be told that it was started again.
+    pub fn restarted(&self) -> bool {
+        self.record.lock().unwrap().unheard
+    }
+
+    pub fn set_restarted(&self, unheard: bool) {
+        let mut r = self.record.lock().unwrap();
+        (r.unheard, r.fresh) = (unheard, unheard);
+    }
+
+    /// Whether this is the first look at it since then.
+    pub fn first_look(&self) -> bool {
+        std::mem::take(&mut self.record.lock().unwrap().fresh)
+    }
+
+    /// The status that was stamped then is for its project manager, and not for the user.
+    pub fn hush(&self, status_at: Option<u64>) {
+        self.record.lock().unwrap().hushed = status_at.unwrap_or(0);
+    }
+
+    /// It is for the user after all. `false`: it was before.
+    pub fn unhush(&self, status_at: u64) -> bool {
+        let mut r = self.record.lock().unwrap();
+        let was = r.hushed != 0 && r.hushed == status_at;
+        if was {
+            r.hushed = 0;
+        }
+        was
+    }
+
+    /// Whether the user is told that it has the status it has now.
+    pub fn for_user(&self) -> bool {
+        let at = self.status_now().1.unwrap_or(0);
+        at == 0 || self.record.lock().unwrap().hushed != at
+    }
+
+    pub fn seen(&self) -> u64 {
+        self.record.lock().unwrap().seen
     }
 
     pub fn told<T>(&self, what: impl FnOnce(&mut super::team_notes::Told) -> T) -> T {
         what(&mut self.record.lock().unwrap().told)
     }
 
-    pub fn set_team(&self, team: Option<String>) {
+    pub fn set_team(&self, team: Option<Team>) {
         self.record.lock().unwrap().team = team;
     }
 
@@ -3557,6 +3669,7 @@ impl Terminal {
         // Its rights (ADR-0012): the same Terminal, the same Links, under the lock that lists
         // the replacement.
         next.set_rights(self.rights());
+        next.set_restarted(self.managed().is_some() && self.unheard());
         // The replacement resumes the session the agent linked: a `term.update` naming
         // another one is still refused before the new run reports. A report still waiting
         // was the old run's and stays behind.
@@ -4215,7 +4328,10 @@ impl Terminal {
             let (status, at) = c.listed();
             (status, at, c.completion_attention.clone(), c.background())
         };
+        let permission_prompt = self.prompt.lock().unwrap().listed();
+        let quiet = r.hushed != 0 && status_at_ms == Some(r.hushed);
         TerminalInfo {
+            quiet,
             rights: (!r.rights.is_empty()).then(|| r.rights.clone()),
             completion_attention,
             terminal: self.id,
@@ -4228,7 +4344,7 @@ impl Terminal {
             background,
             status_at_ms,
             last_line: self.last_line.lock().unwrap().clone(),
-            permission_prompt: self.prompt.lock().unwrap().listed(),
+            permission_prompt,
             input_refused: exit_code.is_none() && self.input_refused.load(Ordering::SeqCst),
             input_held: exit_code.is_none() && self.unsent.lock().unwrap().listed,
             own_screen: exit_code.is_none() && self.unsent.lock().unwrap().screen,
@@ -4261,6 +4377,7 @@ impl Terminal {
         &self,
         candidate: Option<(&LaunchSpec, &Map<String, Value>)>,
     ) -> PersistedTerminal {
+        let unheard = self.managed().is_some() && self.unheard();
         let r = self.record.lock().unwrap();
         let io = self.io.lock().unwrap();
         let (cols, rows) = io.arb.current();
@@ -4304,6 +4421,7 @@ impl Terminal {
             leader,
             prompt_id_floor: self.prompt.lock().unwrap().persist_floor(),
             closing: r.close_intent,
+            unheard,
             // A replacement that was started counts, not the end of the run before it.
             ended: self.life.lock().unwrap().settled.filter(|_| !named),
             rights: r.rights.clone(),
@@ -4349,6 +4467,10 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
             close_intent: false,
             rights: p.rights,
             team: None,
+            seen: 0,
+            hushed: 0,
+            unheard: false,
+            fresh: false,
             told: Default::default(),
             session_gen: 0,
         }),
@@ -4473,6 +4595,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                unheard: false,
                 ended: None,
             },
         );
@@ -4579,6 +4702,7 @@ mod status_tests {
                     leader: None,
                     prompt_id_floor: None,
                     closing: false,
+                    unheard: false,
                     ended: None,
                 },
             );
@@ -4729,6 +4853,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                unheard: false,
                 ended: None,
             },
         );
@@ -4796,6 +4921,7 @@ mod status_tests {
             leader: Some(kept.clone()),
             prompt_id_floor: Some(999),
             closing: false,
+            unheard: false,
             ended: None,
         };
         let t = unresolved(&d, p.clone());
@@ -4887,6 +5013,7 @@ mod status_tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         };
         let size = |i: &TerminalInfo| serde_json::to_vec(i).unwrap().len();
         // The widest character in JSON: four UTF-8 bytes, or two for an escaped `"`.
@@ -4971,6 +5098,7 @@ mod status_tests {
             leader: None,
             prompt_id_floor: None,
             closing: false,
+            unheard: false,
             ended: None,
         };
         let prev = unresolved(&d, persisted());
@@ -5031,6 +5159,7 @@ mod status_tests {
             leader: None,
             prompt_id_floor: None,
             closing: false,
+            unheard: false,
             ended: None,
         };
         let prev = unresolved(&d, persisted());
@@ -5121,6 +5250,7 @@ mod status_tests {
                 leader: None,
                 prompt_id_floor: None,
                 closing: false,
+                unheard: false,
                 ended: None,
             },
         );

@@ -85,6 +85,7 @@ fn a_provided_role_is_the_persons_once_it_was_touched() {
         "Designer",
         "Marketing",
         "Researcher",
+        "Project manager",
     ];
     assert_eq!(names(&list), provided);
     assert_eq!(serde_json::to_value(&list).unwrap(), serde_json::json!({}));
@@ -105,6 +106,7 @@ fn a_provided_role_is_the_persons_once_it_was_touched() {
             "Reviewer",
             "Artist",
             "Researcher",
+            "Project manager",
             "Accountant"
         ]
     );

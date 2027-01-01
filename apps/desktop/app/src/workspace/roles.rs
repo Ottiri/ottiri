@@ -30,6 +30,26 @@ impl App {
         can.any(|it| it == cap::ROLES) && !self.hosts.apart(&host.status.host)
     }
 
+    /// Why the session chosen by [`App::aim`], or a new one, cannot be the project manager.
+    pub(super) fn no_manager(&self, new: bool) -> Option<&'static str> {
+        let (host, project) = match new {
+            true => (self.ui.get_new_host().to_string(), self.new_has_project()),
+            false => {
+                let key = self.about()?;
+                let info = self.info(&key)?;
+                let id = self.known_work().of(&key.0, &info);
+                (key.0, id.is_some())
+            }
+        };
+        let hosts = self.hosts.snapshot();
+        let host = hosts.iter().find(|it| it.status.host == host)?;
+        let mut can = host.status.daemon_capabilities.iter();
+        match can.any(|it| it == cap::MANAGER) {
+            false => Some("Update its Host first"),
+            true => (!project).then_some("Needs a project"),
+        }
+    }
+
     /// The menu of roles, for the session chosen by [`App::aim`] or for a new one.
     pub(super) fn offer_roles(&self, new: bool) -> bool {
         let chosen = match new {
@@ -38,11 +58,11 @@ impl App {
                 (role, _) => Some(role.to_string()),
             },
             false => {
-                let info = self.about().and_then(|key| self.info(&key));
-                let Some(info) = info else {
+                let found = self.about().and_then(|key| Some((self.info(&key)?, key)));
+                let Some((info, key)) = found else {
                     return false;
                 };
-                let role = self.known_work().role(&info);
+                let role = self.known_work().role(&key.0, &info);
                 Some(role.map_or(NONE.into(), |it| it.id))
             }
         };
@@ -59,10 +79,14 @@ impl App {
         };
         let all = self.known_work().roles.all();
         let mut rows = vec![row(NONE, "No role", "An agent for everything")];
-        rows.extend(
-            all.iter()
-                .map(|it| row(&it.id, &label(&it.name), &label(&it.purpose))),
-        );
+        let no_manager = self.no_manager(new);
+        rows.extend(all.iter().map(|it| {
+            let why = no_manager.filter(|_| it.id == roles::MANAGER);
+            MenuEntry {
+                enabled: why.is_none(),
+                ..row(&it.id, &label(&it.name), why.unwrap_or(&label(&it.purpose)))
+            }
+        }));
         if !new {
             rows.push(MenuEntry {
                 deed: Deed::Roles,
@@ -83,6 +107,17 @@ impl App {
             NONE => serde_json::Value::Null,
             id => id.into(),
         };
+        if id == roles::MANAGER
+            && let Some(info) = self.info(&key)
+            && let Some(project) = self.known_work().of(&key.0, &info)
+            && !self.known_work().list.talks(&project)
+        {
+            let name = self.known_work().name(&project);
+            self.notice(&format!(
+                "It can work once you let the agents of “{name}” communicate, in the menu of the \
+                 project."
+            ));
+        }
         let host = key.0.clone();
         let meta = [(roles::META.to_owned(), role)].into_iter().collect();
         self.hosts.mark(&key.0, key.1, meta, move |result| {

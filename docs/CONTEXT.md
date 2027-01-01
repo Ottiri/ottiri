@@ -155,8 +155,12 @@ The agent **Terminals** of one **Project** while a person lets its agents commun
 _Avoid_: group, Ring (that is the devices)
 
 **Role**:
-What an agent is there for, such as Reviewer: a name and a description that the agent reads itself and its **Team** finds it by. A person gives it, or an agent with **Control**, never to itself. It gives no right and limits none. All **Projects** share one list of them.
+What an agent is there for, such as Reviewer: a name and a description that the agent reads itself and its **Team** finds it by. A person gives it, or an agent with **Control**, never to itself. It gives no right and limits none, except the **Project Manager**'s. All **Projects** share one list of them.
 _Avoid_: agent type, persona
+
+**Project Manager**:
+The one agent **Terminal** that runs a **Project** together with the user. Only a person names it. While the agents of the **Project** may communicate, it may start **Terminals** there and close those that it started, on all **Hosts**, and it is told in place of the user when they finish. It answers their **Permission Prompts** only while a second switch of the **Project** is on (ADR-0020).
+_Avoid_: lead, orchestrator, supervisor
 
 ## Relationships
 

@@ -124,6 +124,7 @@ fn failed_relaunch_dropped() {
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        unheard: false,
         ended: None,
     };
     let cwd = h.project("p");
@@ -201,6 +202,7 @@ fn persisted(id: Uuid, cwd: &std::path::Path, title: &str) -> PersistedTerminal 
         leader: None,
         prompt_id_floor: None,
         closing: false,
+        unheard: false,
         ended: None,
     }
 }

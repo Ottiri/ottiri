@@ -76,6 +76,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM_COMMANDS,
     cap::PROJECTS,
     cap::ROLES,
+    cap::MANAGER,
     cap::AGENT_PI,
 ];
 
@@ -97,6 +98,9 @@ pub mod cap {
     /// in the calls `projects_*`, and the role of a Terminal in `term.open` and `term.update`, for a
     /// Desktop and a Mobile.
     pub const ROLES: &str = "roles";
+    /// The project manager (ADR-0020): the role [`crate::roles::MANAGER`] in `term.open` and
+    /// `term.update`, and `TerminalInfo.quiet`, for a Desktop and a Mobile.
+    pub const MANAGER: &str = "project-manager";
     /// `term.stop`: stop the turn an agent works on ([`crate::msg::ClientMsg::TermStop`]), for a
     /// Desktop and a Mobile. Without it no Stop is offered.
     pub const TERM_STOP: &str = "term.stop";

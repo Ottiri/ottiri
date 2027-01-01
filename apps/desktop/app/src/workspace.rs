@@ -688,7 +688,7 @@ impl App {
                         info,
                         &called,
                         look.by_project.then_some(&*name),
-                        work.role(info),
+                        work.role(&key.0, info),
                     )
                     .into(),
                     state: text.into(),
@@ -1326,7 +1326,7 @@ impl App {
             ui.set_session_title(title(&key.0, info, &state.titles).into());
             ui.set_session_path(label(&info.spec.cwd).into());
             ui.set_session_kind(kind(info).into());
-            let role = self.known_work().role(info);
+            let role = self.known_work().role(&key.0, info);
             ui.set_session_role(role.map(|it| label(&it.name)).unwrap_or_default().into());
             ui.set_session_is_agent(info.spec.shell_mode.as_deref() != Some("raw"));
             ui.set_session_skips(info.spec.skip_permissions == Some(true));
@@ -2070,6 +2070,12 @@ impl App {
         let agent = self.ui.get_new_gives_roles() && matches!(start, Start::Agent(..));
         let role = self.ui.get_new_role();
         let role = agent.then(|| roles::wanted(&role, resumed)).flatten();
+        // The Project or the Host was changed after the role was chosen.
+        if self.ui.get_new_role() == ottiri_protocol::roles::MANAGER
+            && let Some(why) = self.no_manager(true).filter(|_| agent)
+        {
+            return refuse(&format!("Project manager: {why}"));
+        }
         let key: Key = (host.into(), Uuid::new_v4());
         let link = self.link(&key.0);
         {
@@ -2912,6 +2918,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_offer_roles, |app, new| app.offer_roles(new));
     on!(on_give_role, |app, id| app.give_role(&id));
     on!(on_let_talk, |app, id| app.let_talk(&id));
+    on!(on_let_answer, |app, id| app.let_answer(&id));
     let roles = ui.global::<RolesState>();
     roles.set_rows(app.role_list.clone().into());
     on!(roles; on_save, |app, id, name, purpose| app.save_role(&id, &name, &purpose));

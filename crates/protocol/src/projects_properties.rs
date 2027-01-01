@@ -14,6 +14,8 @@ enum Do {
     Separate(usize),
     Delete(usize),
     Talk(usize, bool),
+    Manager(usize, Option<String>),
+    Answers(usize, bool),
 }
 
 fn change() -> impl Strategy<Value = Do> {
@@ -23,7 +25,9 @@ fn change() -> impl Strategy<Value = Do> {
         3 => (id.clone(), id.clone()).prop_map(|(id, into)| Do::Join(id, into)),
         1 => id.clone().prop_map(Do::Separate),
         1 => id.clone().prop_map(Do::Delete),
-        2 => (id, any::<bool>()).prop_map(|(id, on)| Do::Talk(id, on)),
+        2 => (id.clone(), any::<bool>()).prop_map(|(id, on)| Do::Talk(id, on)),
+        2 => (id.clone(), prop::option::of("[a-b]")).prop_map(|(id, who)| Do::Manager(id, who)),
+        1 => (id, any::<bool>()).prop_map(|(id, on)| Do::Answers(id, on)),
     ]
 }
 
@@ -34,6 +38,11 @@ fn apply(list: &mut Projects, what: &Do, now: u64) {
         Do::Separate(id) => list.separate(IDS[*id], now),
         Do::Delete(id) => list.delete(IDS[*id], now),
         Do::Talk(id, on) => list.set_talk(IDS[*id], *on, now),
+        Do::Manager(id, who) => {
+            let who = who.clone().map(|key| Manager { host: None, key });
+            list.set_manager(IDS[*id], who, now)
+        }
+        Do::Answers(id, on) => list.set_answers(IDS[*id], *on, now),
     };
 }
 

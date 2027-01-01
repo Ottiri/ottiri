@@ -2464,6 +2464,7 @@ mod completion_attention_tests {
             older_agent: None,
             place: None,
             projects: None,
+            quiet: false,
         };
         let mut t = TerminalView::from(&info);
         assert!(unread(&t, None), "without names the time decides");

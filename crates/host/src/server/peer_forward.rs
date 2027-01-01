@@ -168,6 +168,7 @@ fn peer_caller(caller: &Caller) -> Result<Option<PeerCaller>, AgentError> {
                 agent: info.spec.agent.clone(),
                 generation: None,
                 team: t.team(),
+                key: t.manager_key().parse().ok().filter(|key| *key != t.id),
             }))
         }
         Caller::Peer { .. } => Err(err(
@@ -406,7 +407,10 @@ pub(crate) fn ring_projects(
     mut projects: Vec<ProjectEntry>,
     cancel: &AtomicBool,
 ) -> ProjectList {
-    let mut named = d.projects.named(d);
+    let mut named = match super::rights_ops::only_in(d, caller) {
+        Some(id) => d.projects.within(&id, &mut projects),
+        None => d.projects.named(d),
+    };
     let mut hosts = Vec::new();
     for (h, r) in ask_all(d, caller, AgentOp::Projects, cancel) {
         let r = r.and_then(|v| {

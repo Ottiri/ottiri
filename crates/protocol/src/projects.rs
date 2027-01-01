@@ -11,7 +11,7 @@
 //! A Terminal says its choice in `meta` under [`META`]; without one its folder suggests the
 //! Project.
 
-use crate::roles::Roles;
+use crate::roles::{Role, Roles, MANAGER};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,33 @@ pub const META: &str = "project";
 /// Where a Terminal keeps the place that its folder was when it started ([`Started`]). Its Host
 /// alone writes it.
 pub const STARTED: &str = "startPlace";
+/// What a Terminal that is or was a project manager is called in [`Manager::key`], when that is not
+/// its id: its session was resumed in a new Terminal. Its Host alone writes it.
+pub const MANAGER_KEY: &str = "managerKey";
+/// The [`Manager::key`] of the project manager that started a Terminal. Its Host alone writes it.
+pub const STARTED_BY: &str = "startedBy";
+/// What only the Host of a Terminal writes in its `meta`.
+pub const HOST_ONLY: [&str; 4] = [STARTED, MANAGER_KEY, STARTED_BY, ANSWERS];
+/// What the project manager answered in a Terminal: a list of [`Answer`].
+pub const ANSWERS: &str = "managerAnswers";
+pub const ANSWERS_MAX: usize = 20;
+
+/// A permission prompt that the project manager answered.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Answer {
+    pub at: u64,
+    pub question: String,
+    pub answer: String,
+}
+
+impl Answer {
+    /// Those of a Terminal, the newest last.
+    pub fn all(meta: &Map<String, Value>) -> Vec<Answer> {
+        let kept = meta.get(ANSWERS).cloned();
+        kept.and_then(|it| serde_json::from_value(it).ok())
+            .unwrap_or_default()
+    }
+}
 pub const NAME_MAX_CHARS: usize = 80;
 pub const ID_MAX_BYTES: usize = 1024;
 /// The most entries a list takes. Those of deleted Projects make room for others.
@@ -31,6 +58,7 @@ const AHEAD_MAX_MS: u64 = 24 * 60 * 60 * 1000;
 pub const FOLDERS_MAX: usize = 200;
 /// Joined Projects can be joined again, but not without end.
 const JOINS_MAX: usize = 32;
+const MANAGER_MAX_BYTES: usize = 64;
 const FOLDER: &str = "path:";
 const REMOTE: &str = "git:";
 
@@ -129,6 +157,27 @@ pub(crate) fn later(at: u64, now: u64) -> u64 {
     }
 }
 
+/// The project manager (ADR-0020). Only a person's device names one.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Manager {
+    /// The Ring key of its Host. Without one it has its right on its own Host only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Its Terminal: [`manager_key`].
+    pub key: String,
+}
+
+/// What a Terminal is called as a project manager.
+pub fn manager_key(meta: &Map<String, Value>, terminal: &str) -> String {
+    let kept = meta.get(MANAGER_KEY).and_then(Value::as_str);
+    kept.unwrap_or(terminal).to_owned()
+}
+
+/// The project manager that started a Terminal.
+pub fn started_by(meta: &Map<String, Value>) -> Option<&str> {
+    meta.get(STARTED_BY)?.as_str()
+}
+
 /// What is known about one id. Each entry is merged on its own, and the later change wins.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
@@ -147,14 +196,29 @@ pub struct Entry {
     /// turns it on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub talk: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manager: Option<Manager>,
+    /// The project manager may answer the permission prompts of the sessions that it started. Only
+    /// a person's device turns it on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub answers: bool,
 }
 
 impl Entry {
+    /// Without what only a person's device gives.
+    fn quiet(&mut self) {
+        (self.talk, self.manager, self.answers) = (false, None, false);
+    }
+
     fn valid(&self, id: &str) -> bool {
         let known = |id: &str| !id.is_empty() && id.len() <= ID_MAX_BYTES;
         self.at < u64::MAX / 2
             && known(id)
             && self.into.as_deref().is_none_or(|it| known(it) && it != id)
+            && self.manager.as_ref().is_none_or(|it| {
+                let short = |it: &str| !it.is_empty() && it.len() <= MANAGER_MAX_BYTES;
+                short(&it.key) && it.host.as_deref().is_none_or(short)
+            })
             && self
                 .name
                 .as_deref()
@@ -169,7 +233,8 @@ impl Entry {
     fn newer(&self, than: &Entry) -> bool {
         let key = |it: &Entry| {
             // On wins: an older Host keeps the same entry without it. Turning it off is later.
-            (it.at, it.deleted, it.talk, it.into.clone(), it.name.clone())
+            let given = (it.talk, it.manager.clone(), it.answers);
+            (it.at, it.deleted, given, it.into.clone(), it.name.clone())
         };
         key(self) > key(than)
     }
@@ -334,7 +399,8 @@ impl Projects {
         }
         self.restore(&into, now)?;
         self.change(id, now, |it| {
-            (it.into, it.deleted, it.talk) = (Some(into), false, false)
+            it.quiet();
+            (it.into, it.deleted) = (Some(into), false)
         })
     }
 
@@ -346,7 +412,10 @@ impl Projects {
     /// Its Terminals have none, and those of its parts neither.
     pub fn delete(&mut self, id: &str, now: u64) -> Result<(), &'static str> {
         let id = self.end(id).to_owned();
-        self.change(&id, now, |it| (it.deleted, it.talk) = (true, false))
+        self.change(&id, now, |it| {
+            it.quiet();
+            it.deleted = true
+        })
     }
 
     /// A person chose it, so it is there: also the one of a repository that was deleted, or the
@@ -368,16 +437,68 @@ impl Projects {
         }
     }
 
-    pub fn talks(&self, id: &str) -> bool {
-        self.there(id)
-            .and_then(|id| self.0.get(id))
-            .is_some_and(|it| it.talk)
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.0.get(self.there(id)?)
     }
 
-    /// The same list with every switch off: what is learned from another Host and not from a person.
+    pub fn talks(&self, id: &str) -> bool {
+        self.entry(id).is_some_and(|it| it.talk)
+    }
+
+    /// The one that was there before is none any more.
+    pub fn set_manager(
+        &mut self,
+        id: &str,
+        who: Option<Manager>,
+        now: u64,
+    ) -> Result<(), &'static str> {
+        let id = self.end(id).to_owned();
+        match self.manager(&id) == who.as_ref() {
+            true => Ok(()),
+            false => self.change(&id, now, |it| it.manager = who),
+        }
+    }
+
+    pub fn manager(&self, id: &str) -> Option<&Manager> {
+        self.entry(id)?.manager.as_ref()
+    }
+
+    /// The project manager, while there is that role.
+    pub fn acting(&self, roles: &Roles, id: &str) -> Option<&Manager> {
+        self.manager(id).filter(|_| roles.get(MANAGER).is_some())
+    }
+
+    pub fn set_answers(&mut self, id: &str, on: bool, now: u64) -> Result<(), &'static str> {
+        let id = self.end(id).to_owned();
+        match self.answers(&id) == on {
+            true => Ok(()),
+            false => self.change(&id, now, |it| it.answers = on),
+        }
+    }
+
+    pub fn answers(&self, id: &str) -> bool {
+        self.entry(id).is_some_and(|it| it.answers)
+    }
+
+    /// The same list without what only a person gives: what is learned from another Host.
     pub fn silent(mut self) -> Projects {
-        self.0.values_mut().for_each(|it| it.talk = false);
+        self.0.values_mut().for_each(Entry::quiet);
         self
+    }
+
+    /// The role of Terminal `terminal`, which is in the Project `id`.
+    pub fn role(
+        &self,
+        roles: &Roles,
+        id: Option<&str>,
+        meta: &Map<String, Value>,
+        terminal: &str,
+    ) -> Option<Role> {
+        let manager = id.and_then(|id| self.acting(roles, id));
+        match manager.is_some_and(|it| it.key == manager_key(meta, terminal)) {
+            true => roles.get(MANAGER),
+            false => roles.of(meta),
+        }
     }
 
     fn chain<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
@@ -599,7 +720,12 @@ impl Carrier {
                 let mut news = self.list.only(used);
                 // Who works together there is for its own people to say, as the roles are.
                 for (id, entry) in &mut news.0 {
-                    entry.talk = list.0.get(id).is_some_and(|it| it.talk);
+                    entry.quiet();
+                    if let Some(there) = list.0.get(id) {
+                        entry.talk = there.talk;
+                        entry.manager.clone_from(&there.manager);
+                        entry.answers = there.answers;
+                    }
                 }
                 list.merge(&news, now);
                 // The roles there are those of its own people.
