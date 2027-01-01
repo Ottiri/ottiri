@@ -527,7 +527,10 @@ fn terminals_list_broadcast_on_change() {
         meta: Some(meta),
     })
     .unwrap();
-    a.terminals_where(|l| l.iter().any(|i| i.terminal == t && i.meta.is_empty()));
+    a.terminals_where(|l| {
+        l.iter()
+            .any(|i| i.terminal == t && !i.meta.contains_key("title"))
+    });
     b.request(&ClientMsg::TermClose { terminal: t }).unwrap();
     a.terminals_where(|l| l.is_empty());
 }

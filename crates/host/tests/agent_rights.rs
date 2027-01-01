@@ -267,6 +267,9 @@ fn closing_either_end_ends_the_link() {
 fn a_save_that_fails_changes_no_rights() {
     let mut e = env();
     let (a, b) = (e.claude(), e.claude());
+    // Where they started is saved a moment later.
+    e.desk
+        .terminals_where(|l| l.iter().all(|i| i.meta.contains_key("startPlace")));
     let tmp = e.h.paths().state.with_file_name("terminals.json.tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let err = e.link(a, b, true).unwrap_err();
