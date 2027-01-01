@@ -120,6 +120,8 @@ fn with<T>(hosts: &[HostSnapshot], run: impl FnOnce(&World) -> T) -> T {
         hosts,
         known: &[row(LOCAL_HOST_ID, "This computer"), row(THERE, "Tulip")],
         titles: &HashMap::new(),
+        work: &Default::default(),
+        apart: &Default::default(),
     })
 }
 

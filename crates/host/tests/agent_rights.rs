@@ -12,7 +12,7 @@ use ottiri_platform::process;
 use ottiri_protocol::agent_control::{
     Grantor, InboundLink, Link, RightsChange, TerminalRef, TerminalRights,
 };
-use ottiri_protocol::msg::{ClientMsg, TerminalInfo};
+use ottiri_protocol::msg::{ClientMsg, OpenSpec, TerminalInfo};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -372,19 +372,30 @@ fn a_session_keeps_the_project_a_person_chose() {
     };
     e.desk.terminals_where(told);
     phone.request(&in_project(chosen, json!("one"))).unwrap();
+    let as_role = ClientMsg::TermUpdate {
+        terminal: chosen,
+        session_id: None,
+        meta: json!({ "role": "designer" }).as_object().cloned(),
+    };
+    phone.request(&as_role).unwrap();
     assert!(phone.request(&in_project(chosen, json!(7))).is_err());
     let of = |list: &[TerminalInfo], t: Uuid| {
         let info = list.iter().find(|it| it.terminal == t).unwrap().clone();
         let id = mine.of(&info.meta, &info.spec.cwd, info.place.as_ref());
         id.map(str::to_owned)
     };
+    let role = |list: &[TerminalInfo], t: Uuid| {
+        let info = list.iter().find(|it| it.terminal == t).unwrap();
+        info.meta.get("role").cloned().unwrap_or_default()
+    };
     let check = |list: Vec<TerminalInfo>| {
         assert_eq!(of(&list, chosen).as_deref(), Some("one"));
+        assert_eq!(role(&list, chosen), "designer");
         assert_eq!(of(&list, follows).as_ref(), Some(&place.id));
     };
     check(
         e.desk
-            .terminals_where(|l| l.iter().any(|it| !it.meta.is_empty())),
+            .terminals_where(|l| l.iter().any(|it| it.meta.contains_key("role"))),
     );
 
     // A phone learns nothing about a folder in which no agent worked.
@@ -417,6 +428,7 @@ fn a_session_keeps_the_project_a_person_chose() {
     until_open(&mut e.desk, open_msg(again, resume.clone()));
     let list = desk.terminals_where(|l| l.iter().any(|it| it.terminal == again));
     assert_eq!(of(&list, again).as_deref(), Some("one"));
+    assert_eq!(role(&list, again), "designer");
 
     // What a person chooses when it is resumed counts more than what it had.
     desk.request(&ClientMsg::TermClose { terminal: again })
@@ -1191,6 +1203,40 @@ fn a_desktop_connection_from_inside_a_terminal_cannot_make_person_only_changes()
     e.link(a, b, false).unwrap();
     let mut inside = Client::over(e.srv.connect_in_process_from(Role::Desktop, pid).unwrap());
     inside.hello(range(1, 1));
+    // What it starts gets into no Project, so into no team either.
+    let id = Uuid::new_v4();
+    let meta = json!({ "project": "theirs", "role": "programmer" });
+    let launch = e.desk.terminals_where(|_| true).remove(0).spec;
+    let spec = OpenSpec {
+        terminal: id,
+        launch: LaunchSpec {
+            session_id: None,
+            ..launch
+        },
+        cols: 80,
+        rows: 24,
+        meta: meta.as_object().unwrap().clone(),
+        first_message: None,
+        adopt_existing: false,
+    };
+    inside.request(&ClientMsg::TermOpen { spec }).unwrap();
+    let all = e
+        .desk
+        .terminals_where(|l| l.iter().any(|i| i.terminal == id));
+    let meta = &all.iter().find(|i| i.terminal == id).unwrap().meta;
+    assert_eq!(meta.get("project"), Some(&json!("")), "{meta:?}");
+    assert!(!meta.contains_key("role"), "{meta:?}");
+    // Nor does it give a role to itself or another one.
+    for terminal in [a, b] {
+        let role = ClientMsg::TermUpdate {
+            terminal,
+            session_id: None,
+            meta: json!({ "role": "reviewer" }).as_object().cloned(),
+        };
+        let said = inside.request(&role).unwrap_err();
+        assert!(said.starts_with("person_only"), "{said}");
+    }
+
     let person_only = [
         RightsChange::Control { on: true },
         RightsChange::LinkAdd {

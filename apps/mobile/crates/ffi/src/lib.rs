@@ -35,6 +35,7 @@ mod reply_book;
 mod request;
 mod rights;
 mod ring;
+mod roles;
 mod stop;
 pub mod store;
 mod types;
@@ -389,7 +390,9 @@ impl RingHandle {
     /// `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
     /// `project`: the Project a person chose (its id; empty: none), which needs the Host's
     /// `projects`; without it the chat follows its folder.
+    /// `role`: the role its agent gets ([`RingSnapshot::roles`]), which needs the Host's `roles`.
     /// An error with `is_indeterminate` means the chat may have started: check the Inbox.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_chat(
         &self,
         host_sign_key: String,
@@ -398,6 +401,7 @@ impl RingHandle {
         first_message: String,
         project_name: String,
         project: Option<String>,
+        role: Option<String>,
     ) -> Result<String, FfiError> {
         newchat::start_chat(
             self.core.clone(),
@@ -407,6 +411,7 @@ impl RingHandle {
             first_message,
             project_name,
             project,
+            role,
         )
         .await
     }
@@ -458,6 +463,20 @@ impl RingHandle {
     ) -> Result<(), FfiError> {
         let core = self.core.clone();
         projects::move_terminal(core, host_sign_key, terminal_id, project, session_epoch).await
+    }
+
+    /// Gives a Terminal's agent role `role` (its id; empty: none) on every device. The Host learns
+    /// the role first. Needs the Host's `roles`.
+    /// `session_epoch` as for [`RingHandle::close_terminal`].
+    pub async fn set_role(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+        role: String,
+        session_epoch: u64,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        roles::give(core, host_sign_key, terminal_id, role, session_epoch).await
     }
 
     /// The Project each of `folders` (at most 200) on Host `host_sign_key` suggests, in their

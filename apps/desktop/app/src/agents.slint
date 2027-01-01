@@ -2,6 +2,7 @@
 import { Theme, Action, Check, Buttons } from "parts.slint";
 import { Note, Heading } from "ring.slint";
 import { ScrollView } from "std-widgets.slint";
+import { Lines } from "field.slint";
 
 export struct AgentRow {
     id: string,
@@ -89,24 +90,7 @@ export component AgentCommands inherits VerticalLayout {
     spacing: 12px; vertical-stretch: 0;
     init => { input.text = root.agent.commands; input.focus(); }
     Note { text: "One command in each line, run in order in the home folder of that computer. The first that fails ends the update. Without any, Ottiri updates " + root.agent.name + " in the way it was installed."; }
-    Rectangle {
-        height: 150px; border-radius: 8px; border-width: 1px; border-color: input.has-focus ? Theme.mint : Theme.line; background: Theme.bg; clip: true;
-        TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
-        flick := Flickable {
-            x: 12px; y: 9px; width: parent.width - 24px; height: parent.height - 18px;
-            content-width: self.width; content-height: max(self.height, input.preferred-height);
-            input := TextInput {
-                width: flick.width; height: max(flick.height, self.preferred-height);
-                single-line: false; wrap: char-wrap; color: Theme.fg; font-size: 13px;
-                selection-background-color: #3f6d5f; selection-foreground-color: Theme.fg;
-                accessible-role: text-input; accessible-label: "Commands that update " + root.agent.name;
-                cursor-position-changed(at) => {
-                    if at.y + flick.content-y < 0px { flick.content-y = -at.y; }
-                    else if at.y + 20px + flick.content-y > flick.height { flick.content-y = min(0px, flick.height - at.y - 20px); }
-                }
-            }
-        }
-    }
+    input := Lines { height: 150px; label: "Commands that update " + root.agent.name; breaks: TextWrap.char-wrap; }
     Buttons {
         Action { text: "Cancel"; clicked => { root.done(); } }
         Action { text: "Save"; primary: true; clicked => { AgentsState.set-commands(root.host, root.agent.id, input.text); root.done(); } }

@@ -8,6 +8,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -835,7 +836,30 @@ def opens(host, size):
     print(f'PASS: an agent opens others, writes to them and closes them ({size[0]} columns)', flush=True)
 
 
-PARTS = background, opens, tools, tools_codex, tools_pi, refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
+def around(host, size):
+    """A message reaches Claude Code whatever its status line says: here what a question or a dialog would."""
+    settings = host.tmp/'home/.claude/settings.json'
+    kept = settings.read_text()
+    said = 'main: 2 files changed, commit? [y/N]  Esc to cancel:'
+    (host.tmp/'line.py').write_text(f'print({said!r})')
+    line = f'"{Path(sys.executable).as_posix()}" "{(host.tmp/"line.py").as_posix()}"'
+    settings.write_text(json.dumps(json.loads(kept) | {'statusLine': {'type': 'command', 'command': line}}))
+    try:
+        id = host.start('claude', host.trusted, size)
+        wait_for(lambda: b'2 files changed' in re.sub(rb'\x1b\[[0-9]*C', b' ', bytes(host.printed[id])), 'the status line', host.process)
+        host.sent(id, 'an idle one', 'a message to an idle Claude')
+        host.until(id, 'finished', 'the first answer')
+        host.sent(id, 'see /tmp/some/file and ask @rea about it, slow', 'a message with a path and a name')
+        host.until(id, 'working', 'the slow answer')
+        host.sent(id, 'one while it works', 'a message to a working Claude')
+        host.until(id, 'finished', 'the last answer', seconds=30)
+        assert any('one while it works' in text for text in Model.prompts), Model.prompts[-3:]
+    finally:
+        settings.write_text(kept)
+    print(f'PASS: a message reaches Claude with an unknown status line ({size[0]} columns)', flush=True)
+
+
+PARTS = around, background, opens, tools, tools_codex, tools_pi, refused, refused_codex, stops, stops_codex, nothing_sent, done_alone, trusts, trusts_at_once, shrinks, replies, completions, commands, commands_codex
 
 
 def main():

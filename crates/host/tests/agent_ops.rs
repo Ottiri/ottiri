@@ -443,6 +443,7 @@ fn enforcement_matrix() {
             "open outside a directory",
             Box::new(move |_| AgentOp::Open {
                 in_project: None,
+                role: None,
                 agent: "claude".into(),
                 project: not_a_dir.clone(),
                 params: vec![],
@@ -462,6 +463,7 @@ fn enforcement_matrix() {
             "open a shell",
             Box::new(|_| AgentOp::Open {
                 in_project: None,
+                role: None,
                 agent: "shell".into(),
                 project: "relative".into(),
                 params: vec![],
@@ -481,6 +483,7 @@ fn enforcement_matrix() {
             "open skipping permissions",
             Box::new(move |_| AgentOp::Open {
                 in_project: None,
+                role: None,
                 agent: "claude".into(),
                 project: "relative".into(),
                 params: vec![],
@@ -1186,6 +1189,7 @@ fn control_works_with_projects_but_never_moves_itself() {
             shell: false,
             skip_permissions: None,
             in_project: to.map(str::to_owned),
+            role: None,
         };
         e.op(Some(who), op).unwrap()["inProject"].clone()
     };
@@ -1238,6 +1242,370 @@ fn control_works_with_projects_but_never_moves_itself() {
     );
 }
 
+/// The agents of a Project work together exactly while a person's switch is on: whoever is listed
+/// in it, and nobody who gets there by changing a folder (ADR-0019).
+#[test]
+fn the_agents_of_a_project_work_together_while_its_switch_is_on() {
+    use ottiri_protocol::agent_control::{ChosenProject, ProjectAction};
+    use ottiri_protocol::projects::Projects;
+    const URL: &str = "https://example.org/me/tool";
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        assert!(git.args(args).current_dir(cwd).status().unwrap().success());
+    };
+    let mut e = env();
+    let repo = e.h.project(&format!("p{}", e.reapers.len()));
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["remote", "add", "origin", URL]);
+    // In it by its folder; in it because a person put it there; and in none.
+    let by_folder = e.ready();
+    let chosen = e.ready();
+    let outside = e.ready();
+    let shell = e.shell();
+    let started = |e: &Env, t: &Term| {
+        let end = Instant::now() + T;
+        while !e.info(t).meta.contains_key("startPlace") {
+            assert!(Instant::now() < end, "its folder was not looked at");
+            std::thread::sleep(ms(10));
+        }
+    };
+    for t in [&by_folder, &chosen, &outside] {
+        started(&e, t);
+    }
+    let tool = e.info(&by_folder).place.unwrap().id;
+    let put = |e: &mut Env, t: &Term, id: &str| {
+        let meta = json!({ "project": id }).as_object().cloned();
+        let msg = ClientMsg::TermUpdate {
+            terminal: t.id,
+            session_id: None,
+            meta,
+        };
+        e.desk.request(&msg).unwrap();
+    };
+    put(&mut e, &chosen, &tool);
+    put(&mut e, &shell, &tool);
+    let mut list = Projects::default();
+    let mut at = 1;
+    let mut switch = |e: &mut Env, on: bool| {
+        at += 1;
+        list.set_talk(&tool, on, at).unwrap();
+        e.desk
+            .call("projects_merge", json!({ "list": list }))
+            .unwrap();
+        list.clone()
+    };
+    let read = |t: &Term| AgentOp::Read {
+        target: t.arg(),
+        limit: None,
+        before: None,
+    };
+    let may = |e: &Env, a: &Term, b: &Term| match e.op(Some(a), read(b)) {
+        Ok(_) => true,
+        Err(said) => {
+            assert!(
+                ["no_right", "unknown_terminal"].contains(&code(&said)),
+                "{said}"
+            );
+            false
+        }
+    };
+    let pairs = [
+        (&by_folder, &chosen),
+        (&chosen, &by_folder),
+        (&outside, &chosen),
+        (&chosen, &outside),
+    ];
+    let all = |e: &Env| pairs.map(|(a, b)| may(e, a, b));
+    assert_eq!(all(&e), [false; 4]);
+    // A Link that a person gave has nothing to do with it.
+    e.link(&outside, &by_folder, false);
+
+    let on = switch(&mut e, true);
+    assert_eq!(all(&e), [true, true, false, false]);
+    let sent = e.op(Some(&chosen), send(&by_folder, "hello")).unwrap();
+    assert!(sent["reply"].is_string(), "{sent}");
+    let seen = e.op(Some(&chosen), AgentOp::Terminals).unwrap().to_string();
+    assert!(seen.contains(&by_folder.id.to_string()), "{seen}");
+    for other in [&outside, &shell] {
+        assert!(!seen.contains(&other.id.to_string()), "{seen}");
+    }
+    let held = |e: &Env, t: &Term| {
+        let held = e
+            .op(
+                Some(t),
+                AgentOp::Held {
+                    after: None,
+                    timeout_s: None,
+                },
+            )
+            .unwrap();
+        serde_json::from_value::<Rights>(held).unwrap()
+    };
+    let now = held(&e, &chosen);
+    let only = Rights {
+        agent: true,
+        team: true,
+        ..Default::default()
+    };
+    assert_eq!(now, only);
+    // A teammate does not make another one forget its work.
+    let command = AgentOp::Command {
+        target: by_folder.arg(),
+        command: ottiri_protocol::agent_control::AgentCommand::NewSession,
+        keep: None,
+    };
+    let said = e.op(Some(&chosen), command).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+
+    // Another folder gets the same remote: whoever worked there gets nothing, also not after a
+    // Relaunch or when the session is resumed. Who starts there now is in the Project.
+    git(&outside.cwd, &["init", "-q"]);
+    git(&outside.cwd, &["remote", "add", "origin", URL]);
+    relaunch(&mut e, &outside);
+    assert_eq!(all(&e), [true, true, false, false]);
+    let spec = e.info(&outside).spec;
+    e.desk
+        .request(&ClientMsg::TermClose {
+            terminal: outside.id,
+        })
+        .unwrap();
+    let again = Uuid::new_v4();
+    let open = ClientMsg::TermOpen {
+        spec: OpenSpec {
+            terminal: again,
+            launch: spec,
+            cols: 100,
+            rows: 30,
+            meta: Default::default(),
+            first_message: None,
+            adopt_existing: false,
+        },
+    };
+    let end = Instant::now() + T;
+    while let Err(why) = e.desk.request(&open) {
+        assert!(Instant::now() < end, "{why}");
+        std::thread::sleep(ms(50));
+    }
+    let resumed = Term {
+        id: again,
+        cwd: outside.cwd.clone(),
+    };
+    started(&e, &resumed);
+    assert_eq!(e.info(&resumed).place, None);
+    assert!(!may(&e, &chosen, &resumed));
+    let id = Uuid::new_v4();
+    e.desk.open(
+        id,
+        LaunchSpec {
+            agent: Some("codex".into()),
+            cwd: outside.cwd.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    let fresh = Term {
+        id,
+        cwd: outside.cwd.clone(),
+    };
+    started(&e, &fresh);
+    assert!(may(&e, &chosen, &fresh));
+
+    // Off: also for a message that waits, and not for the Link.
+    e.link(&chosen, &fresh, false);
+    e.hold.at(Some(TestPoint::SubmitPaste));
+    let before = chosen.input();
+    let mut c = surface(&e.srv);
+    let req = c.request_id();
+    let caller = Some(by_folder.claim());
+    let op = send(&chosen, "do not type me");
+    c.send(&ClientMsg::AgentOp { caller, op }, Some(req));
+    e.hold.wait_held();
+    switch(&mut e, false);
+    e.hold.at(None);
+    let reply = reply_of(&c.wait_res(req).unwrap());
+    let ended = e.op(None, wait(&chosen, Some(reply), 5)).unwrap();
+    assert_eq!(ended["outcome"], "returned", "{ended}");
+    let typed = chosen.input()[before.len()..].to_vec();
+    assert!(!String::from_utf8_lossy(&typed).contains("do not type"));
+    assert!(!may(&e, &by_folder, &chosen) && may(&e, &chosen, &fresh));
+
+    // No agent turns it on: not with Control, and not with what another Host says it knows.
+    let boss = e.open("claude");
+    e.rights(&boss, RightsChange::Control { on: true });
+    let rename = ProjectAction::Rename {
+        project: tool.clone(),
+        name: "Tool".into(),
+    };
+    e.op(Some(&boss), AgentOp::ProjectEdit { action: rename })
+        .unwrap();
+    let mut claimed = Projects::default();
+    claimed.create("new", "New", u64::MAX / 4).unwrap();
+    claimed.set_talk("new", true, u64::MAX / 4).unwrap();
+    for (id, known) in [(tool.as_str(), on), ("new", claimed)] {
+        for t in [&by_folder, &chosen] {
+            let to = ChosenProject {
+                id: id.into(),
+                known: known.clone(),
+            };
+            let op = AgentOp::ProjectMove {
+                terminal: t.arg(),
+                project: id.into(),
+                chosen: Some(to),
+            };
+            _ = e.op(Some(&boss), op);
+        }
+        assert!(!may(&e, &chosen, &by_folder), "{id}");
+    }
+}
+
+/// What a folder was when its agent started counts, also when no window was open then.
+#[test]
+fn a_folder_is_looked_at_when_no_window_is_open() {
+    let mut e = env();
+    e.desk = surface(&e.srv);
+    let fresh = e.h.project("unseen");
+    let op = AgentOp::Open {
+        in_project: None,
+        role: None,
+        agent: "claude".into(),
+        project: fresh.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        shell: false,
+        skip_permissions: None,
+    };
+    e.op(None, op).unwrap();
+    let end = Instant::now() + T;
+    loop {
+        let saved = e.h.state_json()["terminals"].to_string();
+        if saved.contains("startPlace") {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "its folder was not looked at: {saved}"
+        );
+        std::thread::sleep(ms(20));
+    }
+}
+
+/// An agent and those who see it know its role. A person gives it, or an agent with Control, but none
+/// to itself; one that runs already is told once what came of it.
+#[test]
+fn an_agent_knows_its_role() {
+    use ottiri_protocol::roles::Roles;
+    let mut e = env();
+    let role = |t: &Term, id: Value| ClientMsg::TermUpdate {
+        terminal: t.id,
+        session_id: None,
+        meta: json!({ "role": id }).as_object().cloned(),
+    };
+    let whoami = |e: &Env, t: &Term| e.op(Some(t), AgentOp::Whoami).unwrap();
+    let text = |t: &Term| String::from_utf8_lossy(&t.input()).into_owned();
+    let told = |t: &Term, what: &str| {
+        let end = Instant::now() + T;
+        while !text(t).contains(what) {
+            assert!(Instant::now() < end, "{what}: {:?}", text(t));
+            std::thread::sleep(ms(20));
+        }
+    };
+    let (a, boss) = (e.ready(), e.open("claude"));
+    assert_eq!(whoami(&e, &a)["role"], Value::Null);
+    // Tried out one after the other: it reads only the last.
+    for id in ["designer", "marketing", "reviewer"] {
+        e.desk.request(&role(&a, id.into())).unwrap();
+    }
+    told(&a, "Your role is Reviewer now");
+    assert!(!text(&a).contains("Designer") && !text(&a).contains("Marketing"));
+    let me = whoami(&e, &a);
+    assert_eq!(me["role"], "Reviewer");
+    assert!(
+        me["rolePurpose"]
+            .as_str()
+            .unwrap()
+            .contains("check the work"),
+        "{me}"
+    );
+    assert!(e.desk.request(&role(&a, json!(7))).is_err());
+
+    let set = |t: &Term, role: &str| AgentOp::RoleSet {
+        terminal: t.arg(),
+        role: role.into(),
+    };
+    let said = e.op(Some(&boss), set(&a, "Designer")).unwrap_err();
+    assert_eq!(code(&said), "no_right", "{said}");
+    e.rights(&boss, RightsChange::Control { on: true });
+    for (op, want) in [
+        (set(&boss, "Designer"), "self_target"),
+        (set(&a, "Boss"), "not_found"),
+    ] {
+        let said = e.op(Some(&boss), op).unwrap_err();
+        assert_eq!(code(&said), want, "{said}");
+    }
+    let project = e.h.project("opened");
+    fs::write(project.join("agent.sh"), AGENT).unwrap();
+    let open = AgentOp::Open {
+        agent: "claude".into(),
+        project: project.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        shell: false,
+        skip_permissions: None,
+        in_project: None,
+        role: Some("researcher".into()),
+    };
+    let opened = e.op(Some(&boss), open).unwrap();
+    e.reapers.push(FakeReaper(project.join("pids.log")));
+    assert_eq!(opened["role"], "Researcher");
+    let list = e.op(Some(&boss), AgentOp::Terminals).unwrap().to_string();
+    assert!(
+        list.contains("Reviewer") && list.contains("Researcher"),
+        "{list}"
+    );
+
+    // It started with its role. What a person changes in the text of that reaches it.
+    let started = Term {
+        id: serde_json::from_value(opened["terminal"].clone()).unwrap(),
+        cwd: project,
+    };
+    started.show("claude-composer-idle");
+    let mut roles = Roles::default();
+    roles
+        .set("researcher", "Researcher", "You only read.", 4)
+        .unwrap();
+    let edited = json!({ "roles": roles });
+    e.desk.call("projects_merge", edited).unwrap();
+    told(&started, "Your role is Researcher now. You only read.");
+
+    // One that works gets a line later, and not about a role that it has no more by then.
+    let busy = e.open("claude");
+    for id in ["designer", "marketing"] {
+        e.desk.request(&role(&busy, id.into())).unwrap();
+        std::thread::sleep(ms(3500));
+    }
+    busy.show("claude-composer-idle");
+    told(&busy, "Your role is Marketing now");
+    assert!(!text(&busy).contains("Designer"));
+
+    // What a person writes about a role reaches who has it; of a deleted one nothing is left.
+    let b = e.ready();
+    e.op(Some(&boss), set(&b, "reviewer")).unwrap();
+    told(&b, "Your role is Reviewer now");
+    let c = e.ready();
+    let mut roles = Roles::default();
+    roles.set("own", "Judge", "You decide.", 5).unwrap();
+    let merge = |e: &mut Env, roles: &Roles| {
+        e.desk
+            .call("projects_merge", json!({ "roles": roles }))
+            .unwrap();
+    };
+    merge(&mut e, &roles);
+    e.desk.request(&role(&c, "own".into())).unwrap();
+    told(&c, "Your role is Judge now. You decide.");
+    roles.delete("own", 6).unwrap();
+    merge(&mut e, &roles);
+    assert_eq!(whoami(&e, &c)["role"], Value::Null);
+}
+
 // ── Open and relaunch ────────────────────────────────────────────────────
 
 fn argv(cwd: &Path) -> Vec<Vec<String>> {
@@ -1255,6 +1623,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
             who,
             AgentOp::Open {
                 in_project: None,
+                role: None,
                 agent: "claude".into(),
                 project: project.to_string_lossy().into_owned(),
                 params: params.iter().map(|s| s.to_string()).collect(),
@@ -1295,6 +1664,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
             None,
             AgentOp::Open {
                 in_project: None,
+                role: None,
                 agent: "shell".into(),
                 project: project.to_string_lossy().into_owned(),
                 params: vec![],
@@ -1382,6 +1752,7 @@ fn a_terminal_caller_cannot_replace_the_ottiri_mcp_server() {
     for (agent, bad) in cases {
         let open = AgentOp::Open {
             in_project: None,
+            role: None,
             agent: agent.into(),
             project: project.to_string_lossy().into_owned(),
             params: vec![bad.into()],
@@ -2203,7 +2574,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ("user", None),
     ];
     // tool → the answer per caller, in the order above; `*` marks a listed tool.
-    let want: [(&str, [&str; 5]); 25] = [
+    let want: [(&str, [&str; 5]); 26] = [
         ("ottiri_whoami", ["*ok", "*ok", "*ok", "*ok", "*ok"]),
         (
             "ottiri_rights",
@@ -2213,7 +2584,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
             "ottiri_request",
             ["*ok", "*ok", "*ok", "*ok", "not_a_terminal"],
         ),
-        ("ottiri_terminals", ["self", "*ok", "*ok", "*ok", "*ok"]),
+        ("ottiri_terminals", ["*self", "*ok", "*ok", "*ok", "*ok"]),
         (
             "ottiri_projects",
             ["no_right", "no_right", "no_right", "*ok", "*ok"],
@@ -2237,6 +2608,10 @@ fn listed_tools_are_the_ones_enforcement_allows() {
             ["no_right", "no_right", "no_right", "*ok", "*ok"],
         ),
         (
+            "ottiri_role_set",
+            ["no_right", "no_right", "no_right", "*ok", "*ok"],
+        ),
+        (
             "ottiri_close",
             ["no_right", "no_right", "no_right", "*ok", "*ok"],
         ),
@@ -2250,7 +2625,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ),
         (
             "ottiri_send",
-            ["unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
+            ["*unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
         ),
         (
             "ottiri_command",
@@ -2264,11 +2639,11 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ),
         (
             "ottiri_read",
-            ["unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
+            ["*unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
         ),
         (
             "ottiri_wait",
-            ["unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
+            ["*unknown_terminal", "*ok", "*ok", "*ok", "*ok"],
         ),
         (
             "ottiri_answer",
@@ -2363,6 +2738,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
                 ("ottiri_rights", _) => json!({"of": t}),
                 ("ottiri_project_edit", _) => json!({"action": "create", "name": "One"}),
                 ("ottiri_project_move", _) => json!({"terminal": t, "project": "none"}),
+                ("ottiri_role_set", _) => json!({"terminal": t, "role": "none"}),
                 ("ottiri_request", _) => json!({"right": "link", "targetHint": "the target"}),
                 ("ottiri_open", _) => json!({"agent": "claude", "project": not_a_dir}),
                 ("ottiri_close", _) => json!({"terminal": victim}),

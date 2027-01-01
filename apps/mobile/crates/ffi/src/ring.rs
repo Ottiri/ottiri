@@ -256,7 +256,7 @@ pub(crate) struct St {
     /// The Inbox's read marks (`reads.json`).
     pub(crate) reads: Reads,
     pub(crate) completion_reads: crate::store::CompletionReads,
-    /// The list of Projects and what each Host still has to get ([`crate::projects`]).
+    /// The lists of Projects and roles and what each Host still has to get ([`crate::projects`]).
     pub(crate) carrier: ottiri_protocol::projects::Carrier,
     /// The offered Startup Parameters per agent (`prefs.json`, [`crate::offered`]).
     pub(crate) offered: std::collections::BTreeMap<String, Vec<String>>,
@@ -434,7 +434,8 @@ impl Core {
         let reads = store.load_reads();
         let completion_reads = store.load_completion_reads();
         let offered = store.load_prefs().startup_parameters;
-        let carrier = ottiri_protocol::projects::Carrier::new(store.load_projects());
+        let carrier =
+            ottiri_protocol::projects::Carrier::new(store.load_projects(), store.load_roles());
         let ent_cache = store.load_entitlement();
         let push_dir = crate::push::files::PushDir::new(cfg.push_dir.clone());
         let push = crate::push::load(&store, &push_dir);
@@ -680,6 +681,7 @@ impl Core {
                 outcome: st.outcome.clone(),
                 offered_parameters: vec![],
                 projects: vec![],
+                roles: vec![],
             };
         };
         let head = chain.head();
@@ -768,6 +770,7 @@ impl Core {
             outcome: st.outcome.clone(),
             offered_parameters: crate::offered::views(&st.offered),
             projects,
+            roles: crate::roles::all(&st),
         }
     }
 
@@ -849,17 +852,18 @@ impl Core {
         }));
     }
 
-    /// Writes the list of Projects on the operation queue, like the read marks.
+    /// Writes the lists of Projects and roles on the operation queue, like the read marks.
     pub(crate) fn save_projects(&self) {
         drop(self.enqueue(|core| {
-            let list = {
+            let (list, roles) = {
                 let st = core.st();
                 if st.chain.is_none() {
                     return;
                 }
-                st.carrier.list().clone()
+                (st.carrier.list().clone(), st.carrier.roles().clone())
             };
             let _ = core.store.save_projects(&list);
+            let _ = core.store.save_roles(&roles);
         }));
     }
 

@@ -18,7 +18,7 @@ use ottiri_protocol::{
     msg::{AgentStatus, TerminalInfo},
 };
 use ottiri_terminal::place;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const CHANGED: &str = "Agent access changed meanwhile. Read it again before you decide.";
@@ -30,6 +30,9 @@ pub struct World<'a> {
     pub hosts: &'a [HostSnapshot],
     pub known: &'a [AvailableHost],
     pub titles: &'a HashMap<SessionKey, String>,
+    pub work: &'a crate::projects::World,
+    /// Hosts reached only over SSH: their own people say who works together there (ADR-0019).
+    pub apart: &'a HashSet<String>,
 }
 
 /// Words of an agent, a session or another Host, for a sentence that quotes them: they cannot
@@ -517,6 +520,64 @@ fn control_waits(report: &ControlStatus) -> Vec<String> {
     lines
 }
 
+/// What comes from the Project of a session while its agents communicate (docs/adr/0019).
+fn team(world: &World, key: &Key) -> Vec<Row> {
+    let of = |key: &Key, info: &TerminalInfo| world.work.of(&key.0, info);
+    let Some(id) = world.info(key).and_then(|info| of(key, info)) else {
+        return Vec::new();
+    };
+    if !world.work.list.talks(&id) {
+        return Vec::new();
+    }
+    let name = text(&world.work.name(&id));
+    let mut rows = vec![heading(
+        "THROUGH THE PROJECT",
+        &format!(
+            "The agents in “{name}” may message each other and read each other's conversations. \
+             The menu of the project turns this off."
+        ),
+    )];
+    let knows = |key: &Key| world.can(&key.0, &[cap::ROLES]);
+    if world.apart.contains(&key.0) {
+        rows[0].warning = "Not this one: its Host is not in your Ring.".into();
+        return rows;
+    }
+    if !knows(key) {
+        rows[0].warning = "Not this one: update its Host first.".into();
+        return rows;
+    }
+    for host in world.hosts {
+        for info in host.terminals.iter().flatten() {
+            let other = (host.status.host.clone(), info.terminal);
+            let ended = info.exit_code.is_some() || info.agent_status == Some(AgentStatus::Ended);
+            let agent = info.spec.direct_agent();
+            if other == *key || ended || agent.is_none() || of(&other, info).as_ref() != Some(&id) {
+                continue;
+            }
+            let old = match world.apart.contains(&other.0) {
+                true => Some("Its Host is not in your Ring"),
+                false => (!knows(&other)).then_some("Update its Host first"),
+            };
+            let pi = (agent == Some("pi")).then_some("Cannot receive messages yet");
+            let role = world.work.role(info);
+            let role = role.map(|it| format!("{} · ", text(&it.name)));
+            rows.push(Row {
+                id: format!("team {} {}", other.0, other.1),
+                title: world.title(&other),
+                detail: format!("{}{}", role.unwrap_or_default(), world.detail(&other)),
+                warning: world
+                    .blocked(key, &other)
+                    .or(old)
+                    .or(pi)
+                    .unwrap_or_default()
+                    .into(),
+                ..Default::default()
+            });
+        }
+    }
+    rows
+}
+
 /// Everything about one session.
 pub fn rows(
     world: &World,
@@ -554,6 +615,7 @@ pub fn rows(
         first: "Add Link…",
         ..Default::default()
     });
+    rows.extend(team(world, key));
     let links = inbound(world, key);
     if !links.is_empty() {
         rows.push(heading(
@@ -1112,6 +1174,8 @@ mod tests {
             hosts,
             known: &known(),
             titles: &HashMap::new(),
+            work: &Default::default(),
+            apart: &HashSet::new(),
         })
     }
 
@@ -1121,6 +1185,67 @@ mod tests {
             at["host"] = ring_key(host).into();
         }
         json!({end: at, "answerPrompts": answers, "by": {"kind": "desktop"}, "rev": rev})
+    }
+
+    /// The agents of a Project whose switch is on are listed, here and on other Hosts, and nobody
+    /// else. Nothing there can be pressed: the switch is the Project's.
+    #[test]
+    fn what_comes_from_the_project_is_listed() {
+        let (mine, theirs) = (json!({}), json!({}));
+        let mut hosts = vec![
+            host(
+                LOCAL_HOST_ID,
+                &[(1, mine.clone()), (3, mine.clone()), (4, mine)],
+            ),
+            host("r_there", &[(2, theirs)]),
+        ];
+        let meta = |hosts: &mut Vec<HostSnapshot>, at: usize, n: usize, key: &str, id: &str| {
+            let info = &mut hosts[at].terminals.as_mut().unwrap()[n];
+            info.meta.insert(key.into(), id.into());
+        };
+        for (at, n, id) in [(0, 0, "one"), (0, 1, "one"), (0, 2, "two"), (1, 0, "one")] {
+            meta(&mut hosts, at, n, "project", id);
+        }
+        meta(&mut hosts, 0, 1, "role", "reviewer");
+        for host in &mut hosts {
+            let can = &mut host.status.daemon_capabilities;
+            can.extend([cap::PROJECTS, cap::ROLES].map(str::to_owned));
+        }
+        let knows = hosts.iter().map(|it| it.status.host.clone()).collect();
+        let mut list = ottiri_protocol::projects::Projects::default();
+        list.create("one", "River", 1).unwrap();
+        list.create("two", "Lake", 1).unwrap();
+        let listed = |hosts: &[HostSnapshot], list: &ottiri_protocol::projects::Projects| {
+            let both = (list.clone(), Default::default());
+            let work = crate::projects::World::new(both, hosts, &knows);
+            let world = World {
+                hosts,
+                known: &known(),
+                titles: &HashMap::new(),
+                work: &work,
+                apart: &HashSet::new(),
+            };
+            let rows = team(&world, &(LOCAL_HOST_ID.into(), Uuid::from_u128(1)));
+            assert!(
+                rows.iter()
+                    .all(|row| (row.first, row.second) == ("", "") && row.check.is_empty())
+            );
+            rows
+        };
+        assert_eq!(listed(&hosts, &list), []);
+        list.set_talk("one", true, 2).unwrap();
+        let rows = listed(&hosts, &list);
+        assert!(rows[0].detail.contains("River"));
+        let titles: Vec<_> = rows[1..].iter().map(|it| it.title.as_str()).collect();
+        assert_eq!(titles, ["session 3", "session 2"]);
+        assert!(rows[1].detail.starts_with("Reviewer · "));
+        assert!(rows.iter().all(|row| row.warning.is_empty()), "{rows:?}");
+        // An older Host takes no part.
+        hosts[1]
+            .status
+            .daemon_capabilities
+            .retain(|it| it != cap::ROLES);
+        assert!(!listed(&hosts, &list)[2].warning.is_empty());
     }
 
     fn wish(press: Result<Press, String>) -> Wish {

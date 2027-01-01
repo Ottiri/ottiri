@@ -18,6 +18,7 @@
 //! takes the registry lock while holding the read side.
 
 use super::registry::Registry;
+use super::rights_caller::same_team;
 use super::terminal::Terminal;
 use ottiri_protocol::agent_control::TerminalRef;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,8 +88,8 @@ pub(crate) enum Sender {
     Local(Uuid, u64),
     /// A Terminal on another Host: its Link in the target's record, or its Control
     /// across Hosts in this Host's record, at each write, while the session its request came
-    /// on lives.
-    Peer(TerminalRef, super::peer_serve::PeerSession),
+    /// on lives. Or its team, when it is the target's too.
+    Peer(TerminalRef, super::peer_serve::PeerSession, Option<String>),
 }
 
 /// The records a [`WriteCheck`] is checked against, resolved under the registry lock.
@@ -107,7 +108,7 @@ impl WriteCheck {
     /// that session is cut (its message is refused, never typed). Other senders: `Ok(None)`.
     pub fn enter_session(&self) -> Result<Option<super::peer_serve::GateEntry<'_>>, ()> {
         match &self.sender {
-            Sender::Peer(_, s) => s.0.enter().map(Some).ok_or(()),
+            Sender::Peer(_, s, _) => s.0.enter().map(Some).ok_or(()),
             _ => Ok(None),
         }
     }
@@ -121,17 +122,22 @@ impl WriteCheck {
                 _ => None,
             },
             peer_control: match &self.sender {
-                Sender::Peer(holder, _) => reg.peer.active(holder).is_some(),
+                Sender::Peer(holder, ..) => reg.peer.active(holder).is_some(),
                 _ => false,
             },
             peer_member: match &self.sender {
-                Sender::Peer(holder, _) => {
+                Sender::Peer(holder, ..) => {
                     holder.host.as_deref().is_some_and(|h| reg.peer.member(h))
                 }
                 _ => false,
             },
             epoch: fence.epoch(),
         }
+    }
+
+    /// A team sends messages, never commands (ADR-0019).
+    fn by_team(&self, team: Option<String>, on: &Terminal) -> bool {
+        self.between.is_none() && same_team(team, on)
     }
 
     /// Whether a write to `on` may happen now, with the fence's read side held and `r` its
@@ -153,7 +159,7 @@ impl WriteCheck {
         let (sender_id, sender_run) = match &self.sender {
             Sender::User => return Ok(true),
             Sender::Local(id, run) => (*id, *run),
-            Sender::Peer(holder, session) => {
+            Sender::Peer(holder, session, team) => {
                 if session.0.is_cut() || !r.peer_member {
                     return Ok(false);
                 }
@@ -161,7 +167,7 @@ impl WriteCheck {
                 return Ok(match link {
                     Some(l) if l.answer_prompts => true,
                     Some(_) if !self.answer => true,
-                    _ => !self.answer && r.peer_control,
+                    _ => !self.answer && (r.peer_control || self.by_team(team.clone(), on)),
                 });
             }
         };
@@ -179,7 +185,7 @@ impl WriteCheck {
         Ok(match link {
             Some(l) if l.answer_prompts => true,
             Some(_) if !self.answer => true,
-            _ => !self.answer && sender.rights().control,
+            _ => !self.answer && (sender.rights().control || self.by_team(sender.team(), on)),
         })
     }
 }

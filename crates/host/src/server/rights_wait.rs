@@ -386,13 +386,15 @@ fn still_may(caller: &Caller, t: &Terminal) -> bool {
                 && (caller
                     .peer_ref()
                     .is_some_and(|h| t.rights().inbound_from(&h).is_some())
-                    || control.is_some())
+                    || control.is_some()
+                    || caller.in_team_with(t))
         }
         Caller::Terminal { t: me, .. } => {
             t.rights()
                 .inbound_from(&ottiri_protocol::agent_control::TerminalRef::local(me.id))
                 .is_some()
                 || me.rights().control
+                || caller.in_team_with(t)
         }
     }
 }

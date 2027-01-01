@@ -1,6 +1,6 @@
 //! Projects across Hosts from the phone, against in-process Daemons with real repositories: one
 //! repository is one Project wherever it is, what a person changes on the phone reaches every
-//! Host, and an older Host is shown by folder.
+//! Host, and an older Host is shown by folder. The roles of agents travel with them.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 mod common;
@@ -9,6 +9,7 @@ use common::*;
 use ottiri_ffi::{FfiError, HostSession, HostView, RingSnapshot, TerminalView};
 use ottiri_protocol::msg::{ClientMsg, TerminalInfo};
 use ottiri_protocol::projects::{chosen, folder_id, Held};
+use ottiri_protocol::roles::{self, Roles};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -72,15 +73,19 @@ fn choice(list: &[TerminalInfo], id: &str) -> Option<String> {
     chosen(&t.meta).map(str::to_owned)
 }
 
-/// The Host's own list says `name` for `project`; `None`: nothing about it.
-fn wait_host_name(desk: &mut Desk, project: &str, name: Option<&str>) {
+fn held(desk: &mut Desk) -> Held {
     let ask = ClientMsg::Call {
         method: "projects_get".into(),
         params: json!({}),
     };
+    serde_json::from_value(desk.request(&ask).unwrap()).unwrap()
+}
+
+/// The Host's own list says `name` for `project`; `None`: nothing about it.
+fn wait_host_name(desk: &mut Desk, project: &str, name: Option<&str>) {
     let until = std::time::Instant::now() + T;
     loop {
-        let held: Held = serde_json::from_value(desk.request(&ask).unwrap()).unwrap();
+        let held = held(desk);
         let mut entries = held.list.entries().filter(|(id, _)| *id == project);
         if entries.next().and_then(|(_, it)| it.name.as_deref()) == name {
             return;
@@ -88,6 +93,23 @@ fn wait_host_name(desk: &mut Desk, project: &str, name: Option<&str>) {
         assert!(std::time::Instant::now() < until, "{:?}", held.list);
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// A person makes role `id` on the Desktop of this Host.
+fn make_role(desk: &mut Desk, id: &str, name: &str) {
+    let mut roles = Roles::default();
+    roles.set(id, name, "You try it out.", 5).unwrap();
+    let call = ClientMsg::Call {
+        method: "projects_merge".into(),
+        params: json!({ "roles": roles }),
+    };
+    desk.request(&call).unwrap();
+}
+
+fn wait_role(phone: &Phone, what: &str, id: &str, role: Option<(&str, &str)>) {
+    phone.rec.wait(what, |s| {
+        terminal(s, id).is_some_and(|(_, t)| t.role.as_deref().zip(t.role_name.as_deref()) == role)
+    });
 }
 
 #[test]
@@ -165,19 +187,24 @@ fn what_was_changed_while_a_host_was_offline_reaches_it_later() {
         choice(l, &id).as_deref() == Some(&project)
     });
     wait_host_name(&mut desk, &project, Some("Launch"));
-    // Its last change is written before the app is gone.
-    wait_until("the list is kept", T, || {
-        std::fs::read_to_string(phone.path("projects.json"))
-            .is_ok_and(|text| text.contains("Launch"))
-    });
+    make_role(&mut desk, "tester", "Tester");
+    // The last changes are written before the app is gone.
+    for (file, name) in [("projects.json", "Launch"), ("roles.json", "Tester")] {
+        wait_until("the list is kept", T, || {
+            std::fs::read_to_string(phone.path(file)).is_ok_and(|text| text.contains(name))
+        });
+    }
     let phone = phone.restart(|_| {});
     second.srv.shutdown();
     w.start_daemon();
     phone.connect();
     wait_host_name(&mut w.desk(), &project, Some("Launch"));
+    let role = held(&mut w.desk()).roles.get("tester");
+    assert_eq!(role.map(|it| it.name).as_deref(), Some("Tester"));
     // It belongs to the Ring.
     block_on(phone.h.forget()).unwrap();
     assert!(!phone.path("projects.json").exists());
+    assert!(!phone.path("roles.json").exists());
     assert_eq!(phone.h.create_project("x".into()), Err(FfiError::NotPaired));
 }
 
@@ -265,6 +292,7 @@ fn a_new_chat_has_a_choice_only_when_a_person_made_one() {
             "go".into(),
             "relay".into(),
             chosen.clone(),
+            None,
         ))
         .unwrap();
         let list = desk.wait_terminals("started", |l| {
@@ -279,4 +307,75 @@ fn a_new_chat_has_a_choice_only_when_a_person_made_one() {
         wait_project(&phone, "shown", &id, shown);
     }
     wait_host_name(&mut desk, &project, Some("Launch"));
+}
+
+#[test]
+fn a_role_reaches_its_host_and_comes_back_and_an_older_host_is_never_sent_one() {
+    let w = World::new();
+    let older = w.second_host(Some(Arc::new(|c| {
+        c.hide_capabilities = vec![ottiri_protocol::cap::ROLES.into()];
+    })));
+    let web = w.home.project("web");
+    history(&w.home, &web);
+    let (mut desk, mut old) = (w.desk(), Desk::new(&older.srv));
+    let id = desk.open_agent(&web, "chat");
+    let elsewhere = old.open_agent(&older.home.project("web"), "chat");
+    make_role(&mut desk, "tester", "Tester");
+    let phone = paired(&w);
+    let s = phone.rec.wait("both, and the role", |s| {
+        let ready = |id: &str| {
+            terminal(s, id).is_some_and(|(h, _)| h.session == HostSession::Ready && !h.stale)
+        };
+        ready(&id) && ready(&elsewhere) && s.roles.iter().any(|it| it.id == "tester")
+    });
+    let names: Vec<_> = s.roles.iter().map(|it| &it.name[..]).collect();
+    assert_eq!(
+        (names.len(), names[0], names[5]),
+        (6, "Programmer", "Tester")
+    );
+    let host = |id: &str| terminal(&s, id).unwrap().0;
+    let features = [&id, &elsewhere].map(|id| host(id).features.unwrap().roles);
+    assert_eq!(features, [true, false]);
+
+    let give = |id: &str, role: &str| {
+        let h = host(id);
+        let (key, epoch) = (h.member.sign_key, h.session_epoch);
+        block_on(phone.h.set_role(key, id.into(), role.into(), epoch))
+    };
+    let at_host = |list: &[TerminalInfo], id: &str| {
+        let t = list.iter().find(|t| t.terminal.to_string() == id)?;
+        roles::chosen(&t.meta).map(str::to_owned)
+    };
+    give(&id, "tester").unwrap();
+    desk.wait_terminals("given", |l| at_host(l, &id).as_deref() == Some("tester"));
+    wait_role(&phone, "given", &id, Some(("tester", "Tester")));
+    give(&id, "").unwrap();
+    desk.wait_terminals("taken", |l| at_host(l, &id).is_none());
+    wait_role(&phone, "taken", &id, None);
+    assert!(give(&id, "nobody").is_err());
+
+    let start = |host: &HostView, folder: &Path| {
+        block_on(phone.h.start_chat(
+            host.member.sign_key.clone(),
+            folder.to_string_lossy().into_owned(),
+            "claude".into(),
+            "go".into(),
+            "web".into(),
+            None,
+            Some("reviewer".into()),
+        ))
+    };
+    let new = start(&host(&id), &web).unwrap();
+    wait_role(&phone, "started", &new, Some(("reviewer", "Reviewer")));
+
+    let unsupported = FfiError::Unsupported {
+        capability: "roles".into(),
+    };
+    assert_eq!(give(&elsewhere, "tester"), Err(unsupported.clone()));
+    let refused = start(&host(&elsewhere), &older.home.project("web"));
+    assert_eq!(refused, Err(unsupported));
+    // It gets the Projects all the same.
+    let project = phone.h.create_project("Launch".into()).unwrap();
+    wait_host_name(&mut old, &project, Some("Launch"));
+    assert!(held(&mut old).roles.is_empty());
 }

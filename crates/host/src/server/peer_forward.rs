@@ -119,6 +119,7 @@ pub(crate) fn remote(d: &Daemon, op: AgentOp) -> Result<Route, AgentError> {
         AgentOp::Close { terminal }
         | AgentOp::Name { terminal, .. }
         | AgentOp::ProjectMove { terminal, .. }
+        | AgentOp::RoleSet { terminal, .. }
         | AgentOp::Relaunch { terminal, .. } => split(d, terminal)?,
         _ => None,
     };
@@ -139,6 +140,7 @@ fn named(op: &AgentOp) -> Option<&str> {
         AgentOp::Close { terminal }
         | AgentOp::Name { terminal, .. }
         | AgentOp::ProjectMove { terminal, .. }
+        | AgentOp::RoleSet { terminal, .. }
         | AgentOp::Relaunch { terminal, .. } => Some(&terminal.terminal),
         _ => None,
     }
@@ -165,6 +167,7 @@ fn peer_caller(caller: &Caller) -> Result<Option<PeerCaller>, AgentError> {
                 name: tab_name(&info.meta),
                 agent: info.spec.agent.clone(),
                 generation: None,
+                team: t.team(),
             }))
         }
         Caller::Peer { .. } => Err(err(
@@ -191,7 +194,7 @@ pub(crate) fn forward(
         _ => FORWARD_TIMEOUT,
     };
     let target = named(&op).map(str::to_string);
-    let command = matches!(op, AgentOp::Command { .. });
+    let newer = matches!(op, AgentOp::Command { .. } | AgentOp::RoleSet { .. });
     let msg = ClientMsg::PeerOp {
         caller: pc,
         write: None,
@@ -214,9 +217,7 @@ pub(crate) fn forward(
                 e.message = format!("{}; call wait again with resume", e.message);
             }
             // An older Host does not know the operation.
-            if command
-                && e.code == ErrorCode::BadRequest
-                && e.message.starts_with("invalid peer.op")
+            if newer && e.code == ErrorCode::BadRequest && e.message.starts_with("invalid peer.op")
             {
                 e = err(
                     ErrorCode::HostNeedsUpdate,
@@ -434,6 +435,7 @@ pub(crate) fn ring_projects(
     ProjectList {
         projects,
         named,
+        roles: d.projects.roles(),
         hosts,
     }
 }

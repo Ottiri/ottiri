@@ -18,8 +18,9 @@ use ottiri_core::agent_status::{AgentStatus, HookAgent, TerminalHooks, Tracker};
 use ottiri_core::background::Watch;
 use ottiri_core::launch::{relaunch_spec, LaunchSpec, RelaunchChange};
 use ottiri_core::prompt::{
-    claude_refused_on, codex_nothing_typed_on, composer_empty_on, composer_images_on, composer_on,
-    composer_text_on, extract_styled, is_windows_path, screen_tail, start_question_on, ScreenModel,
+    claude_refused_on, codex_nothing_typed_on, composer_empty_on, composer_images_on,
+    composer_missing_on, composer_on, composer_text_on, extract_styled, is_windows_path,
+    screen_tail, start_question_on, ScreenModel,
 };
 use ottiri_core::terminal::state::{Leader, PersistedTerminal, ProcIdentity};
 use ottiri_protocol::agent_control::TerminalRights;
@@ -28,6 +29,7 @@ use ottiri_protocol::msg::{
     TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
     SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
+use ottiri_protocol::projects::{Started, STARTED};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -86,6 +88,10 @@ struct Record {
     /// Its rights (ADR-0012). Changed only under the registry lock (`super::rights`), and
     /// handed to a Relaunch's replacement under the lock that lists it.
     rights: TerminalRights,
+    /// The Project whose agents it works together with now (ADR-0019). Not saved: it follows.
+    team: Option<String>,
+    /// What its agent knows about its role. Not saved: one that starts again is introduced again.
+    told: super::team_notes::Told,
     /// Bumped whenever the spec names another agent session (not saved): a read cursor of
     /// an earlier session is never taken again, also after a switch back.
     session_gen: u64,
@@ -274,8 +280,9 @@ pub(crate) enum WaitReason {
     NoScreen,
     /// The agent has bracketed paste off.
     NoBracketedPaste,
-    /// The screen does not end with a composer the recogniser knows (`composer_on`).
-    NoComposer,
+    /// The screen does not end with a composer the recogniser knows (`composer_on`), and
+    /// what it lacks (`composer_missing_on`).
+    NoComposer(&'static str),
     /// The composer is recognised and holds something (a draft, a leftover paste), or a
     /// character's start is held back.
     Draft,
@@ -290,7 +297,7 @@ impl WaitReason {
             WaitReason::Ended => "ended",
             WaitReason::NoScreen => "no-screen",
             WaitReason::NoBracketedPaste => "no-bracketed-paste",
-            WaitReason::NoComposer => "no-composer",
+            WaitReason::NoComposer(_) => "no-composer",
             WaitReason::Draft => "composer-not-empty",
         }
     }
@@ -1559,6 +1566,8 @@ pub(crate) fn spawn_with(
             replacement: None,
             close_intent: false,
             rights: TerminalRights::default(),
+            team: None,
+            told: Default::default(),
             session_gen: 0,
         }),
         io: Mutex::new(TermIo {
@@ -2376,7 +2385,8 @@ impl Terminal {
             return Some(WaitReason::NoBracketedPaste);
         }
         if !composer_on(s.agent, &s.model) {
-            return Some(WaitReason::NoComposer);
+            let lacks = composer_missing_on(s.agent, &s.model);
+            return Some(WaitReason::NoComposer(lacks));
         }
         None
     }
@@ -3339,6 +3349,35 @@ impl Terminal {
         })
     }
 
+    /// The current launch spec and the metadata.
+    pub fn record(&self) -> (LaunchSpec, Map<String, Value>) {
+        let r = self.record.lock().unwrap();
+        (r.spec.clone(), r.meta.clone())
+    }
+
+    /// Keep what its folder was when it started, if it is in that folder and keeps nothing yet.
+    pub fn keep_start(&self, started: &Started) -> bool {
+        let mut r = self.record.lock().unwrap();
+        let new = r.spec.cwd == started.folder && Started::of(&r.meta, &r.spec.cwd).is_none();
+        if let Some(it) = serde_json::to_value(started).ok().filter(|_| new) {
+            r.meta.insert(STARTED.into(), it);
+        }
+        new
+    }
+
+    /// The Project whose agents it works together with ([`super::projects::Store::teams`]).
+    pub fn team(&self) -> Option<String> {
+        self.record.lock().unwrap().team.clone()
+    }
+
+    pub fn told<T>(&self, what: impl FnOnce(&mut super::team_notes::Told) -> T) -> T {
+        what(&mut self.record.lock().unwrap().told)
+    }
+
+    pub fn set_team(&self, team: Option<String>) {
+        self.record.lock().unwrap().team = team;
+    }
+
     /// The current launch spec.
     pub fn spec(&self) -> LaunchSpec {
         self.record.lock().unwrap().spec.clone()
@@ -4290,6 +4329,8 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
             replacement: None,
             close_intent: false,
             rights: p.rights,
+            team: None,
+            told: Default::default(),
             session_gen: 0,
         }),
         io: Mutex::new(TermIo {

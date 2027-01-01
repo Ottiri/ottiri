@@ -1,15 +1,17 @@
 //! This Host's list of Projects and the repositories of its folders ([`ottiri_protocol::projects`],
 //! ADR-0018).
 
-use super::registry::{now_ms, Daemon};
+use super::registry::{now_ms, Daemon, Registry};
 use super::rights_caller::Caller;
-use super::role::Role;
+use super::role::Role as Peer;
+use super::team_notes::changed;
 use super::terminal::Terminal;
 use ottiri_protocol::agent_control::{
     AgentError, ChosenProject, ErrorCode, NamedProject, ProjectAction,
 };
 use ottiri_protocol::msg::TerminalInfo;
-use ottiri_protocol::projects::{self, chosen, Held, Place, Projects, FOLDERS_MAX};
+use ottiri_protocol::projects::{self, chosen, Held, Place, Projects, Started, FOLDERS_MAX};
+use ottiri_protocol::roles::{self, Role, Roles};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -21,22 +23,24 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(crate) const CALLS: &[&str] = &["projects_get", "projects_merge", "projects_at"];
-/// A folder can become a repository, and a repository can get another remote.
-const LOOK_AGAIN: Duration = Duration::from_secs(60);
 /// A folder can be on a disk that does not answer.
 const GIT_TIME: Duration = Duration::from_secs(5);
+/// Then it is asked again.
+const SILENT: Duration = Duration::from_secs(60);
 
-struct Seen {
-    place: Option<Place>,
-    at: Instant,
-}
+/// Git gave no answer at all: not the same as no repository.
+#[derive(Debug, PartialEq)]
+struct Silent;
 
 #[derive(Default)]
 struct State {
     list: Projects,
-    /// Of `list`; none while it is empty.
+    roles: Roles,
+    /// Of both; none while they are empty.
     digest: Option<String>,
-    places: HashMap<String, Seen>,
+    places: HashMap<String, Option<Place>>,
+    /// Folders whose git did not answer, and when.
+    silent: HashMap<String, Instant>,
     wanted: BTreeSet<String>,
     looking: bool,
 }
@@ -51,21 +55,12 @@ pub(crate) struct Store {
 
 impl Store {
     pub fn open(file: PathBuf) -> std::io::Result<Self> {
-        let mut state = State::default();
-        match std::fs::read(&file) {
-            Ok(text) => match serde_json::from_slice::<Projects>(&text) {
-                Ok(list) => state.list = Projects::restored(list),
-                Err(error) => {
-                    let aside = file.with_extension("json.unreadable");
-                    crate::log!("WARN", "projects.json cannot be read, moved aside: {error}");
-                    std::fs::rename(&file, aside)?;
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            // It would be replaced by an empty one.
-            Err(error) => return Err(error),
-        }
-        state.digest = digest(&state.list);
+        let mut state = State {
+            list: Projects::restored(read(&file)?),
+            roles: Roles::restored(read(&roles_file(&file))?),
+            ..Default::default()
+        };
+        state.digest = digest(&state.list, &state.roles);
         Ok(Self {
             file,
             saving: Mutex::default(),
@@ -78,38 +73,52 @@ impl Store {
         *self.daemon.lock().unwrap_or_else(|e| e.into_inner()) = daemon;
     }
 
+    fn daemon(&self) -> Weak<Daemon> {
+        self.daemon
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn held(&self) -> Held {
-        let list = self.lock().list.clone();
+        let state = self.lock();
         Held {
-            digest: list.digest(),
-            list,
+            digest: state.list.digest_with(&state.roles),
+            list: state.list.clone(),
+            roles: state.roles.clone(),
         }
     }
 
-    /// What `info` says about Projects. A folder that was not looked at for a while is looked at
-    /// on another thread, which then tells everyone.
+    /// What `info` says about Projects.
     pub fn tell(&self, info: &mut TerminalInfo) {
         let folder = &info.spec.cwd;
         let mut state = self.lock();
         info.projects.clone_from(&state.digest);
-        let seen = state.places.get(folder);
-        info.place = seen.and_then(|it| it.place.clone());
-        if seen.is_some_and(|it| it.at.elapsed() < LOOK_AGAIN) {
+        info.place = match Started::of(&info.meta, folder) {
+            Some(started) => started.place,
+            None => {
+                self.want(&mut state, folder);
+                state.places.get(folder).cloned().flatten()
+            }
+        };
+    }
+
+    /// Look at the folder of a Terminal that just started, on another thread, which then tells
+    /// everyone.
+    fn want(&self, state: &mut State, folder: &str) {
+        let silent = state.silent.get(folder);
+        if silent.is_some_and(|it| it.elapsed() < SILENT) {
             return;
         }
-        state.wanted.insert(folder.clone());
+        state.wanted.insert(folder.to_owned());
         if state.looking {
             return;
         }
-        let daemon = self
-            .daemon
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let daemon = self.daemon();
         let look = move || {
             if let Some(d) = daemon.upgrade() {
                 d.projects.look(&d);
@@ -134,13 +143,13 @@ impl Store {
                     }
                 }
             };
-            let place = place(&folder);
-            let at = Instant::now();
-            let seen = Seen { place, at };
-            let mut state = self.lock();
-            let before = state.places.get(&folder).map(|it| &it.place);
-            news |= before != Some(&seen.place) && (before.is_some() || seen.place.is_some());
-            state.places.insert(folder, seen);
+            let Ok(place) = look_up(&folder) else {
+                self.lock().silent.insert(folder, Instant::now());
+                continue;
+            };
+            let before = self.lock().places.insert(folder.clone(), place.clone());
+            news |= before.as_ref() != Some(&place) && (before.is_some() || place.is_some());
+            news |= keep(d, Started { folder, place });
         }
         if news {
             super::artifacts::changed(d);
@@ -149,15 +158,19 @@ impl Store {
             let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
             reg.terminals.values().map(|it| it.spec().cwd).collect()
         };
-        self.lock()
-            .places
-            .retain(|folder, _| listed.contains(folder));
+        let mut state = self.lock();
+        state.places.retain(|folder, _| listed.contains(folder));
+        state.silent.retain(|folder, _| listed.contains(folder));
     }
 
-    /// The place of a folder now, for one that is asked about directly.
-    fn place(&self, folder: &str) -> Option<Place> {
-        let known = self.lock().places.get(folder).map(|it| it.place.clone());
-        known.unwrap_or_else(|| place(folder))
+    fn place_of(&self, t: &TerminalInfo) -> Option<Place> {
+        match Started::of(&t.meta, &t.spec.cwd) {
+            Some(started) => started.place,
+            None => {
+                let known = self.lock().places.get(&t.spec.cwd).cloned();
+                known.unwrap_or_else(|| look_up(&t.spec.cwd).ok().flatten())
+            }
+        }
     }
 
     /// Change the list, keep it and tell everyone.
@@ -166,27 +179,117 @@ impl Store {
         d: &Daemon,
         what: impl FnOnce(&mut Projects) -> Result<T, &'static str>,
     ) -> Result<T, String> {
+        self.change_both(d, |list, _| what(list))
+    }
+
+    fn change_both<T>(
+        &self,
+        d: &Daemon,
+        what: impl FnOnce(&mut Projects, &mut Roles) -> Result<T, &'static str>,
+    ) -> Result<T, String> {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let mut list = self.lock().list.clone();
-        let done = what(&mut list)?;
-        if list == self.lock().list {
+        let (mut list, mut roles) = {
+            let state = self.lock();
+            (state.list.clone(), state.roles.clone())
+        };
+        let (old, before) = (list.clone(), roles.clone());
+        let done = what(&mut list, &mut roles)?;
+        if (&list, &roles) == (&old, &before) {
             return Ok(done);
         }
-        let text = serde_json::to_vec(&list).map_err(|e| e.to_string())?;
-        super::ring::write_private(&self.file, &text)
-            .map_err(|e| format!("cannot save the list of projects: {e}"))?;
+        if list != old {
+            write(&self.file, &list)?;
+        }
+        if roles != before {
+            write(&roles_file(&self.file), &roles)?;
+        }
         {
             let mut state = self.lock();
-            (state.digest, state.list) = (digest(&list), list);
+            state.digest = digest(&list, &roles);
+            (state.list, state.roles) = (list, roles);
         }
+        self.teams(d, &d.reg.lock().unwrap_or_else(|e| e.into_inner()));
         super::artifacts::changed(d);
         Ok(done)
+    }
+
+    /// Tell each Terminal with whom it works together: the Project it is in, while the switch of
+    /// that is on (ADR-0019). Nothing that the old answer allowed is written after this.
+    pub fn teams(&self, d: &Daemon, reg: &Registry) {
+        let mut state = self.lock();
+        for t in reg.terminals.values() {
+            // At once, also while no window is open: later its agent can have changed the folder.
+            let (spec, meta) = t.record();
+            if super::rights::is_agent(&spec) && Started::of(&meta, &spec.cwd).is_none() {
+                self.want(&mut state, &spec.cwd);
+            }
+        }
+        let team = |t: &Terminal| {
+            let (spec, meta) = t.record();
+            let started = Started::of(&meta, &spec.cwd);
+            // What the folder is now says nothing: an agent can have changed it.
+            if !super::rights::is_agent(&spec) || started.is_none() && chosen(&meta).is_none() {
+                return None;
+            }
+            let place = started.and_then(|it| it.place);
+            let id = state.list.of(&meta, &spec.cwd, place.as_ref())?;
+            state.list.talks(id).then(|| id.to_owned())
+        };
+        for t in reg.terminals.values() {
+            let (spec, meta) = t.record();
+            let role = state.roles.of(&meta);
+            if super::rights::is_agent(&spec) && t.told(|told| changed(told, &role)) {
+                super::team_notes::tell(self.daemon(), t.id, t.run);
+            }
+        }
+        let all = reg.terminals.values().map(|t| (t, team(t)));
+        let moved: Vec<_> = all.filter(|(t, team)| t.team() != *team).collect();
+        drop(state);
+        if !moved.is_empty() {
+            let _fence = d.agent_ops.fence.change();
+            moved.into_iter().for_each(|(t, team)| t.set_team(team));
+        }
+    }
+
+    pub fn role(&self, t: &Terminal) -> Option<Role> {
+        self.lock().roles.of(&t.record().1)
+    }
+
+    pub fn roles(&self) -> Vec<Role> {
+        self.lock().roles.all()
+    }
+
+    /// The role that an agent names by its name or id; `none` is none.
+    pub fn role_named(&self, text: &str) -> Result<Option<Role>, AgentError> {
+        let text = text.trim();
+        if text.is_empty() || text.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        let all = self.roles();
+        let id = all.iter().position(|it| it.id == text);
+        let mut same =
+            (0..all.len()).filter(|at| all[*at].name.to_lowercase() == text.to_lowercase());
+        match id.or(same.next()) {
+            Some(at) => Ok(Some(all[at].clone())),
+            None => {
+                let names: Vec<_> = all.into_iter().map(|it| it.name).collect();
+                let why = format!("there is no role {text:?}; there are: {}", names.join(", "));
+                Err(AgentError::new(ErrorCode::NotFound, why))
+            }
+        }
+    }
+
+    /// The team that a Terminal of another Host says it is in, as this Host has it.
+    pub fn team(&self, id: &str) -> Option<String> {
+        let state = self.lock();
+        let id = state.list.end(id);
+        state.list.talks(id).then(|| id.to_owned())
     }
 
     /// The id and the name of the Project of a Terminal.
     fn of(&self, t: &Terminal) -> Option<(String, String)> {
         let info = t.info();
-        let place = self.place(&info.spec.cwd);
+        let place = self.place_of(&info);
         let state = self.lock();
         let id = state.list.of(&info.meta, &info.spec.cwd, place.as_ref())?;
         let name = name(&state, id, place.as_ref());
@@ -272,7 +375,7 @@ impl Store {
             let mut news = chosen.known.only([chosen.id.as_str()]);
             let known: Vec<_> = list.entries().map(|(id, _)| id.to_owned()).collect();
             news.leave_out(&known);
-            list.merge(&news, now_ms());
+            list.merge(&news.silent(), now_ms());
             Ok(())
         })
     }
@@ -287,7 +390,7 @@ impl Store {
     ) -> Result<NamedProject, AgentError> {
         const OWN: &str = "this would move you to another project; ask the user to do it";
         let me = caller.terminal().map(|t| t.info());
-        let place = me.as_ref().and_then(|me| self.place(&me.spec.cwd));
+        let place = me.as_ref().and_then(|me| self.place_of(me));
         let mine = |list: &Projects| {
             let me = me.as_ref()?;
             let id = list.of(&me.meta, &me.spec.cwd, place.as_ref());
@@ -335,7 +438,7 @@ impl Store {
                     let why = format!("{folder} is not a folder (give the whole path)");
                     return Err(AgentError::new(ErrorCode::NotADirectory, why));
                 }
-                let part = part(&folder, self.place(&folder).as_ref());
+                let part = part(&folder, look_up(&folder).ok().flatten().as_ref());
                 change(&|list| list.join(&part, &into, now)).map(|()| into)
             }
             ProjectAction::Separate { part } => {
@@ -362,6 +465,33 @@ impl Store {
     }
 }
 
+/// The Terminals in this folder that did not keep what it was at their start do so now. Whether
+/// there was one.
+fn keep(d: &Daemon, started: Started) -> bool {
+    let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
+    let all = reg.terminals.values();
+    let kept: Vec<_> = all.filter(|t| t.keep_start(&started)).collect();
+    if kept.is_empty() {
+        return false;
+    }
+    // With the session too, for when it is resumed.
+    let mut staged = d.stage_settings();
+    for t in kept {
+        let (spec, meta) = t.record();
+        staged.start_known(&spec, &meta);
+    }
+    if let Err(e) = d.commit_staged(&reg, None, staged) {
+        crate::log!(
+            "WARN",
+            "what {} was is not saved: {}",
+            started.folder,
+            String::from(e)
+        );
+    }
+    d.projects.teams(d, &reg);
+    true
+}
+
 /// What a folder is in the list: the repository that it is the top of, else itself.
 fn part(folder: &str, place: Option<&Place>) -> String {
     let own = projects::folder_id(folder);
@@ -371,8 +501,37 @@ fn part(folder: &str, place: Option<&Place>) -> String {
     }
 }
 
-fn digest(list: &Projects) -> Option<String> {
-    (!list.is_empty()).then(|| list.digest())
+fn digest(list: &Projects, roles: &Roles) -> Option<String> {
+    (!list.is_empty() || !roles.is_empty()).then(|| list.digest_with(roles))
+}
+
+fn roles_file(projects: &Path) -> PathBuf {
+    projects.with_file_name("roles.json")
+}
+
+/// A kept list, or an empty one. What cannot be read is moved aside and not replaced.
+fn read<T: Default + serde::de::DeserializeOwned>(file: &Path) -> std::io::Result<T> {
+    let text = match std::fs::read(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        // It would be replaced by an empty one.
+        Err(error) => return Err(error),
+    };
+    serde_json::from_slice(&text).or_else(|error| {
+        crate::log!(
+            "WARN",
+            "{} cannot be read, moved aside: {error}",
+            file.display()
+        );
+        std::fs::rename(file, file.with_extension("json.unreadable"))?;
+        Ok(T::default())
+    })
+}
+
+fn write(file: &Path, list: &impl serde::Serialize) -> Result<(), String> {
+    let text = serde_json::to_vec(list).map_err(|e| e.to_string())?;
+    super::ring::write_private(file, &text)
+        .map_err(|e| format!("cannot save {}: {e}", file.display()))
 }
 
 fn name(state: &State, id: &str, place: Option<&Place>) -> String {
@@ -386,20 +545,19 @@ fn name(state: &State, id: &str, place: Option<&Place>) -> String {
     }
 }
 
-/// The choice as a Terminal keeps it.
-pub(crate) fn meta(chosen: Option<&ChosenProject>) -> Map<String, Value> {
+/// The choice as a Terminal keeps it, and the role.
+pub(crate) fn meta(chosen: Option<&ChosenProject>, role: Option<&Role>) -> Map<String, Value> {
     let one = chosen.map(|it| (projects::META.to_owned(), Value::from(it.id.as_str())));
-    one.into_iter().collect()
-}
-
-/// The choice to keep with the agent session, so that it is there when it is resumed.
-pub(crate) fn kept(meta: &Map<String, Value>) -> Option<String> {
-    chosen(meta).map(str::to_owned)
+    let role = role.map(|it| (roles::META.to_owned(), Value::from(it.id.as_str())));
+    one.into_iter().chain(role).collect()
 }
 
 #[derive(Deserialize)]
 struct Merge {
+    #[serde(default)]
     list: Projects,
+    #[serde(default)]
+    roles: Roles,
 }
 
 #[derive(Deserialize)]
@@ -409,7 +567,7 @@ struct At {
 
 pub(crate) fn call(
     d: &Daemon,
-    role: Role,
+    role: Peer,
     who: super::host_update::Requester,
     method: &str,
     params: Value,
@@ -422,18 +580,19 @@ pub(crate) fn call(
     match method {
         "projects_get" => {}
         "projects_merge" => {
-            let Merge { list } = serde_json::from_value(params).map_err(bad)?;
-            d.projects
-                .change(d, |mine| Ok(mine.merge(&list, now_ms())))?;
+            let Merge { list, roles } = serde_json::from_value(params).map_err(bad)?;
+            d.projects.change_both(d, |mine, own| {
+                Ok(mine.merge(&list, now_ms()) | own.merge(&roles, now_ms()))
+            })?;
         }
         "projects_at" => {
             let At { mut folders } = serde_json::from_value(params).map_err(bad)?;
             folders.truncate(FOLDERS_MAX);
             // A Mobile learns nothing about a folder in which no agent worked.
-            let known = (role == Role::Mobile).then(|| super::role::known_folders(&d.ctx));
+            let known = (role == Peer::Mobile).then(|| super::role::known_folders(&d.ctx));
             let places = folders.iter().map(|folder| {
                 let may = known.as_ref().is_none_or(|it| it.contains(folder));
-                may.then(|| d.projects.place(folder)).flatten()
+                may.then(|| look_up(folder).ok().flatten()).flatten()
             });
             return Ok(json!(places.collect::<Vec<_>>()));
         }
@@ -443,14 +602,27 @@ pub(crate) fn call(
 }
 
 /// The repository of `folder`, as its own git says it.
-fn place(folder: &str) -> Option<Place> {
+fn look_up(folder: &str) -> Result<Option<Place>, Silent> {
     let folder = Path::new(folder);
     if !folder.is_absolute() || !folder.is_dir() {
-        return None;
+        return Err(Silent);
     }
     let until = Instant::now() + GIT_TIME;
     let ask = |args: &[&str]| git(folder, args, until);
-    let found = ask(&["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let Some(found) = ask(&["rev-parse", "--show-toplevel", "--git-common-dir"])? else {
+        return Ok(None);
+    };
+    let remotes = ask(&["remote"])?.unwrap_or_default();
+    let mut remotes: Vec<_> = remotes.lines().collect();
+    remotes.sort_by_key(|it| *it != "origin");
+    let url = match remotes.first() {
+        Some(it) => ask(&["remote", "get-url", it])?,
+        None => None,
+    };
+    Ok(placed(folder, &found, url.as_deref()))
+}
+
+fn placed(folder: &Path, found: &str, url: Option<&str>) -> Option<Place> {
     let mut found = found.lines();
     let (root, common) = (found.next()?, found.next()?);
     let common = ottiri_platform::files::canonical(folder.join(common)).ok()?;
@@ -459,21 +631,16 @@ fn place(folder: &str) -> Option<Place> {
         true => common.parent()?,
         false => &common,
     };
-    let remotes = ask(&["remote"]).unwrap_or_default();
-    let mut remotes: Vec<_> = remotes.lines().collect();
-    remotes.sort_by_key(|it| *it != "origin");
-    let url = remotes
-        .first()
-        .and_then(|it| ask(&["remote", "get-url", it]));
     // Git writes `/` on Windows too.
     let root = match cfg!(windows) {
         true => root.replace('/', "\\"),
         false => root.to_owned(),
     };
-    Some(Place::new(&root, home.to_str()?, url.as_deref()))
+    Some(Place::new(&root, home.to_str()?, url))
 }
 
-fn git(folder: &Path, args: &[&str], until: Instant) -> Option<String> {
+/// What git says; `None` when it refuses, or is not there.
+fn git(folder: &Path, args: &[&str], until: Instant) -> Result<Option<String>, Silent> {
     use ottiri_platform::process::Tree;
     let mut command = std::process::Command::new("git");
     // Those of an own Terminal would name another repository.
@@ -494,24 +661,30 @@ fn git(folder: &Path, args: &[&str], until: Instant) -> Option<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     Tree::prepare(&mut command);
-    let mut child = command.spawn().ok()?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Silent),
+    };
     let mut tree = Tree::of(&child).ok();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) if status.code().is_some() => return Ok(None),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             _ => {
                 tree.as_mut().map(Tree::kill);
                 _ = child.kill();
                 _ = child.wait();
-                return None;
+                return Err(Silent);
             }
         }
     }
     // A few lines: they fit in the pipe.
     let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    Some(text.trim_end().to_owned())
+    let mut out = child.stdout.take().ok_or(Silent)?;
+    out.read_to_string(&mut text).map_err(|_| Silent)?;
+    Ok(Some(text.trim_end().to_owned()))
 }
 
 #[cfg(test)]
@@ -526,9 +699,11 @@ mod tests {
         std::fs::create_dir_all(one.join("deep/er")).unwrap();
         let run = |folder: &Path, args: &[&str]| {
             let until = Instant::now() + GIT_TIME * 4;
-            git(folder, args, until).unwrap_or_else(|| panic!("git {args:?}"))
+            git(folder, args, until)
+                .unwrap()
+                .unwrap_or_else(|| panic!("git {args:?}"))
         };
-        let of = |folder: &Path| place(folder.to_str().unwrap());
+        let of = |folder: &Path| look_up(folder.to_str().unwrap()).unwrap();
         assert_eq!(of(&one), None);
         run(&one, &["init", "-q"]);
         let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];

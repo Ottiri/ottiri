@@ -2220,7 +2220,17 @@ impl HostHandle {
                 .is_some_and(|m| m.contains_key(ottiri_protocol::projects::META)),
             _ => false,
         };
-        if moved {
+        let role = match &msg {
+            ClientMsg::TermUpdate { meta, .. } => meta
+                .as_ref()
+                .is_some_and(|m| m.contains_key(ottiri_protocol::roles::META)),
+            _ => false,
+        };
+        if role {
+            let needs = &[ottiri_protocol::cap::ROLES];
+            let why = "this Host does not know roles; update it first";
+            self.gated(msg, needs, why, None, w);
+        } else if moved {
             let needs = &[ottiri_protocol::cap::PROJECTS];
             let why = "this Host does not know projects; update it first";
             self.gated(msg, needs, why, None, w);

@@ -91,6 +91,7 @@ fn start(
         msg.into(),
         String::new(),
         None,
+        None,
     ))
 }
 
@@ -379,6 +380,7 @@ fn start_chat_session_ends_mid_request_is_indeterminate() {
             "claude".into(),
             "msg".into(),
             String::new(),
+            None,
             None,
         ))
     });

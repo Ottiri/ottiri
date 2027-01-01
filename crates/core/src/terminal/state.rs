@@ -91,6 +91,13 @@ pub struct PersistedSessionSettings {
     /// The Project chosen for it (ADR-0018), empty for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The role given to it ([`ottiri_protocol::roles`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// What its folder was when it started, which decides its Project when none was chosen
+    /// (ADR-0019).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<ottiri_protocol::projects::Started>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -486,6 +493,8 @@ mod tests {
     fn settings(agent: &str, sid: &str) -> PersistedSessionSettings {
         PersistedSessionSettings {
             project: None,
+            role: None,
+            started: None,
             agent: agent.into(),
             session_id: sid.into(),
             cwd: "/w".into(),

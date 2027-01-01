@@ -8,14 +8,14 @@ import type { Palette } from '../theme/palette';
 import { hostNotice, hostStale, hostStatus, toneColors } from '../ui/hostStatus';
 import { Icon } from '../ui/Icon';
 import { SessionTitle } from '../ui/SessionTitle';
-import { agentName, inboxRowAge, inboxRows, projectLabel, rowLabel, type InboxRow } from '../ui/inbox';
+import { inboxRowAge, inboxRows, projectLabel, rowLabel, type InboxRow } from '../ui/inbox';
 import { loadGrouping, saveGrouping, type Grouping } from '../ui/listGrouping';
 import { hostGroups, projectGroups, rowState, stateColor } from '../ui/overview';
 import { EmptyNotice, NoMatches, OverviewNotices } from '../ui/OverviewNotices';
 import { useOverview } from '../ui/OverviewProvider';
 import { ProjectMenu } from '../ui/ProjectMenu';
 import { StatusMark } from '../ui/StatusMark';
-import { folderLabel, terminalName } from '../ui/terminalName';
+import { agentAndRole, folderLabel, terminalName } from '../ui/terminalName';
 import { minimumTarget, ThemedText as Text, useTextSizeKey } from '../ui/ThemedControls';
 import { TopBar } from '../ui/TopBar';
 import { useKeyboardOverlap } from '../ui/useKeyboardOverlap';
@@ -97,7 +97,7 @@ export default function Terminals() {
             <Text style={styles.rowTitle} numberOfLines={2}>{terminalName(t)}</Text>
           </SessionTitle>
           <View style={styles.rowLine}>
-            <Text testID={`terminal-place-${t.id}`} style={styles.small} numberOfLines={byProject ? 3 : 2}>{`${agentName(t.agent)} · ${place(t, row.hostName)}`}</Text>
+            <Text testID={`terminal-place-${t.id}`} style={styles.small} numberOfLines={byProject ? 3 : 2}>{`${agentAndRole(t)} · ${place(t, row.hostName)}`}</Text>
             <Text testID={`terminal-state-${t.id}`} style={[styles.state, { color }]}>{state.label}</Text>
           </View>
         </View>

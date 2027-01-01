@@ -552,6 +552,31 @@ describe('Terminal actions', () => {
     expect(screen.getByTestId('move-current').props.children).toBe(strings.project.oldHost('h'));
   });
 
+  it('gives the agent a role, or none, with one tap; only where the computer knows roles', async () => {
+    const roles = [{ id: 'programmer', name: 'Programmer', purpose: 'You build.' }, { id: 'x1', name: 'Tester', purpose: '' }];
+    const fake = start(hosts({ role: 'x1', roleName: 'Tester' }));
+    act(() => fake.emit(snap(hosts({ role: 'x1', roleName: 'Tester' }), { roles })));
+    openSheet();
+    expect(screen.getByTestId('role-current').props.children).toBe('Tester');
+    fireEvent.press(screen.getByTestId('role-open'));
+    const chosen = ['none', 'programmer', 'x1'].map((id) => screen.getByTestId(`pick-${id}`).props.accessibilityState.selected);
+    expect(chosen).toEqual([false, false, true]);
+    fake.failProject = { kind: 'host-offline' };
+    await act(async () => { fireEvent.press(screen.getByTestId('pick-programmer')); });
+    expect(screen.getByTestId('project-error').props.children).toBe(strings.project.offline('h'));
+    await act(async () => { fireEvent.press(screen.getByTestId('pick-programmer')); });
+    expect(screen.queryByTestId('terminal-actions-sheet')).toBeNull();
+    openSheet();
+    fireEvent.press(screen.getByTestId('role-open'));
+    await act(async () => { fireEvent.press(screen.getByTestId('pick-none')); });
+    expect(fake.calls.filter((c) => c.startsWith('role:'))).toEqual(['role:key-h:t1:programmer', 'role:key-h:t1:programmer', 'role:key-h:t1:']);
+    openSheet();
+    act(() => fake.emit(snap(hosts({}, { session: { kind: 'offline' } }), { roles })));
+    expect(screen.getByTestId('role-open').props.accessibilityState.disabled).toBe(true);
+    act(() => fake.emit(snap(hosts({}, { features: featuresWithout('roles') }), { roles })));
+    expect(screen.queryByTestId('role-open')).toBeNull();
+  });
+
   it('a persistent Terminal, running or ended, closes only after its own confirmation', async () => {
     for (const exitCode of [undefined, 0]) {
       const features = { ...featuresWithout(), persistent: true };

@@ -5,8 +5,8 @@ import { strings } from '../strings';
 import type { Host, Project, Snapshot, Terminal } from '../ring/types';
 import type { Palette } from '../theme/palette';
 import type { IconName } from './Icon';
-import { agentName, inboxRows, inboxRowAt, lastLineText, priorityRequestText, projectLabel, type InboxRow } from './inbox';
-import { terminalName, withBackground } from './terminalName';
+import { inboxRows, inboxRowAt, lastLineText, priorityRequestText, projectLabel, type InboxRow } from './inbox';
+import { agentAndRole, terminalName, withBackground } from './terminalName';
 
 export type Lane = 'attention' | 'progress' | 'ready' | 'other';
 
@@ -95,7 +95,7 @@ export function matches(row: { terminal: Terminal; hostName: string }, shown: Sh
   if (shown.project !== null && (t.project ?? '') !== shown.project) return false;
   const words = shown.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const text = [terminalName(t), t.title, agentName(t.agent), projectLabel(t), t.cwd, row.hostName, more].join(' ').toLowerCase();
+  const text = [terminalName(t), t.title, agentAndRole(t), projectLabel(t), t.cwd, row.hostName, more].join(' ').toLowerCase();
   return words.every((w) => text.includes(w));
 }
 

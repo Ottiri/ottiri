@@ -247,6 +247,56 @@ const FfiConverterTypeAgentCommandView = (() => {
 })();
 
 /**
+ * What an agent is there for, such as Reviewer.
+ */
+export type AgentRole = {
+    id: string,
+    name: string,
+    purpose: string
+}
+
+/**
+ * Generated factory for {@link AgentRole} record objects.
+ */
+export const AgentRole = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<AgentRole, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<AgentRole>,
+    });
+})();
+
+const FfiConverterTypeAgentRole = (() => {
+    type TypeName = AgentRole;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                name: FfiConverterString.readFromCursor(c), 
+                purpose: FfiConverterString.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.name, c);
+            FfiConverterString.writeIntoCursor(value.purpose, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.name) +
+             FfiConverterString.allocationSize(value.purpose);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
  * A Terminal a right names: its id, and the Host it lives on when that is not the Host
  * that listed it (b64u sign key; `None`: the same Host).
  */
@@ -2260,7 +2310,11 @@ export type HostFeatures = {
      * Projects across Hosts (`projects`). Without it the Host's Terminals are shown by folder,
      * and they cannot be moved.
      */
-    projects: boolean
+    projects: boolean,
+    /**
+     * The roles of agents (`roles`). Without it the Host's agents have none and get none.
+     */
+    roles: boolean
 }
 
 /**
@@ -2302,7 +2356,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 stop: FfiConverterBool.readFromCursor(c), 
                 commands: FfiConverterBool.readFromCursor(c), 
                 persistent: FfiConverterBool.readFromCursor(c), 
-                projects: FfiConverterBool.readFromCursor(c)
+                projects: FfiConverterBool.readFromCursor(c), 
+                roles: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -2325,6 +2380,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.commands, c);
             FfiConverterBool.writeIntoCursor(value.persistent, c);
             FfiConverterBool.writeIntoCursor(value.projects, c);
+            FfiConverterBool.writeIntoCursor(value.roles, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -2345,7 +2401,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.stop) +
              FfiConverterBool.allocationSize(value.commands) +
              FfiConverterBool.allocationSize(value.persistent) +
-             FfiConverterBool.allocationSize(value.projects);
+             FfiConverterBool.allocationSize(value.projects) +
+             FfiConverterBool.allocationSize(value.roles);
             
         }
     };
@@ -3809,6 +3866,11 @@ export type TerminalView = {
      * The Project of its folder's repository, also one that was deleted.
      */
     suggestedProject?: NamedProject,
+    /**
+     * The id of its agent's role ([`RingSnapshot::roles`]); `None`: it has none.
+     */
+    role?: string,
+    roleName?: string,
     agentStatus?: AgentState,
     /**
      * Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
@@ -3904,6 +3966,8 @@ const FfiConverterTypeTerminalView = (() => {
                 project: FfiConverterOptionalString.readFromCursor(c), 
                 projectName: FfiConverterOptionalString.readFromCursor(c), 
                 suggestedProject: FfiConverterOptionalTypeNamedProject.readFromCursor(c), 
+                role: FfiConverterOptionalString.readFromCursor(c), 
+                roleName: FfiConverterOptionalString.readFromCursor(c), 
                 agentStatus: FfiConverterOptionalTypeAgentState.readFromCursor(c), 
                 statusAtMs: FfiConverterOptionalUInt64.readFromCursor(c), 
                 background: FfiConverterOptionalTypeBackgroundView.readFromCursor(c), 
@@ -3933,6 +3997,8 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalString.writeIntoCursor(value.project, c);
             FfiConverterOptionalString.writeIntoCursor(value.projectName, c);
             FfiConverterOptionalTypeNamedProject.writeIntoCursor(value.suggestedProject, c);
+            FfiConverterOptionalString.writeIntoCursor(value.role, c);
+            FfiConverterOptionalString.writeIntoCursor(value.roleName, c);
             FfiConverterOptionalTypeAgentState.writeIntoCursor(value.agentStatus, c);
             FfiConverterOptionalUInt64.writeIntoCursor(value.statusAtMs, c);
             FfiConverterOptionalTypeBackgroundView.writeIntoCursor(value.background, c);
@@ -3961,6 +4027,8 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterOptionalString.allocationSize(value.project) +
              FfiConverterOptionalString.allocationSize(value.projectName) +
              FfiConverterOptionalTypeNamedProject.allocationSize(value.suggestedProject) +
+             FfiConverterOptionalString.allocationSize(value.role) +
+             FfiConverterOptionalString.allocationSize(value.roleName) +
              FfiConverterOptionalTypeAgentState.allocationSize(value.agentStatus) +
              FfiConverterOptionalUInt64.allocationSize(value.statusAtMs) +
              FfiConverterOptionalTypeBackgroundView.allocationSize(value.background) +
@@ -6139,7 +6207,11 @@ export type RingSnapshot = {
      * The Projects that a person named and those of the listed Terminals, in the order they
      * are shown.
      */
-    projects: Array<ProjectInfo>
+    projects: Array<ProjectInfo>,
+    /**
+     * The roles that an agent can get, in the order they are shown; empty while unpaired.
+     */
+    roles: Array<AgentRole>
 }
 
 /**
@@ -6178,7 +6250,8 @@ const FfiConverterTypeRingSnapshot = (() => {
                 pending: FfiConverterOptionalTypePendingOpView.readFromCursor(c), 
                 outcome: FfiConverterOptionalTypeOpOutcome.readFromCursor(c), 
                 offeredParameters: FfiConverterSequenceTypeOfferedParameters.readFromCursor(c), 
-                projects: FfiConverterSequenceTypeProjectInfo.readFromCursor(c)
+                projects: FfiConverterSequenceTypeProjectInfo.readFromCursor(c), 
+                roles: FfiConverterSequenceTypeAgentRole.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -6198,6 +6271,7 @@ const FfiConverterTypeRingSnapshot = (() => {
             FfiConverterOptionalTypeOpOutcome.writeIntoCursor(value.outcome, c);
             FfiConverterSequenceTypeOfferedParameters.writeIntoCursor(value.offeredParameters, c);
             FfiConverterSequenceTypeProjectInfo.writeIntoCursor(value.projects, c);
+            FfiConverterSequenceTypeAgentRole.writeIntoCursor(value.roles, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeLink.allocationSize(value.link) +
@@ -6215,7 +6289,8 @@ const FfiConverterTypeRingSnapshot = (() => {
              FfiConverterOptionalTypePendingOpView.allocationSize(value.pending) +
              FfiConverterOptionalTypeOpOutcome.allocationSize(value.outcome) +
              FfiConverterSequenceTypeOfferedParameters.allocationSize(value.offeredParameters) +
-             FfiConverterSequenceTypeProjectInfo.allocationSize(value.projects);
+             FfiConverterSequenceTypeProjectInfo.allocationSize(value.projects) +
+             FfiConverterSequenceTypeAgentRole.allocationSize(value.roles);
             
         }
     };
@@ -11285,15 +11360,22 @@ export interface RingHandleLike {
  * registered again. `NotPaired` without a Ring, `Storage` when the write failed.
  */
     setPushTriggers(needsYou: boolean, finished: boolean, asksAccess: boolean, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
+/**
+ * Gives a Terminal's agent role `role` (its id; empty: none) on every device. The Host learns
+ * the role first. Needs the Host's `roles`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    setRole(hostSignKey: string, terminalId: string, role: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
     snapshot(): RingSnapshot;
 /**
  * Starts `agent` (`claude` or `codex`) in Project `cwd` of Host `host_sign_key` with
  * `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
  * `project`: the Project a person chose (its id; empty: none), which needs the Host's
  * `projects`; without it the chat follows its folder.
+ * `role`: the role its agent gets ([`RingSnapshot::roles`]), which needs the Host's `roles`.
  * An error with `is_indeterminate` means the chat may have started: check the Inbox.
  */
-    startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
+    startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, role: string | undefined, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<string>;
     status(): DeviceStatus;
 /**
  * Stops the turn that agent Terminal `terminal_id` of Host `host_sign_key` works on since
@@ -13273,6 +13355,38 @@ private constructor(pointer: UniffiHandle) {
     }
     }
     
+/**
+ * Gives a Terminal's agent role `role` (its id; empty: none) on every device. The Host learns
+ * the role first. Needs the Host's `roles`.
+ * `session_epoch` as for [`RingHandle::close_terminal`].
+ */
+    async setRole(hostSignKey: string, terminalId: string, role: string, sessionEpoch: bigint, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_role(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),FfiConverterString.lower(role, nativeModule().rustbuffer_alloc),FfiConverterUInt64.lower(sessionEpoch, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+    
     snapshot(): RingSnapshot {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -13294,16 +13408,17 @@ private constructor(pointer: UniffiHandle) {
  * `first_message`; returns the new Terminal's id. Needs the Host's `term.first-message`.
  * `project`: the Project a person chose (its id; empty: none), which needs the Host's
  * `projects`; without it the chat follows its folder.
+ * `role`: the role its agent gets ([`RingSnapshot::roles`]), which needs the Host's `roles`.
  * An error with `is_indeterminate` means the chat may have started: check the Inbox.
  */
-    async startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, asyncOpts_?: { signal: AbortSignal }): Promise<string> /*throws*/ {
+    async startChat(hostSignKey: string, cwd: string, agent: string, firstMessage: string, projectName: string, project: string | undefined, role: string | undefined, asyncOpts_?: { signal: AbortSignal }): Promise<string> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
         return await uniffiRustCallAsync(
             /*rustCaller:*/ uniffiCaller,
             /*rustFutureFunc:*/ () => {
                 return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(
-                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(cwd, nativeModule().rustbuffer_alloc),FfiConverterString.lower(agent, nativeModule().rustbuffer_alloc),FfiConverterString.lower(firstMessage, nativeModule().rustbuffer_alloc),FfiConverterString.lower(projectName, nativeModule().rustbuffer_alloc),FfiConverterOptionalString.lower(project, nativeModule().rustbuffer_alloc)
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),FfiConverterString.lower(cwd, nativeModule().rustbuffer_alloc),FfiConverterString.lower(agent, nativeModule().rustbuffer_alloc),FfiConverterString.lower(firstMessage, nativeModule().rustbuffer_alloc),FfiConverterString.lower(projectName, nativeModule().rustbuffer_alloc),FfiConverterOptionalString.lower(project, nativeModule().rustbuffer_alloc),FfiConverterOptionalString.lower(role, nativeModule().rustbuffer_alloc)
                 );
             },
             /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_rust_buffer,
@@ -13787,6 +13902,9 @@ const FfiConverterSequenceTypeOfferedParameters = new FfiConverterArray(FfiConve
 // FfiConverter for Array<ProjectInfo>
 const FfiConverterSequenceTypeProjectInfo = new FfiConverterArray(FfiConverterTypeProjectInfo);
 
+// FfiConverter for Array<AgentRole>
+const FfiConverterSequenceTypeAgentRole = new FfiConverterArray(FfiConverterTypeAgentRole);
+
 // FfiConverter for Array<ChatEntryView>
 const FfiConverterSequenceTypeChatEntryView = new FfiConverterArray(FfiConverterTypeChatEntryView);
 
@@ -14073,10 +14191,13 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_triggers() !== 6674) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_triggers");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_role() !== 26828) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_set_role");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot() !== 7679) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot");
     }
-    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat() !== 3316) {
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat() !== 29867) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_status() !== 24067) {
@@ -14105,6 +14226,7 @@ export default Object.freeze({
   initialize: uniffiEnsureInitialized,
   converters: {
     FfiConverterTypeAgentCommandView,
+    FfiConverterTypeAgentRole,
     FfiConverterTypeAgentState,
     FfiConverterTypeAnswerOutcome,
     FfiConverterTypeAnsweredView,

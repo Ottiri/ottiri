@@ -42,10 +42,16 @@ fn assert_name(c: &mut Client, t: Uuid, name: Option<&str>) {
     });
 }
 
+/// Without Projects: where a session started is added to its record a moment later.
+fn quiet(c: &mut ottiri_host::server::Config) {
+    c.hide_capabilities
+        .push(ottiri_protocol::cap::PROJECTS.into());
+}
+
 #[test]
 fn custom_title_save_automatic_update_and_combined_clear_reach_two_desktops() {
     let h = TestHome::new();
-    let srv = start(&h, |_| {});
+    let srv = start(&h, quiet);
     let (mut a, mut b) = (connect(&srv), connect(&srv));
     let t = Uuid::new_v4();
     a.open(t, sh_spec(&h.project("app")));
@@ -80,7 +86,7 @@ fn custom_title_save_automatic_update_and_combined_clear_reach_two_desktops() {
 #[test]
 fn invalid_custom_title_patch_is_atomic_including_session_and_budget() {
     let h = TestHome::new();
-    let srv = start(&h, |_| {});
+    let srv = start(&h, quiet);
     let mut c = connect(&srv);
     let t = Uuid::new_v4();
     c.open(t, sh_spec(&h.project("app")));
@@ -125,7 +131,7 @@ fn invalid_custom_title_patch_is_atomic_including_session_and_budget() {
 #[test]
 fn preinstall_refusal_preserves_record_file_and_broadcast_for_rename_clear_and_equal_retry() {
     let h = TestHome::new();
-    let srv = start(&h, |_| {});
+    let srv = start(&h, quiet);
     let (mut c, mut watcher) = (connect(&srv), connect(&srv));
     let t = Uuid::new_v4();
     c.open(t, sh_spec(&h.project("app")));
@@ -219,7 +225,7 @@ fn postinstall_sync_error_lists_installed_value_and_equal_retry_confirms_durabil
 #[test]
 fn concurrent_custom_title_writers_converge_to_disk_and_reconnect_list() {
     let h = TestHome::new();
-    let srv = start(&h, |_| {});
+    let srv = start(&h, quiet);
     let (mut a, mut b) = (connect(&srv), connect(&srv));
     let t = Uuid::new_v4();
     a.open(t, sh_spec(&h.project("app")));
@@ -246,6 +252,7 @@ fn concurrent_custom_title_writers_converge_to_disk_and_reconnect_list() {
 fn hidden_capability_refuses_custom_key_but_not_automatic_updates() {
     let h = TestHome::new();
     let srv = start(&h, |c| {
+        quiet(c);
         c.hide_capabilities
             .push(ottiri_protocol::cap::TERM_CUSTOM_TITLE.into())
     });
@@ -273,7 +280,7 @@ fn hidden_capability_refuses_custom_key_but_not_automatic_updates() {
 #[test]
 fn custom_title_open_metadata_is_refused_before_spawn_or_adoption() {
     let h = TestHome::new();
-    let srv = start(&h, |_| {});
+    let srv = start(&h, quiet);
     let mut c = connect(&srv);
     for v in [json!("name"), Value::Null, json!(7), json!("bad\n")] {
         let mut msg = open_msg(Uuid::new_v4(), sh_spec(&h.project("app")));

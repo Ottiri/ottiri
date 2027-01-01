@@ -319,7 +319,8 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         ) || ottiri_protocol::terminal_meta::is_mobile_persistent_update(
             session_id.as_deref(),
             meta.as_ref(),
-        ) || ottiri_protocol::projects::is_mobile_update(session_id.as_deref(), meta.as_ref()) =>
+        ) || ottiri_protocol::projects::is_mobile_update(session_id.as_deref(), meta.as_ref())
+            || ottiri_protocol::roles::is_mobile_update(session_id.as_deref(), meta.as_ref()) =>
         {
             Ok(())
         }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::testutil::Fixture;
+use ottiri_protocol::agent_control::NOTE;
 use proptest::prelude::*;
 use serde_json::json;
 use std::collections::HashMap;
@@ -64,8 +65,14 @@ proptest! {
     fn a_codex_terminal_has_the_title_of_its_session(
         prompts in proptest::collection::vec(("[a-zä]([a-zä \n]{0,150}[a-zä])?", any::<bool>()), 0..4),
         rename in proptest::option::of(prop_oneof!["[a-z]{1,12}", Just(fallback_title(ID))]),
+        note in any::<bool>(),
     ) {
+        let mut prompts = prompts;
+        if note {
+            prompts.insert(0, (format!("{NOTE}Your role is Reviewer now."), false));
+        }
         let (terminal, listed) = codex_titles(&prompts, rename.as_deref());
+        prop_assert!(!listed.as_ref().is_some_and(|it| it.starts_with('[')));
         prop_assert_eq!(terminal, listed);
     }
 
@@ -81,7 +88,7 @@ proptest! {
     /// Bug: as for Codex. Also a prompt that Claude Code wrote itself never names the Terminal.
     #[test]
     fn a_claude_terminal_has_the_title_of_its_session(
-        lines in proptest::collection::vec((0usize..8, "[a-zä]([a-zä ]{0,150}[a-zä])?"), 0..8),
+        lines in proptest::collection::vec((0usize..9, "[a-zä]([a-zä ]{0,150}[a-zä])?"), 0..8),
     ) {
         let fx = Fixture::new();
         let user = |text: String| json!({"type": "user", "sessionId": ID, "message": {"role": "user", "content": text}});
@@ -92,10 +99,12 @@ proptest! {
             3 => user("<command-name>/clear</command-name>".into()),
             4 => user(format!("<local-command-stdout>{t}</local-command-stdout>")),
             5 => json!({"type": "user", "message": {"content": [{"type": "image"}]}}),
+            6 => user(format!("{NOTE}{t}")),
             _ => user(t),
         }).collect();
         let path = fx.write_jsonl(format!("home/.claude/projects/-p/{ID}.jsonl"), &lines);
         let listed = claude::parse_session(&fx.ctx(), &path, "p", "/p").unwrap().title;
+        prop_assert!(!listed.starts_with('['));
         prop_assert_eq!(session_title(&fx.ctx(), &spec("claude")), named(listed));
     }
 }

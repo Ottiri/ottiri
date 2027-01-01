@@ -654,7 +654,9 @@ fn favourites_capped() {
 
 #[test]
 fn favourites_never_leave_the_phone() {
-    let w = World::new();
+    // Without Projects: the phone would ask for their list at any time.
+    let hidden = vec![ottiri_protocol::cap::PROJECTS.to_owned()];
+    let w = World::with_daemon(move |c| c.hide_capabilities = hidden.clone());
     let (phone, host) = phone_on(&w, |_| {});
     w.relay.record_payloads(true);
     let n = sent_by_phone(&w, &phone);

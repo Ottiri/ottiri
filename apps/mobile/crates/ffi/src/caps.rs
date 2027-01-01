@@ -55,6 +55,7 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::TERM_COMMANDS,
     cap::TERM_PERSISTENT,
     cap::PROJECTS,
+    cap::ROLES,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -116,6 +117,8 @@ pub struct HostFeatures {
     /// Projects across Hosts (`projects`). Without it the Host's Terminals are shown by folder,
     /// and they cannot be moved.
     pub projects: bool,
+    /// The roles of agents (`roles`). Without it the Host's agents have none and get none.
+    pub roles: bool,
 }
 
 impl HostFeatures {
@@ -145,6 +148,7 @@ impl HostFeatures {
             commands: has(cap::TERM_COMMANDS),
             persistent: has(cap::TERM_PERSISTENT),
             projects: has(cap::PROJECTS),
+            roles: has(cap::ROLES),
         }
     }
 
@@ -162,6 +166,7 @@ impl HostFeatures {
             cap::TERM_COMMANDS => self.commands,
             cap::TERM_PERSISTENT => self.persistent,
             cap::PROJECTS => self.projects,
+            cap::ROLES => self.roles,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -220,12 +225,19 @@ mod tests {
     #[test]
     fn features_follow_capabilities() {
         let none = HostFeatures::default();
-        let table: [(&[&str], HostFeatures); 20] = [
+        let table: [(&[&str], HostFeatures); 21] = [
             (&[], none),
             (
                 &[cap::PROJECTS],
                 HostFeatures {
                     projects: true,
+                    ..none
+                },
+            ),
+            (
+                &[cap::ROLES],
+                HostFeatures {
+                    roles: true,
                     ..none
                 },
             ),
@@ -424,6 +436,8 @@ mod tests {
             cap::TERM_PERSISTENT => Consumer::Feature(|f| f.persistent),
             // The list, the choice and the suggestions (projects.rs).
             cap::PROJECTS => Consumer::Feature(|f| f.projects),
+            // The list and the choice (roles.rs).
+            cap::ROLES => Consumer::Feature(|f| f.roles),
             // Chat View replies (reply.rs): `term.submit`, behind this one gate.
             TERM_SUBMIT => Consumer::Feature(|f| f.reply),
             // A photo with a reply (reply.rs): `term.submit` with `files`.

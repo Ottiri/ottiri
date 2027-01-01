@@ -167,6 +167,29 @@ describe('New chat screen', () => {
     expect((await startIn(fake, 'api')).project).toBe('git:x/web');
   });
 
+  it('starts without a role until the user chooses one, and offers none on an older computer', async () => {
+    const roles = [{ id: 'reviewer', name: 'Reviewer', purpose: 'You check.' }];
+    const older = host('old', online, ready, [], { features: featuresWithout('roles') });
+    const fake = start([...sessions(), older]);
+    fake.projects.set('key-old', projects);
+    act(() => fake.emit(snap([...sessions(), older], { roles })));
+    await settle();
+    fake.startChatResult = { failure: { kind: 'internal', message: 'x' } };
+    fireEvent.press(screen.getByTestId('project-api'));
+    expect(screen.getByTestId('chat-role-name').props.children).toBe(strings.role.none);
+    expect(await startIn(fake, null)).not.toHaveProperty('role');
+    fireEvent.press(screen.getByTestId('chat-role'));
+    fireEvent.press(screen.getByTestId('pick-reviewer'));
+    expect(screen.getByTestId('chat-role-name').props.children).toBe('Reviewer');
+    expect((await startIn(fake, null)).role).toBe('reviewer');
+    fireEvent.press(screen.getByTestId('host-chip-old'));
+    await settle();
+    expect(screen.queryByTestId('chat-role')).toBeNull();
+    const last = await startIn(fake, 'api');
+    expect(last.hostKey).toBe('key-old');
+    expect(last).not.toHaveProperty('role');
+  });
+
   it('an older computer has no Project to choose', async () => {
     const fake = start([host('one', online, ready, [], { features: featuresWithout('projects') })], suggests);
     await settle();

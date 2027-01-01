@@ -15,7 +15,7 @@ export function TerminalTitle({ children }: { children: string }) {
 }
 
 /**
- * The line under a Chat or Terminal View's title: agent, Project and Host on one line, the
+ * The line under a Chat or Terminal View's title: agent, role, Project and Host on one line, the
  * Agent Status on its own line in its Inbox colour, so a long Project name never hides it.
  */
 export function TerminalHeader({ terminal: t, host, children }: { terminal: Terminal; host: string; children?: ReactNode }) {

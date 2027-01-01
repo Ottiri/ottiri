@@ -42,6 +42,7 @@ mod pty;
 mod session_link;
 mod session_settings;
 pub(crate) mod standalone_journal;
+mod team_notes;
 pub use orphans::Cleanup;
 mod background;
 mod outbox;

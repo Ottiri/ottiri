@@ -17,6 +17,9 @@
 use ottiri_core::launch::LaunchSpec;
 use ottiri_core::startup_params::normalize;
 use ottiri_core::terminal::state::PersistedSessionSettings;
+use ottiri_protocol::projects::{chosen, Started};
+use ottiri_protocol::roles;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SessionSettings {
@@ -44,6 +47,21 @@ fn bytes(e: &PersistedSessionSettings) -> usize {
         + e.cwd.len()
         + e.startup_parameters.iter().map(String::len).sum::<usize>()
         + e.project.as_ref().map_or(0, String::len)
+        + e.role.as_ref().map_or(0, String::len)
+        + e.started.as_ref().map_or(0, started_bytes)
+}
+
+fn started_bytes(it: &Started) -> usize {
+    let place = it.place.as_ref();
+    it.folder.len() + place.map_or(0, |it| it.id.len() + it.name.len() + it.root.len())
+}
+
+/// Whether a person set something in it.
+fn set(e: &PersistedSessionSettings) -> bool {
+    e.skip_permissions
+        || !e.startup_parameters.is_empty()
+        || e.project.is_some()
+        || e.role.is_some()
 }
 
 /// Why a loaded entry is not one the Daemon could have written, if it is not: its shape, the
@@ -53,7 +71,7 @@ fn invalid(e: &PersistedSessionSettings) -> Option<String> {
     if e.agent.is_empty() || e.session_id.is_empty() {
         return Some("no agent or session id".into());
     }
-    if !e.skip_permissions && e.startup_parameters.is_empty() && e.project.is_none() {
+    if !set(e) && e.started.is_none() {
         return Some("no settings".into());
     }
     let bin = ottiri_core::launch::agent_binary(Some(&e.agent));
@@ -107,13 +125,45 @@ impl SessionSettings {
     /// Whether anything changed.
     pub fn remember(&mut self, spec: &LaunchSpec) -> bool {
         let of = spec.agent_session();
-        let project = of.and_then(|(agent, sid)| self.get(agent, sid, &spec.cwd));
-        let project = project.and_then(|it| it.project.clone());
-        self.remember_in(spec, project)
+        let had = of.and_then(|(agent, sid)| self.get(agent, sid, &spec.cwd));
+        let (project, role, started) = had
+            .map(|it| (it.project.clone(), it.role.clone(), it.started.clone()))
+            .unwrap_or_default();
+        self.keep(spec, project, role, started)
     }
 
-    /// [`SessionSettings::remember`], with the Project chosen for the session.
-    pub fn remember_in(&mut self, spec: &LaunchSpec, project: Option<String>) -> bool {
+    /// [`SessionSettings::remember`], with what `meta` says about the Project and the role
+    /// of the session.
+    pub fn remember_in(&mut self, spec: &LaunchSpec, meta: &Map<String, Value>) -> bool {
+        let project = chosen(meta).map(str::to_owned);
+        let role = roles::chosen(meta).map(str::to_owned);
+        self.keep(spec, project, role, Started::of(meta, &spec.cwd))
+    }
+
+    /// What the folder was when the session started, learned later. No setting of a person: the
+    /// entry keeps its age.
+    pub fn start_known(&mut self, spec: &LaunchSpec, meta: &Map<String, Value>) {
+        let of = spec.agent_session();
+        let entry = of.and_then(|(agent, sid)| {
+            let mut all = self.entries.iter_mut();
+            all.find(|e| same_key(e, agent, sid, &spec.cwd))
+        });
+        match entry {
+            Some(entry) => {
+                entry.started = Started::of(meta, &spec.cwd);
+                self.evict();
+            }
+            None => _ = self.remember_in(spec, meta),
+        }
+    }
+
+    fn keep(
+        &mut self,
+        spec: &LaunchSpec,
+        project: Option<String>,
+        role: Option<String>,
+        started: Option<Started>,
+    ) -> bool {
         let Some((agent, sid)) = spec.agent_session() else {
             return false;
         };
@@ -121,7 +171,7 @@ impl SessionSettings {
         let params = normalize(spec.startup_parameters.clone()).unwrap_or_default();
         let before = self.entries.clone();
         self.entries.retain(|e| !same_key(e, agent, sid, &spec.cwd));
-        if skip || !params.is_empty() || project.is_some() {
+        if skip || !params.is_empty() || project.is_some() || role.is_some() || started.is_some() {
             self.entries.push(PersistedSessionSettings {
                 agent: agent.to_string(),
                 session_id: sid.to_string(),
@@ -129,6 +179,8 @@ impl SessionSettings {
                 skip_permissions: skip,
                 startup_parameters: params,
                 project,
+                role,
+                started,
             });
             self.evict();
         }
@@ -139,7 +191,9 @@ impl SessionSettings {
         let mut total: usize = self.entries.iter().map(bytes).sum();
         while !self.entries.is_empty() && (self.entries.len() > self.max || total > self.max_bytes)
         {
-            total -= bytes(&self.entries.remove(0));
+            // What a person set goes last: a folder can be looked at again.
+            let first = self.entries.iter().position(|e| !set(e)).unwrap_or(0);
+            total -= bytes(&self.entries.remove(first));
         }
     }
 
@@ -252,6 +306,8 @@ mod tests {
     fn from_loaded_drops_invalid_and_keeps_last_duplicate() {
         let e = |sid: &str, skip: bool, params: &[&str]| PersistedSessionSettings {
             project: None,
+            role: None,
+            started: None,
             agent: "claude".into(),
             session_id: sid.into(),
             cwd: "/w".into(),

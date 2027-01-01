@@ -21,7 +21,7 @@ import type {
 } from '../ring/types';
 import { strings } from '../strings';
 import { ended } from './terminalActionRules';
-import { agentName, projectLabel, terminalName } from './terminalName';
+import { agentAndRole, projectLabel, terminalName } from './terminalName';
 import { daemonText } from './daemonText';
 
 const a = strings.access;
@@ -215,7 +215,7 @@ function matches(t: Terminal, q: string): boolean {
   if (!q) {
     return true;
   }
-  const hay = [terminalName(t), agentName(t.agent), projectLabel(t), t.title ?? ''].join(' ').toLowerCase();
+  const hay = [terminalName(t), agentAndRole(t), projectLabel(t), t.title ?? ''].join(' ').toLowerCase();
   return hay.includes(q);
 }
 

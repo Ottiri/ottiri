@@ -122,7 +122,7 @@ def listed(desk):
         print('PASS: the list and every choice are the same after a restart')
 
         menu(desk, *place('hrrh'))
-        desk.click(210, place('hrrh')[1] + FIRST + 4 * STEP + 9)
+        desk.click(210, place('hrrh')[1] + FIRST + 5 * STEP + 9)
         desk.shot('p13-delete')
         desk.xd('key', 'Tab', 'Return', 'sleep', '.8')
         desk.shot('p14-deleted')

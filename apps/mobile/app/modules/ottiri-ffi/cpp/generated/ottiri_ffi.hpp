@@ -110,6 +110,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_hosted_relay_url(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_push_enrollment(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_push_triggers(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_role(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_fn_method_ringhandle_status(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
@@ -252,6 +253,7 @@ class NativeOttiriFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_hosted_relay_url(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_enrollment(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_triggers(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_role(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_status(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);

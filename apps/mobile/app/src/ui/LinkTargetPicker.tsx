@@ -9,7 +9,7 @@ import { strings } from '../strings';
 import { useAppearance } from '../theme/AppearanceProvider';
 import type { Palette } from '../theme/palette';
 import { disabledNote, linkCandidates, type Candidate } from './access';
-import { agentName, projectLabel } from './terminalName';
+import { agentAndRole, projectLabel } from './terminalName';
 import { ThemedText as Text, ThemedTextInput as TextInput } from './ThemedControls';
 
 export function LinkTargetPicker({
@@ -79,7 +79,7 @@ export function LinkTargetPicker({
                         {c.name}
                       </Text>
                       <Text style={styles.small} numberOfLines={1} ellipsizeMode="tail">
-                        {agentName(c.terminal.agent)} · {projectLabel(c.terminal)}
+                        {agentAndRole(c.terminal)} · {projectLabel(c.terminal)}
                       </Text>
                       {c.existing ? <Text style={styles.mark}>{p.existing}</Text> : null}
                       {note ? (

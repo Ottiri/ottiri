@@ -62,7 +62,7 @@ proptest! {
     fn the_list_by_project_has_each_session_once(told in hosts()) {
         let hosts: Vec<_> = told.iter().enumerate().map(|(at, (it, knows))| host(at, it, *knows)).collect();
         let knows = told.iter().enumerate().filter(|(_, it)| it.1).map(|(at, _)| format!("h{at}")).collect();
-        let world = World::new(list(), &hosts, &knows);
+        let world = World::new((list(), Default::default()), &hosts, &knows);
         let sessions = hosts.iter().zip(&told).flat_map(|(host, (said, knows))| {
             let of = |(info, said)| (world.of(&host.status.host, info), (said, *knows));
             host.terminals.iter().flatten().zip(said).map(of).collect::<Vec<_>>()
@@ -127,7 +127,7 @@ proptest! {
             _ => prop_assert_eq!(theirs.name(got.unwrap()), "Third"),
         }
         // Written as it is shown, it is the same choice again.
-        let world = World::new(mine.clone(), &[], &HashSet::new());
+        let world = World::new((mine.clone(), Default::default()), &[], &HashSet::new());
         let text = choice.text(&world, &suggestion);
         let again = Choice::typed(&text, &world, &world.all(&[]), &suggestion);
         prop_assert_eq!(again.text(&world, &suggestion), text);

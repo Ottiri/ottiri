@@ -36,6 +36,7 @@ fn caller(t: Uuid) -> PeerCaller {
         name: None,
         agent: None,
         generation: None,
+        team: None,
     }
 }
 
@@ -230,6 +231,7 @@ fn peer_allowlist_over_wire() {
             op: AgentOp::OpenOn {
                 chosen: None,
                 in_project: None,
+                role: None,
                 host: s.daemon.to_b64(),
                 agent: "claude".into(),
                 project: project.to_string_lossy().into_owned(),
@@ -851,6 +853,7 @@ fn a_request_in_flight_keeps_its_link_and_a_lost_one_leaves_a_change_uncertain()
     };
     let open = AgentOp::Open {
         in_project: None,
+        role: None,
         agent: "claude".into(),
         project: "/w".into(),
         params: vec![],

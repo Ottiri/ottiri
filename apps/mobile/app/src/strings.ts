@@ -421,6 +421,12 @@ export const strings = {
     offline: (host: string) => `${host} isn't connected. Wait for it to reconnect, then try again.`,
     failed: (reason: string) => `Couldn't save this: ${reason}`,
   },
+  role: {
+    title: 'Role',
+    none: 'No role',
+    change: 'Change role',
+    oldHost: (host: string) => `Update Ottiri on ${host} first to use roles there.`,
+  },
   newChat: {
     title: 'New chat',
     openA11y: 'Start a new chat',

@@ -611,6 +611,9 @@ pub struct TerminalView {
     pub project_name: Option<String>,
     /// The Project of its folder's repository, also one that was deleted.
     pub suggested_project: Option<NamedProject>,
+    /// The id of its agent's role ([`RingSnapshot::roles`]); `None`: it has none.
+    pub role: Option<String>,
+    pub role_name: Option<String>,
     pub agent_status: Option<AgentState>,
     /// Unix ms of the last Agent Status change (the Daemon's clock); present exactly when
     /// `agent_status` is, from Daemons with `agent.status` that send it.
@@ -698,6 +701,8 @@ impl From<&TerminalInfo> for TerminalView {
             project: None,
             project_name: None,
             suggested_project: None,
+            role: None,
+            role_name: None,
             agent_status: t.agent_status.map(Into::into),
             status_at_ms: t.status_at_ms,
             background: t.background.as_ref().map(|b| BackgroundView {
@@ -809,6 +814,16 @@ pub struct RingSnapshot {
     /// The Projects that a person named and those of the listed Terminals, in the order they
     /// are shown.
     pub projects: Vec<ProjectInfo>,
+    /// The roles that an agent can get, in the order they are shown; empty while unpaired.
+    pub roles: Vec<AgentRole>,
+}
+
+/// What an agent is there for, such as Reviewer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentRole {
+    pub id: String,
+    pub name: String,
+    pub purpose: String,
 }
 
 /// A Project across Hosts (ADR-0018).

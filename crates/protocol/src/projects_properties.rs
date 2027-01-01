@@ -13,6 +13,7 @@ enum Do {
     Join(usize, usize),
     Separate(usize),
     Delete(usize),
+    Talk(usize, bool),
 }
 
 fn change() -> impl Strategy<Value = Do> {
@@ -21,7 +22,8 @@ fn change() -> impl Strategy<Value = Do> {
         1 => (id.clone(), "[a-c]{1,3}").prop_map(|(id, name)| Do::Rename(id, name)),
         3 => (id.clone(), id.clone()).prop_map(|(id, into)| Do::Join(id, into)),
         1 => id.clone().prop_map(Do::Separate),
-        1 => id.prop_map(Do::Delete),
+        1 => id.clone().prop_map(Do::Delete),
+        2 => (id, any::<bool>()).prop_map(|(id, on)| Do::Talk(id, on)),
     ]
 }
 
@@ -31,12 +33,14 @@ fn apply(list: &mut Projects, what: &Do, now: u64) {
         Do::Join(id, into) => list.join(IDS[*id], IDS[*into], now),
         Do::Separate(id) => list.separate(IDS[*id], now),
         Do::Delete(id) => list.delete(IDS[*id], now),
+        Do::Talk(id, on) => list.set_talk(IDS[*id], *on, now),
     };
 }
 
 /// Let a device talk to Hosts until none needs anything. A Host answers as `projects.rs` in
 /// `ottirid` does.
-fn settle(device: &mut Carrier, hosts: &mut [Projects], reach: &[bool]) {
+/// `old`: the one that does not know the switch for communication and drops it.
+fn settle(device: &mut Carrier, hosts: &mut [Projects], reach: &[bool], old: Option<usize>) {
     for _ in 0..20 {
         let mut quiet = true;
         for (at, host) in hosts.iter_mut().enumerate().filter(|(at, _)| reach[*at]) {
@@ -45,12 +49,16 @@ fn settle(device: &mut Carrier, hosts: &mut [Projects], reach: &[bool]) {
                 continue;
             };
             quiet = false;
-            if let Step::Merge(list) = step {
+            if let Step::Merge(list, _) = step {
                 host.merge(&list, NOW);
+                if old == Some(at) {
+                    *host = std::mem::take(host).silent();
+                }
             }
             let held = Held {
                 digest: host.digest(),
                 list: host.clone(),
+                ..Default::default()
             };
             device.got(&name, false, held, NOW);
         }
@@ -68,18 +76,24 @@ proptest! {
     fn every_host_ends_with_the_same_list(
         steps in prop::collection::vec(
             (0usize..2, change(), 0u64..5, prop::collection::vec(any::<bool>(), 3)), 1..25),
+        old in prop::option::of(0usize..3),
     ) {
         let mut devices = [Carrier::default(), Carrier::default()];
         let mut hosts = vec![Projects::default(); 3];
         for (who, what, now, reach) in &steps {
             devices[*who].change(|list| apply(list, what, *now));
-            settle(&mut devices[*who], &mut hosts, reach);
+            settle(&mut devices[*who], &mut hosts, reach, old);
         }
         for device in [0, 1, 0] {
-            settle(&mut devices[device], &mut hosts, &[true; 3]);
+            settle(&mut devices[device], &mut hosts, &[true; 3], old);
         }
-        prop_assert!(hosts.iter().all(|it| it == &hosts[0]));
-        prop_assert!(devices.iter().all(|it| it.shown() == hosts[0]));
+        // An older Host never takes the switch from the others.
+        let whole = devices[0].shown();
+        for (at, host) in hosts.iter().enumerate() {
+            let same = if old == Some(at) { whole.clone().silent() } else { whole.clone() };
+            prop_assert_eq!(host, &same);
+        }
+        prop_assert_eq!(&devices[1].shown(), &whole);
         // Every id ends somewhere, and all parts of one Project say the same.
         for id in IDS {
             let end = hosts[0].end(id);
@@ -101,6 +115,13 @@ proptest! {
         late.merge(&before, AHEAD_MAX_MS);
         prop_assert_eq!(&late, &list);
         prop_assert_eq!(late.there(IDS[id]), None);
+        prop_assert!(!late.talks(IDS[id]));
+        // Turned off is off, whatever an older copy says.
+        let mut off = before.clone();
+        off.restore(IDS[id], 0).unwrap();
+        off.set_talk(IDS[id], false, 0).unwrap();
+        off.merge(&before, AHEAD_MAX_MS);
+        prop_assert!(!off.talks(IDS[id]));
     }
 }
 
@@ -222,6 +243,7 @@ fn a_host_apart_gets_only_what_it_has() {
     let held = |list: &Projects| Held {
         digest: list.digest(),
         list: list.clone(),
+        ..Default::default()
     };
     let used = |ids: &[&str]| {
         ids.iter()
@@ -242,15 +264,34 @@ fn a_host_apart_gets_only_what_it_has() {
     device
         .change(|it| {
             it.rename("mine", "New", 6)?;
+            it.set_talk("mine", true, 7)?;
             it.rename("other", "Secret", 6)
         })
         .unwrap();
     let mine = used(&["mine", "unknown"]);
-    let Some(Step::Merge(sent)) = device.next("ssh", Some(&mine), None, NOW) else {
+    let Some(Step::Merge(sent, _)) = device.next("ssh", Some(&mine), None, NOW) else {
         panic!("it was not told");
     };
     assert_eq!((sent.name("mine"), sent.name("other")), ("New", "Other"));
+    assert!(!sent.talks("mine"), "my switch is not theirs");
     // It could not save that: it is not sent again and again.
     device.failed("ssh");
     assert_eq!(device.next("ssh", Some(&mine), None, NOW), None);
+}
+
+/// What an agent with Control can do to a Project never turns a switch on again.
+#[test]
+fn a_deleted_or_joined_project_comes_back_with_its_switch_off() {
+    let mut list = Projects::default();
+    for id in ["one", "two", "both"] {
+        list.create(id, id, 1).unwrap();
+        list.set_talk(id, id != "both", 2).unwrap();
+    }
+    list.delete("one", 3).unwrap();
+    list.rename("one", "again", 4).unwrap();
+    assert!(list.has("one") && !list.talks("one"));
+    list.join("two", "both", 3).unwrap();
+    assert!(!list.talks("two"));
+    list.separate("two", 4).unwrap();
+    assert!(list.has("two") && !list.talks("two"));
 }

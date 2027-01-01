@@ -3,7 +3,7 @@ import { useAppearance } from '../theme/AppearanceProvider';
 import type { Palette } from '../theme/palette';
 // The Terminal actions of an agent Terminal's screens (the Chat View; the Terminal View adds
 // it the same way): a header button that opens a sheet with Rename and Use automatic name
-// (RenameForm.tsx), Move to project (MoveForm.tsx), the skip-permissions switch, Startup parameters
+// (RenameForm.tsx), Move to project (MoveForm.tsx), Role (RoleForm.tsx), the skip-permissions switch, Startup parameters
 // (StartupParametersForm.tsx), Agent access (its own screen) and Close. Self-contained: `headerRight: () => <TerminalActions hostKey={…} terminalId={…} />`.
 //
 // Every skip-permissions change needs a fresh confirmation by the phone's owner
@@ -29,6 +29,7 @@ import { accessMarkLabels, accessMarks, accessOffered } from './access';
 import { agentName } from './inbox';
 import { accessRoute, artifactsRoute } from './routes';
 import { MoveForm } from './MoveForm';
+import { RoleForm } from './RoleForm';
 import { RenameForm, useRename } from './RenameForm';
 import { renameOffered, useAutomaticOffered } from './renameRules';
 import { projectLabel, terminalName } from './terminalName';
@@ -163,7 +164,7 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
 
   const [open, setOpen] = useState(false);
   // The sheet shows its actions, or the rename form or the parameters panel in their place.
-  const [view, setView] = useState<'actions' | 'rename' | 'params' | 'move'>('actions');
+  const [view, setView] = useState<'actions' | 'rename' | 'params' | 'move' | 'role'>('actions');
   const renaming = view === 'rename';
   const keyboard = useKeyboardHeight();
   const restore = useRename(hostKey, terminalId, () => undefined);
@@ -617,6 +618,8 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
   const canRename = renameOffered(host, t);
   const canRestore = useAutomaticOffered(host, t);
   const canMove = host?.features?.projects === true && state !== 'offline' && phase === 'idle';
+  const hasRoles = !!t.agent && host?.features?.roles === true;
+  const canGive = hasRoles && state !== 'offline' && phase === 'idle';
   const restoring = restore.phase !== 'idle';
   const busy = phase !== 'idle' || settle !== null || paramsPhase !== 'idle' || paramsSettle !== null;
   const note = relaunchNote(state, host, t);
@@ -663,6 +666,8 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
             />
           ) : view === 'move' && host ? (
             <MoveForm host={host} terminal={t} onDone={() => setOpen(false)} onCancel={() => setView('actions')} />
+          ) : view === 'role' && host ? (
+            <RoleForm host={host} terminal={t} onDone={() => setOpen(false)} onCancel={() => setView('actions')} />
           ) : view === 'params' && t.agent ? (
             <StartupParametersForm
               agent={t.agent}
@@ -746,6 +751,22 @@ export function TerminalActions({ hostKey, terminalId }: { hostKey: string; term
             </View>
             <Text style={styles.chevron}>›</Text>
           </Pressable>
+          {hasRoles ? (
+            <Pressable
+              testID="role-open"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canGive }}
+              disabled={!canGive}
+              onPress={() => setView('role')}
+              style={[styles.paramsRow, !canGive ? styles.disabled : null]}
+            >
+              <View style={styles.paramsText}>
+                <Text style={styles.label}>{strings.role.title}</Text>
+                <Text testID="role-current" numberOfLines={2} style={styles.hint}>{t.roleName ?? strings.role.none}</Text>
+              </View>
+              <Text style={styles.chevron}>›</Text>
+            </Pressable>
+          ) : null}
           {host?.features?.persistent ? (
             <>
               <View style={styles.row}>

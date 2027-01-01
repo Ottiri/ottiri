@@ -164,8 +164,9 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_hosted_relay_url(uniffiSelf: bigint, url: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_push_enrollment(uniffiSelf: bigint, ringId: Uint8Array, identity: Uint8Array, revision: bigint, blob: Uint8Array, expiresAtS: bigint, tokenDigest: Uint8Array, texts: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_push_triggers(uniffiSelf: bigint, needsYou: number, finished: number, asksAccess: number): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_role(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, role: Uint8Array, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_snapshot(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
-    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(uniffiSelf: bigint, hostSignKey: Uint8Array, cwd: Uint8Array, agent: Uint8Array, firstMessage: Uint8Array, projectName: Uint8Array, project: Uint8Array): bigint;
+    ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_start_chat(uniffiSelf: bigint, hostSignKey: Uint8Array, cwd: Uint8Array, agent: Uint8Array, firstMessage: Uint8Array, projectName: Uint8Array, project: Uint8Array, role: Uint8Array): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_status(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_agent(uniffiSelf: bigint, hostSignKey: Uint8Array, terminalId: Uint8Array, statusAtMs: bigint, sessionEpoch: bigint): bigint;
     ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_stop_artifact(uniffiSelf: bigint, hostSignKey: Uint8Array, id: Uint8Array, uniffi_out_err: UniffiRustCallStatus): void;
@@ -251,6 +252,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_hosted_relay_url(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_enrollment(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_push_triggers(): number;
+    ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_role(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_snapshot(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_start_chat(): number;
     ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_status(): number;

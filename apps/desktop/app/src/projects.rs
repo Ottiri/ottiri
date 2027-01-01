@@ -5,6 +5,7 @@ use ottiri_hostlink::HostSnapshot;
 use ottiri_protocol::{
     msg::TerminalInfo,
     projects::{Place, Projects},
+    roles::{Role, Roles},
 };
 use ottiri_terminal::place;
 use serde_json::Value;
@@ -16,6 +17,7 @@ pub const NONE: &str = "none";
 #[derive(Clone, Default)]
 pub struct World {
     pub list: Projects,
+    pub roles: Roles,
     /// What each repository is called that nobody gave a name.
     names: HashMap<String, String>,
     /// Hosts that know Projects.
@@ -24,9 +26,14 @@ pub struct World {
 
 impl World {
     /// `knows` are the Hosts that said so, also when they are away now.
-    pub fn new(list: Projects, hosts: &[HostSnapshot], knows: &HashSet<String>) -> Self {
+    pub fn new(
+        (list, roles): (Projects, Roles),
+        hosts: &[HostSnapshot],
+        knows: &HashSet<String>,
+    ) -> Self {
         let mut world = Self {
             list,
+            roles,
             names: HashMap::new(),
             knows: knows.clone(),
         };
@@ -60,6 +67,11 @@ impl World {
         let given = given.any(|(it, entry)| it == id && entry.name.is_some());
         let own = self.names.get(id).filter(|_| !given);
         label(own.map_or_else(|| self.list.name(id), String::as_str))
+    }
+
+    pub fn role(&self, info: &TerminalInfo) -> Option<Role> {
+        info.spec.direct_agent()?;
+        self.roles.of(&info.meta)
     }
 
     /// The name of the Project of a session, else that of its folder.

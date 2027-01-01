@@ -845,7 +845,7 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
         | ClientMsg::SessionPage { .. }
         | ClientMsg::SessionUnsubscribe { .. } => true,
         // A rename or its clear (rename.rs), the persistent mark (control.rs), or the choice of
-        // a Project (projects.rs), in the shapes the Daemon allows a phone.
+        // a Project (projects.rs) or a role (roles.rs), in the shapes the Daemon allows a phone.
         ClientMsg::TermUpdate {
             session_id, meta, ..
         } => {
@@ -854,6 +854,7 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
             shapes::is_mobile_custom_title_update(session, meta)
                 || shapes::is_mobile_persistent_update(session, meta)
                 || ottiri_protocol::projects::is_mobile_update(session, meta)
+                || ottiri_protocol::roles::is_mobile_update(session, meta)
         }
         // A Desktop's attendance report and the Host's own link helper; the
         // Daemon refuses both from a Mobile.

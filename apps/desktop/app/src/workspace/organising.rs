@@ -5,9 +5,11 @@ use crate::projects::{Choice, NONE, Suggestion, World};
 use ottiri_protocol::{
     cap,
     projects::{Carrier, Held, Place, Projects, chosen},
+    roles::Roles,
 };
 
 const FILE: &str = "projects.json";
+const ROLES: &str = "roles.json";
 
 /// What a list of Projects is open for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,20 +41,32 @@ pub(super) struct Work {
 impl Work {
     pub fn new(root: &Path) -> Self {
         Self {
-            carrier: Carrier::new(Projects::restored(
-                crate::saved::read(root, FILE).unwrap_or_default(),
-            )),
+            carrier: Carrier::new(
+                Projects::restored(crate::saved::read(root, FILE).unwrap_or_default()),
+                Roles::restored(crate::saved::read(root, ROLES).unwrap_or_default()),
+            ),
             ..Default::default()
         }
     }
 }
 
 /// Another window of this profile may have written the file meanwhile.
-fn keep(root: &Path, list: &Projects) -> std::io::Result<()> {
-    let _one = crate::saved::lock(root, FILE)?;
-    let mut all: Projects = crate::saved::read(root, FILE).unwrap_or_default();
-    all.merge(list, now());
-    crate::saved::replace(root, FILE, &serde_json::to_vec(&all)?)
+fn keep<T: Default + serde::Serialize + serde::de::DeserializeOwned>(
+    root: &Path,
+    file: &str,
+    add: impl FnOnce(&mut T) -> bool,
+) -> std::io::Result<()> {
+    let _one = crate::saved::lock(root, file)?;
+    let mut all: T = crate::saved::read(root, file).unwrap_or_default();
+    add(&mut all);
+    crate::saved::replace(root, file, &serde_json::to_vec(&all)?)
+}
+
+/// Why something was refused, for a person.
+pub(super) fn sentence(why: &str) -> String {
+    let mut letters = why.chars();
+    let first = letters.next().map(|it| it.to_ascii_uppercase());
+    first.into_iter().chain(letters).collect()
 }
 
 /// What a part of a Project is, for a person.
@@ -103,7 +117,11 @@ impl App {
                 });
             }
         }
-        let world = World::new(work.carrier.shown(), hosts, &work.knows);
+        let world = World::new(
+            (work.carrier.shown(), work.carrier.roles().clone()),
+            hosts,
+            &work.knows,
+        );
         work.all = world.all(hosts);
         work.world = Rc::new(world);
     }
@@ -126,8 +144,15 @@ impl App {
 
     fn keep_projects(&self) {
         // The Hosts have the list too, so this is only for the next start.
-        if let Err(error) = keep(&self.root, self.work.borrow().carrier.list()) {
-            eprintln!("ottiri: {FILE} is not saved: {error}");
+        let work = self.work.borrow();
+        let (list, roles) = (work.carrier.list(), work.carrier.roles());
+        let saved = keep(&self.root, FILE, |all: &mut Projects| {
+            all.merge(list, now())
+        });
+        let saved =
+            saved.and_then(|()| keep(&self.root, ROLES, |all: &mut Roles| all.merge(roles, now())));
+        if let Err(error) = saved {
+            eprintln!("ottiri: the projects and roles are not saved: {error}");
         }
     }
 
@@ -137,18 +162,58 @@ impl App {
         ids: &[&str],
         what: impl FnOnce(&mut Projects, u64) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
-        let done = {
-            let mut work = self.work.borrow_mut();
+        self.reorganise(|carrier| {
             // One that only a Host outside the Ring told about is the Ring's from now on.
-            let known = work.carrier.shown().only(ids.iter().copied());
-            work.carrier.change(|list| {
+            let known = carrier.shown().only(ids.iter().copied());
+            carrier.change(|list| {
                 list.merge(&known, now());
                 what(list, now())
             })
-        };
+        })
+    }
+
+    pub(super) fn reorganise<T>(&self, what: impl FnOnce(&mut Carrier) -> T) -> T {
+        let done = what(&mut self.work.borrow_mut().carrier);
         self.keep_projects();
         self.refresh();
         done
+    }
+
+    /// Let the agents of a Project communicate, or not any more.
+    pub(super) fn let_talk(&self, id: &str) {
+        let on = !self.known_work().list.talks(id);
+        if let Err(why) = self.organise(&[id], |list, now| list.set_talk(id, on, now)) {
+            return self.notice(&sentence(why));
+        }
+        let of = self.hosts_of(id);
+        let hosts = self.hosts.snapshot();
+        let apart = of.iter().filter(|id| self.hosts.apart(id));
+        let apart: Vec<_> = apart.map(|id| self.hosts.name(id)).collect();
+        if on && !apart.is_empty() {
+            let which = apart.join(", ");
+            self.notice(&format!(
+                "Agents on {which} take no part: it is not in your Ring."
+            ));
+        }
+        let old = hosts.iter().filter(|host| {
+            let host = &host.status;
+            of.contains(&host.host)
+                && host.usable()
+                && !host.daemon_capabilities.iter().any(|it| it == cap::ROLES)
+        });
+        let old: Vec<_> = old.map(|it| self.hosts.name(&it.status.host)).collect();
+        if on && !old.is_empty() {
+            let which = old.join(", ");
+            self.notice(&format!(
+                "Update {which}: agents there take part after that."
+            ));
+        }
+    }
+
+    /// Those of the Hosts that are only reached over SSH.
+    pub(super) fn apart(&self, hosts: &[HostSnapshot]) -> HashSet<String> {
+        let all = hosts.iter().map(|it| it.status.host.clone());
+        all.filter(|id| self.hosts.apart(id)).collect()
     }
 
     /// The Hosts that have sessions of a Project, the one used last first.
@@ -414,10 +479,7 @@ impl App {
 
     fn say_refused(&self, done: Result<(), &'static str>) -> bool {
         if let Err(why) = done {
-            let mut letters = why.chars();
-            let first = letters.next().map(|it| it.to_ascii_uppercase());
-            let why: String = first.into_iter().chain(letters).collect();
-            self.ui.set_work_error(why.into());
+            self.ui.set_work_error(sentence(why).into());
         }
         done.is_ok()
     }

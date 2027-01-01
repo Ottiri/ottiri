@@ -429,7 +429,7 @@ proptest! {
         for row in rows {
             let mut m = f.from.screen();
             below(&mut m, &f, std::slice::from_ref(&row));
-            prop_assert!(!composer_on(HookAgent::Claude, &m), "{row:?}\n{}", shown(&m));
+            prop_assert!(!known_on(HookAgent::Claude, &m), "{row:?}\n{}", shown(&m));
         }
     }
 
@@ -538,7 +538,49 @@ proptest! {
         prop_assume!(f.bottom + rows.len() < usize::from(f.from.rows));
         let mut m = f.from.screen();
         below(&mut m, &f, &rows);
-        prop_assert!(!composer_on(HookAgent::Codex, &m), "{rows:?}\n{}", shown(&m));
+        prop_assert!(!known_on(HookAgent::Codex, &m), "{rows:?}\n{}", shown(&m));
+    }
+
+    /// Whatever an agent writes around its input box, the box takes a message while the caret is in
+    /// it. It does not without the caret, or when a menu opened above it for a word of the message.
+    #[test]
+    fn an_input_with_the_caret_takes_a_message_whatever_is_around_it(
+        (agent, f) in agents().prop_flat_map(|agent| (Just(agent), any_framed(agent))),
+        above in prop::collection::vec("[ -~●✻⚠❯│]{0,48}", 1..3),
+        under in prop::collection::vec("[ -~●✻⚠❯│]{0,48}", 1..3),
+        draft in prop_oneof![Just(String::new()), "[a-z]{1,8}( [/@$]?[a-z]{1,8}){0,3} [a-z]{1,8}"],
+        opens in "[a-z]{1,8} [/@$][a-z]{1,6} [a-z]{1,8}",
+        entry in "  [/+]? ?[a-z]{2,8}( {3,9}[a-z]{3,9}){0,2}",
+    ) {
+        let cols = usize::from(f.from.cols);
+        prop_assume!(f.bottom + under.len() < usize::from(f.from.rows));
+        let mark = if agent == HookAgent::Claude { "❯\u{a0}" } else { "› " };
+        let mut m = f.from.screen();
+        for (i, row) in above.iter().enumerate() {
+            draw(&mut m, f.top - 1 - i, &start(row, cols - 2));
+        }
+        below(&mut m, &f, &under);
+        caret(&mut m, f.head, 2);
+        prop_assert!(composer_empty_on(agent, &m), "{}", shown(&m));
+        let typed = |m: &mut ScreenModel, text: &str| {
+            draw(m, f.head, &format!("{mark}{text}"));
+            caret(m, f.head, 2 + width(text));
+        };
+        if !draft.is_empty() {
+            typed(&mut m, &draft);
+            let text = composer_text_on(agent, &m);
+            prop_assert_eq!(text.as_deref(), Some(draft.as_str()), "{}", shown(&m));
+        }
+        typed(&mut m, &opens);
+        prop_assert!(composer_on(agent, &m), "{}", shown(&m));
+        prop_assume!(entry.trim_end() != start(&above[0], cols - 2).trim_end());
+        draw(&mut m, f.top - 1, &entry);
+        prop_assert_eq!(composer_on(agent, &m), known_on(agent, &m), "{}", shown(&m));
+        // The keyboard is elsewhere: a dialog or a panel has it.
+        typed(&mut m, "text");
+        prop_assert!(composer_on(agent, &m), "{}", shown(&m));
+        m.feed(b"\x1b[?25l");
+        prop_assert_eq!(composer_on(agent, &m), known_on(agent, &m), "{}", shown(&m));
     }
 
     /// Bug: each new row that Claude Code writes right above its input was taken for a menu: the
@@ -596,12 +638,19 @@ proptest! {
         let row = row.unwrap();
         // A short hint is alone on its row, and no menu was seen above one.
         prop_assume!(claude_box_row(row.trim()) == Some(BoxRow::Footed));
-        let mut m = f.from.screen();
+        // A menu is open only for a word that starts like its entries.
+        let typed = || {
+            let mut m = f.from.screen();
+            draw(&mut m, f.head, "❯\u{a0}/a");
+            caret(&mut m, f.head, 4);
+            m
+        };
+        let mut m = typed();
         draw(&mut m, f.top - 2, &start(&entry, cols));
         draw(&mut m, f.top - 1, &row);
         prop_assert!(!composer_on(HookAgent::Claude, &m), "{}", shown(&m));
         // Nor is the note one where a menu's entry stands.
-        let mut m = f.from.screen();
+        let mut m = typed();
         draw(&mut m, f.top - 1, &format!("  {}", start(&note, cols - 8)));
         prop_assert!(!composer_on(HookAgent::Claude, &m), "{}", shown(&m));
     }

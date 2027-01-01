@@ -206,7 +206,9 @@ pub(crate) fn open_spec(
 }
 
 /// Starts `agent` in `cwd` on Host `host` with `first_message`; the new Terminal's id.
-/// `chosen`: the Project a person chose, empty for none; without it the folder's. On success the Host becomes the default of the next new chat.
+/// `chosen`: the Project a person chose, empty for none; without it the folder's. `role`: its
+/// agent's role, if it gets one. On success the Host becomes the default of the next new chat.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_chat(
     core: Arc<Core>,
     host: String,
@@ -215,6 +217,7 @@ pub(crate) async fn start_chat(
     first_message: String,
     project_name: String,
     chosen: Option<String>,
+    role: Option<String>,
 ) -> Result<String, FfiError> {
     if !AGENTS.contains(&agent.as_str()) {
         return Err(FfiError::internal(format!("cannot start {agent}")));
@@ -223,13 +226,15 @@ pub(crate) async fn start_chat(
         return Err(FfiError::internal("no project"));
     }
     check_message(&first_message)?;
-    let needs: &[&str] = match chosen {
-        Some(_) => &[FIRST_MESSAGE, crate::projects::PROJECTS],
-        None => &[FIRST_MESSAGE],
-    };
-    let t = request::target(&core, &host, needs)?;
+    let mut needs = vec![FIRST_MESSAGE];
+    needs.extend(chosen.as_ref().map(|_| crate::projects::PROJECTS));
+    needs.extend(role.as_ref().map(|_| crate::roles::ROLES));
+    let t = request::target(&core, &host, &needs)?;
     if let Some(id) = &chosen {
         crate::projects::bring(&core, &t, id).await?;
+    }
+    if let Some(id) = &role {
+        crate::projects::bring_role(&core, &t, id).await?;
     }
     let terminal = random_uuid()?;
     // Claude Code takes the session id it will write; Codex picks its own.
@@ -250,6 +255,10 @@ pub(crate) async fn start_chat(
     );
     if let Some(id) = chosen {
         let meta = ottiri_protocol::projects::META;
+        spec.meta.insert(meta.into(), id.into());
+    }
+    if let Some(id) = role {
+        let meta = ottiri_protocol::roles::META;
         spec.meta.insert(meta.into(), id.into());
     }
     let timeout = core.cfg.start_chat_timeout;

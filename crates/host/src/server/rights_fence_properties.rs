@@ -58,7 +58,7 @@ proptest! {
             target: id(0),
             target_run: target.run,
             sender: if peer {
-                Sender::Peer(from, session.clone())
+                Sender::Peer(from, session.clone(), None)
             } else {
                 Sender::Local(id(1), sender.run + u64::from(old_run))
             },

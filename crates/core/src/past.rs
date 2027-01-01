@@ -19,7 +19,7 @@ use crate::codex::{self, bounded_insert};
 use crate::ctx::HostCtx;
 use crate::sessions::valid_session_id;
 use ottiri_protocol::msg::{
-    PastSession, PastSessionsCursor, PastSessionsPage, Speaker, PAST_SESSIONS_PAGE_DEFAULT,
+    PastSession, PastSessionsCursor, PastSessionsPage, PAST_SESSIONS_PAGE_DEFAULT,
     PAST_SESSIONS_PAGE_MAX, PAST_SESSION_BRANCH_MAX_CHARS, PAST_SESSION_TITLE_MAX_CHARS,
 };
 use std::collections::HashMap;
@@ -347,7 +347,7 @@ fn codex_summary(lines: &mut dyn Iterator<Item = serde_json::Value>) -> Summary 
             }
             Some("event_msg") => {
                 // A malformed `user_message` (no string `message`) no longer counts.
-                if let Some(m) = codex::message(&json).filter(|m| m.from == Speaker::User) {
+                if let Some(m) = codex::message(&json).filter(codex::typed) {
                     s.message_count = s.message_count.saturating_add(1);
                     if s.title.is_empty() {
                         s.title = crate::text_projection::clip(m.text.trim(), 120);

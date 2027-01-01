@@ -13,12 +13,12 @@ import { minimumTarget, ThemedButton as Button, ThemedText as Text, ThemedTextIn
 
 const p = strings.project;
 
-/** Why a change of a Project was not made. */
-export function projectError(e: unknown, host: string): string {
+/** Why a change of a Project, or of a role, was not made. */
+export function projectError(e: unknown, host: string, oldHost = p.oldHost): string {
   const f: RingFailure = e instanceof RingError ? e.failure : { kind: 'internal', message: String(e) };
   switch (f.kind) {
     case 'unsupported':
-      return p.oldHost(host);
+      return oldHost(host);
     case 'host-offline':
     case 'unknown-host':
     case 'stale':
@@ -69,10 +69,11 @@ export interface PickerOption extends NamedProject {
   detail?: string;
 }
 
-/** A list of Projects to choose one from; with `onCreate` also none and a new one. */
-export function ProjectPicker({ title, hint, options, selected, busy = false, error = null, empty, onPick, onCreate, onCancel }: {
+/** A list of Projects to choose one from; with `onCreate` also none and a new one. Also of roles (RoleForm.tsx). */
+export function ProjectPicker({ title, hint, icon = 'folder', options, selected, busy = false, error = null, empty, onPick, onCreate, onCancel }: {
   title: string;
   hint?: string;
+  icon?: IconName;
   options: PickerOption[];
   /** An id, empty for none. */
   selected?: string;
@@ -106,7 +107,7 @@ export function ProjectPicker({ title, hint, options, selected, busy = false, er
     <View style={styles.form}>
       <Text accessibilityRole="header" style={styles.title}>{title}</Text>
       {hint ? <Text style={styles.hint}>{hint}</Text> : null}
-      {options.map((o) => row(`pick-${o.id}`, 'folder', o.name, o.id === selected, () => onPick(o.id), o.detail))}
+      {options.map((o) => row(`pick-${o.id || 'none'}`, o.id ? icon : 'cross', o.name, o.id === selected, () => onPick(o.id), o.detail))}
       {empty && options.length === 0 ? <Text testID="pick-empty" style={styles.hint}>{empty}</Text> : null}
       {onCreate ? row('pick-none', 'cross', p.none, selected === '', () => onPick('')) : null}
       {onCreate ? row('pick-new', 'plus', p.create, false, () => setNaming(true)) : null}

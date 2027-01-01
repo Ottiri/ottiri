@@ -1,6 +1,7 @@
 use crate::ctx::HostCtx;
 use crate::sessions::{MessagePreview, ProjectInfo, SessionInfo};
 use crate::time::system_time_to_iso;
+use ottiri_protocol::agent_control::NOTE;
 use ottiri_protocol::msg::{LastLine, Speaker};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -501,7 +502,7 @@ pub(crate) fn user_prompt(json: &serde_json::Value) -> Option<String> {
     }
     let typed = |s: &str| {
         crate::chat::claude_user_text(s)
-            .filter(|t| t != "/clear")
+            .filter(|t| t != "/clear" && !t.starts_with(NOTE))
             .map(|t| crate::text_projection::clip(&t, 120))
     };
     let content = json

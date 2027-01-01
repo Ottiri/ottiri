@@ -119,6 +119,8 @@ pub enum ChatSender {
     OtherAgent,
 }
 
+/// How a message begins that Ottiri itself types to an agent. No session is named after it.
+pub const NOTE: &str = "[Ottiri] ";
 /// The sender line of a message that comes from a Terminal starts with this.
 pub const SENDER_LINE_TERMINAL: &str = "From Ottiri Terminal \"";
 /// The sender line of a message from the user through `ottirid mcp` starts with this.
@@ -732,6 +734,9 @@ pub enum AgentOp {
         /// own, else what the folder suggests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         in_project: Option<String>,
+        /// Its role, by its name or id. Absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
     },
     /// Open an agent Terminal on another Host, `host` (its Ring sign key):
     /// [`Opened`]. Its own operation, never `open` with a Host: a Daemon that does not know
@@ -753,6 +758,14 @@ pub enum AgentOp {
         in_project: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen: Option<ChosenProject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
+    /// Give a Terminal a role, never the caller's own: [`HasRole`].
+    RoleSet {
+        terminal: TerminalArg,
+        /// Its name or id; `none` for none.
+        role: String,
     },
     /// Move a Terminal to another Project, never the caller's own: [`InProject`].
     #[serde(rename_all = "camelCase")]
@@ -934,6 +947,9 @@ pub struct Held {
     /// It holds at least one Link.
     #[serde(default)]
     pub link: bool,
+    /// The agents of its Project work together (ADR-0019).
+    #[serde(default)]
+    pub team: bool,
     /// At least one of its Links has Answer prompts.
     #[serde(default)]
     pub answer_prompts: bool,
@@ -973,6 +989,7 @@ impl AgentOp {
             AgentOp::Projects => "projects",
             AgentOp::Open { .. } => "open",
             AgentOp::OpenOn { .. } => "open-on",
+            AgentOp::RoleSet { .. } => "role-set",
             AgentOp::ProjectMove { .. } => "project-move",
             AgentOp::ProjectEdit { .. } => "project-edit",
             AgentOp::Close { .. } => "close",
@@ -1116,6 +1133,14 @@ pub struct Whoami {
     /// The name of the Project it belongs to; `project` is its folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_project: Option<String>,
+    /// What the user gave it to do ([`crate::roles`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_purpose: Option<String>,
+    /// The agents of its Project work together (ADR-0019).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team: bool,
     /// Whether the caller's Terminal runs an agent (false for a shell and for the user).
     pub agent_terminal: bool,
     /// The calling Terminal's own rights (what `rights` answers it), absent for the user
@@ -1155,6 +1180,14 @@ pub struct TerminalEntry {
     /// The name of the Project it belongs to; `project` is its folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// It is in the caller's team (ADR-0019).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team: bool,
+    /// An agent that Ottiri cannot bring messages yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_no_messages: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_status: Option<crate::msg::AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1202,6 +1235,16 @@ pub struct Opened {
     /// The name of the Project it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_project: Option<String>,
+    /// The name of its role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+/// The answer to `role-set`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct HasRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -1421,6 +1464,9 @@ pub struct ProjectList {
     /// What this Host knows of the Projects that these folders belong to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<NamedProject>,
+    /// The roles that a Terminal can have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<crate::roles::Role>,
     #[serde(default)]
     pub hosts: Vec<HostStatus>,
 }
@@ -1801,6 +1847,7 @@ mod tests {
             (
                 AgentOp::Open {
                     in_project: None,
+                    role: None,
                     agent: "claude".into(),
                     project: "/p".into(),
                     params: vec!["--model opus".into()],
@@ -1813,6 +1860,7 @@ mod tests {
             (
                 AgentOp::Open {
                     in_project: None,
+                    role: None,
                     agent: "shell".into(),
                     project: "/p".into(),
                     params: vec![],
@@ -2077,6 +2125,7 @@ mod tests {
         let op = AgentOp::OpenOn {
             chosen: None,
             in_project: None,
+            role: None,
             host: "gkey".into(),
             agent: "claude".into(),
             project: "/p".into(),
@@ -2208,6 +2257,9 @@ mod tests {
         let list = TerminalList {
             terminals: vec![TerminalEntry {
                 in_project: None,
+                role: None,
+                team: false,
+                takes_no_messages: false,
                 host: Some("gkey".into()),
                 terminal: t(2),
                 name: None,
@@ -2263,6 +2315,7 @@ mod tests {
                 agents: vec!["claude".into()],
                 terminals: 1,
             }],
+            roles: vec![],
             hosts: vec![],
         };
         let v = json!({"projects": [{"host": "gkey", "path": "/p", "agents": ["claude"],

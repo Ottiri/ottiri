@@ -128,7 +128,7 @@ fn title_from(ctx: &HostCtx, agent: ChatAgent, sid: &str, f: &mut File) -> Optio
                 }
                 // A picture alone gives no title; the words may come with a later prompt.
                 first = codex::message(&json)
-                    .filter(|m| m.from == Speaker::User && !m.text.trim().is_empty())
+                    .filter(|m| codex::typed(m) && !m.text.trim().is_empty())
                     .map(|m| m.text.trim().replace('\n', " ").chars().take(120).collect());
                 if first.is_some() {
                     break;

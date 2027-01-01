@@ -2,6 +2,7 @@
 //! or another session is on the screen, and shows what can be done with it now.
 use super::*;
 use ottiri_protocol::cap::{PROJECTS, TERM_PERSISTENT};
+use ottiri_protocol::roles::Role;
 
 /// What an open menu belongs to.
 #[derive(Clone)]
@@ -34,7 +35,14 @@ fn keeps(host: &HostSnapshot) -> bool {
 
 /// What the menu offers for `id` on `host`. Nothing once it is gone. `short`: beside the title,
 /// where the bar has the rest.
-fn of_session(icons: &Icons, host: &HostSnapshot, id: Uuid, short: bool) -> Vec<MenuEntry> {
+/// `role`: what it has, when its Host knows roles.
+fn of_session(
+    icons: &Icons,
+    host: &HostSnapshot,
+    id: Uuid,
+    short: bool,
+    role: Option<Option<Role>>,
+) -> Vec<MenuEntry> {
     let online = host.status.usable();
     let mut list = host.terminals.iter().flatten();
     let Some(info) = list.find(|info| info.terminal == id) else {
@@ -66,6 +74,18 @@ fn of_session(icons: &Icons, host: &HostSnapshot, id: Uuid, short: bool) -> Vec<
         },
         ..entry(Deed::Move, &icons.get_folder(), "Move to project…", sorts)
     });
+    if info.spec.direct_agent().is_some() {
+        let can = online && role.is_some();
+        rows.push(MenuEntry {
+            note: match &role {
+                Some(Some(role)) => roles::short(&label(&role.name)).into(),
+                Some(None) => Default::default(),
+                None if online && !sorts => "Update its Host".into(),
+                None => Default::default(),
+            },
+            ..entry(Deed::Role, &icons.get_person(), "Role…", can)
+        });
+    }
     // In a list by Project its Host has no row of its own.
     if !online && !short {
         let text = match host.status.host == LOCAL_HOST_ID {
@@ -141,8 +161,13 @@ fn of_computer(
     rows
 }
 
-/// The same for a Project. `parts`: something was joined to it.
-fn of_project(icons: &Icons, id: &str, parts: bool, can_start: bool) -> Vec<MenuEntry> {
+/// The same for a Project. `parts`: something was joined to it. `talks`: its agents communicate.
+fn of_project(
+    icons: &Icons,
+    id: &str,
+    (parts, talks): (bool, bool),
+    can_start: bool,
+) -> Vec<MenuEntry> {
     let folder = icons.get_folder();
     let start = entry(Deed::Create, &icons.get_plus(), "New session", can_start);
     if id == NONE {
@@ -152,6 +177,15 @@ fn of_project(icons: &Icons, id: &str, parts: bool, can_start: bool) -> Vec<Menu
         start,
         entry(Deed::RenameProject, &icons.get_pencil(), "Rename", true),
         entry(Deed::Join, &icons.get_link(), "Join with…", true),
+        MenuEntry {
+            marked: talks,
+            ..entry(
+                Deed::Talk,
+                &icons.get_talk(),
+                "Let its agents communicate",
+                true,
+            )
+        },
     ];
     if parts {
         rows.push(entry(Deed::Separate, &folder, "Separate…", true));
@@ -229,12 +263,19 @@ impl App {
             Some(Of::Session((id, session), short)) => {
                 let id = now(id);
                 let host = hosts.iter().find(|host| host.status.host == id);
-                host.map_or(Vec::new(), |host| of_session(&icons, host, session, short))
+                host.map_or(Vec::new(), |host| {
+                    let info = host.terminals.iter().flatten();
+                    let info = info.into_iter().find(|info| info.terminal == session);
+                    let work = self.known_work();
+                    let role = self.gives_roles(host).then(|| work.role(info?));
+                    of_session(&icons, host, session, short, role)
+                })
             }
             Some(Of::Project(id)) => {
                 let work = self.work.borrow();
                 let there = id == NONE || work.all.contains(&id);
-                let parts = work.world.list.parts(&id).next().is_some();
+                let list = &work.world.list;
+                let parts = (list.parts(&id).next().is_some(), list.talks(&id));
                 let can_start = self.ui.get_can_create();
                 match there {
                     true => of_project(&icons, &id, parts, can_start),

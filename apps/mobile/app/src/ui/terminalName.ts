@@ -19,6 +19,11 @@ export function agentName(id: string | undefined): string {
   return strings.agentName[id] ?? id;
 }
 
+/** The agent, with its role when it has one. */
+export function agentAndRole(t: Terminal, between = ' · '): string {
+  return [agentName(t.agent), t.roleName].filter(Boolean).join(between);
+}
+
 /** The status a row shows. */
 export function statusLabel(t: Terminal): string {
   if (t.exitCode !== undefined && t.exitCode !== null) {
@@ -45,12 +50,12 @@ export function terminalName(t: Terminal): string {
   return t.customTitle || t.title || strings.terminal.title(agentName(t.agent), projectLabel(t));
 }
 
-/** Where the Terminal runs: agent, Project and Host (the status is shown on its own). */
+/** Where the Terminal runs: agent and role, Project and Host (the status is shown on its own). */
 export function terminalPlace(t: Terminal, host: string): string {
-  return strings.terminalName.place(agentName(t.agent), projectLabel(t), host);
+  return strings.terminalName.place(agentAndRole(t), projectLabel(t), host);
 }
 
 export function terminalNameA11y(t: Terminal, host: string): string {
   const name = t.persistent ? `${terminalName(t)}, ${strings.terminalActions.persistent}` : terminalName(t);
-  return strings.terminalName.rowA11y(name, agentName(t.agent), projectLabel(t), host, statusLabel(t));
+  return strings.terminalName.rowA11y(name, agentAndRole(t, ', '), projectLabel(t), host, statusLabel(t));
 }

@@ -74,10 +74,13 @@ impl App {
 
     fn world<T>(&self, run: impl FnOnce(&World) -> T) -> T {
         let (hosts, known) = (self.hosts.snapshot(), self.hosts.known());
+        let apart = self.apart(&hosts);
         run(&World {
             hosts: &hosts,
             known: &known,
             titles: &self.state.borrow().titles,
+            work: &self.known_work(),
+            apart: &apart,
         })
     }
 

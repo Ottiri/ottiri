@@ -521,7 +521,7 @@ impl Why {
             Why::Screen(WaitReason::Draft) => {
                 "there is unsent text in the target's input box: the user can send or clear it"
             }
-            Why::Screen(WaitReason::NoComposer) => {
+            Why::Screen(WaitReason::NoComposer(_)) => {
                 "the target's screen does not show its input box: a menu or another screen may be \
                  open there, which the user can close"
             }
@@ -538,6 +538,7 @@ impl Why {
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Why::Screen(WaitReason::NoComposer(lacks)) => write!(f, "screen: no-composer, {lacks}"),
             Why::Screen(w) => write!(f, "screen: {}", w.name()),
             Why::InputQueued => f.write_str("input-queued"),
             Why::OutputUnfed => f.write_str("output-unfed"),
@@ -2995,10 +2996,10 @@ mod tests {
         let mut slot = None;
         let mut l = look(Readiness::Later(None));
         l.working = Some(true);
-        let why = Some(Why::Screen(WaitReason::NoComposer));
+        let why = Some(Why::Screen(WaitReason::NoComposer("no caret")));
         let line = Waiting::note(&mut slot, T, id(1), why, &l).expect("first reason");
         assert!(
-            line.ends_with("waits: screen: no-composer (agent working)"),
+            line.ends_with("waits: screen: no-composer, no caret (agent working)"),
             "{line}"
         );
         assert_eq!(Waiting::note(&mut slot, T, id(1), why, &l), None);
@@ -3040,10 +3041,10 @@ mod tests {
                 .and_then(|q| q.why.as_ref().and_then(|w| w.why))
         };
         let (r, f) = queue(bounds(), look(Readiness::Later(None)));
-        f.set(|l| l.wait = Some(WaitReason::NoComposer));
+        f.set(|l| l.wait = Some(WaitReason::NoComposer("no caret")));
         admit(&r, id(1), "a").unwrap();
         until("no composer", || {
-            why(&r) == Some(Why::Screen(WaitReason::NoComposer))
+            why(&r) == Some(Why::Screen(WaitReason::NoComposer("no caret")))
         });
         f.set(|l| {
             l.readiness = Readiness::Now;

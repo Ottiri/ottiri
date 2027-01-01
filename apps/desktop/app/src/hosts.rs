@@ -715,7 +715,11 @@ impl Hosts {
         &self,
         (host, id): (&str, Uuid),
         project: &str,
-        (start, (work, chosen)): (&Start, (Projects, Option<serde_json::Value>)),
+        (start, (work, chosen), role): (
+            &Start,
+            (Projects, Option<serde_json::Value>),
+            Option<serde_json::Value>,
+        ),
         (cols, rows): (u16, u16),
         wake: Wake,
         done: impl FnOnce(Result<OpenReply, HostError>) + Send + 'static,
@@ -724,6 +728,7 @@ impl Hosts {
         let (launch, title) = start.launch(project);
         let title = ("title".to_owned(), title.into());
         let chosen = chosen.map(|it| (projects::META.to_owned(), it));
+        let role = role.map(|it| (ottiri_protocol::roles::META.to_owned(), it));
         if !work.is_empty() {
             let params = serde_json::json!({ "list": work });
             host.call("projects_merge".into(), params, Box::new(|_| ()));
@@ -733,7 +738,7 @@ impl Hosts {
             launch,
             cols,
             rows,
-            meta: std::iter::once(title).chain(chosen).collect(),
+            meta: std::iter::once(title).chain(chosen).chain(role).collect(),
             first_message: None,
             adopt_existing: matches!(start, Start::Agent(_, Some(_), _)),
         };
@@ -813,7 +818,10 @@ impl Hosts {
     ) {
         let (method, params) = match step {
             Step::Get => ("projects_get", serde_json::json!({})),
-            Step::Merge(list) => ("projects_merge", serde_json::json!({ "list": list })),
+            Step::Merge(list, roles) => {
+                let both = serde_json::json!({ "list": list, "roles": roles });
+                ("projects_merge", both)
+            }
         };
         match self.host(host) {
             Ok(host) => host.call(method.into(), params, typed(done)),
@@ -1081,6 +1089,17 @@ impl Hosts {
     ) {
         let key = ottiri_protocol::terminal_meta::PERSISTENT_KEY;
         let meta = [(key.to_owned(), on.into())].into_iter().collect();
+        self.mark(host, id, meta, done);
+    }
+
+    /// Change what a person set for a session.
+    pub fn mark(
+        &self,
+        host: &str,
+        id: Uuid,
+        meta: serde_json::Map<String, serde_json::Value>,
+        done: impl FnOnce(Result<(), HostError>) + Send + 'static,
+    ) {
         match self.host(host) {
             Ok(host) => {
                 let done = Box::new(move |reply: Result<_, _>| done(reply.map(|_| ())));

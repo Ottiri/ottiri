@@ -661,6 +661,10 @@ fn mcp_child_process_full_session() {
         [
             "ottiri_whoami",
             "ottiri_request",
+            "ottiri_terminals",
+            "ottiri_send",
+            "ottiri_read",
+            "ottiri_wait",
             "ottiri_artifact_publish",
             "ottiri_artifact_list",
             "ottiri_artifact_delete"
@@ -763,14 +767,18 @@ fn mcp_tools_follow_the_terminals_rights() {
     let init = m.answer(i);
     assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    let two = [
+    let own = [
         "ottiri_whoami",
         "ottiri_request",
+        "ottiri_terminals",
+        "ottiri_send",
+        "ottiri_read",
+        "ottiri_wait",
         "ottiri_artifact_publish",
         "ottiri_artifact_list",
         "ottiri_artifact_delete",
     ];
-    assert_eq!(m.tools(), two);
+    assert_eq!(m.tools(), own);
     m.quiet(ms(500));
 
     // Not listed: refused by the Daemon exactly as before.
@@ -828,16 +836,16 @@ fn mcp_tools_follow_the_terminals_rights() {
     // Control on: everything.
     set(&mut w, RightsChange::Control { on: true });
     m.list_changed();
-    assert_eq!(m.tools().len(), 25);
+    assert_eq!(m.tools().len(), 26);
 
     // All taken back: the tools go.
     set(&mut w, RightsChange::Control { on: false });
     m.list_changed();
     w.link(&a, &b, false);
-    // One or two notifications, as the changes are seen; the list ends with two tools.
+    // One or two notifications, as the changes are seen; the list ends with an agent's own tools.
     let deadline = Instant::now() + T;
     loop {
-        if m.tools() == two {
+        if m.tools() == own {
             break;
         }
         assert!(Instant::now() < deadline, "the tools never went");
@@ -858,7 +866,7 @@ fn mcp_list_falls_back_while_the_daemon_is_gone_and_recovers() {
     m.answer(i);
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let user = m.tools();
-    assert_eq!(user.len(), 20, "{user:?}");
+    assert_eq!(user.len(), 21, "{user:?}");
     assert!(!user.contains(&"ottiri_request".to_string()));
 
     let mut s = w.serve.take().unwrap();

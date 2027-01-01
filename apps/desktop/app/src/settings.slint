@@ -4,6 +4,7 @@ import { AgentRow, AgentsState, AgentsPage, AgentCommands } from "agents.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Tone, Theme, Shortcut, Icons, Icon, Action, Buttons, Check, Choice, Dialog } from "parts.slint";
+import { RolesPage, RoleView, RoleRow } from "roles.slint";
 import { RingState, RingStanding, RingDoing, RingLine, RingStart, RingAdd, RingWait, RingCode, RingMessage, GivenRow, GivenList, GivenLine, Note, Heading } from "ring.slint";
 
 export struct ComputerRow {
@@ -36,7 +37,7 @@ export struct ComputerRow {
 // A session that an update interrupts.
 export struct Interruption { title: string, detail: string }
 
-export enum Page { general, computers, keys }
+export enum Page { general, computers, roles, keys }
 // What the page Computers shows instead of the list.
 export enum Sub { list, agents, commands, add, by-hand, interrupts, disconnect, leave, code, given, line }
 
@@ -121,6 +122,8 @@ export component SettingsDialog inherits Dialog {
     callback remove-ssh(string);
     callback open-menu(ComputerRow, length, length);
 
+    private property <RoleView> role-view;
+    private property <RoleRow> role;
     private property <GivenRow> line;
     private property <AgentRow> agent-row;
     private property <bool> taking;
@@ -132,9 +135,9 @@ export component SettingsDialog inherits Dialog {
     body-width: 800px;
     body-height: min(root.height - 24px, 580px);
     body-padding: 0px;
-    click-away: !root.waits && (root.page != Page.computers || root.sub == Sub.list || root.sub == Sub.agents || root.sub == Sub.by-hand);
+    click-away: !root.waits && (root.page != Page.roles || root.role-view != RoleView.edit) && (root.page != Page.computers || root.sub == Sub.list || root.sub == Sub.agents || root.sub == Sub.by-hand);
     init => { pages.focus(); }
-    dismiss => { if root.page == Page.computers && (root.waits ? RingState.words != "" : root.sub != Sub.list) { root.back(); } else { root.close(); } }
+    dismiss => { if root.page == Page.roles && root.role-view != RoleView.list { root.role-view = RoleView.list; } else if root.page == Page.computers && (root.waits ? RingState.words != "" : root.sub != Sub.list) { root.back(); } else { root.close(); } }
     away => { root.close(); }
     // What had the keyboard may be gone with the view. Without one, Escape stops working.
     changed shown => { if root.shown == Sub.list || root.shown == Sub.agents || root.shown == Sub.by-hand || root.shown == Sub.given { root.take-keys(); } }
@@ -156,7 +159,7 @@ export component SettingsDialog inherits Dialog {
     }
     function go(page: Page) {
         if root.sub == Sub.interrupts { root.update-not(); }
-        root.taking = false; root.sub = Sub.list; root.page = page;
+        root.taking = false; root.sub = Sub.list; root.role-view = RoleView.list; root.page = page;
     }
     HorizontalLayout {
         vertical-stretch: 1;
@@ -167,16 +170,17 @@ export component SettingsDialog inherits Dialog {
             Rectangle { x: parent.width - 1px; y: 1px; width: 1px; height: parent.height - 2px; background: Theme.line; }
             Text { x: 22px; y: 22px; text: "Settings"; color: Theme.fg; font-size: 19px; font-weight: 700; }
             pages := FocusScope {
-                x: 11px; y: 62px; width: parent.width - 22px; height: 3 * 40px;
+                x: 11px; y: 62px; width: parent.width - 22px; height: 4 * 40px;
                 key-pressed(event) => {
-                    if event.text == Key.DownArrow { root.go(root.page == Page.general ? Page.computers : Page.keys); return accept; }
-                    if event.text == Key.UpArrow { root.go(root.page == Page.keys ? Page.computers : Page.general); return accept; }
+                    if event.text == Key.DownArrow { root.go(root.page == Page.general ? Page.computers : root.page == Page.computers ? Page.roles : Page.keys); return accept; }
+                    if event.text == Key.UpArrow { root.go(root.page == Page.keys ? Page.roles : root.page == Page.roles ? Page.computers : Page.general); return accept; }
                     reject
                 }
                 accessible-role: tab-list;
                 for entry[i] in [
                     { page: Page.general, text: "General", icon: Icons.settings },
                     { page: Page.computers, text: "Computers", icon: Icons.hosts },
+                    { page: Page.roles, text: "Roles", icon: Icons.person },
                     { page: Page.keys, text: "Keys", icon: Icons.keyboard },
                 ]: Entry {
                     y: i * 40px; width: parent.width;
@@ -191,9 +195,11 @@ export component SettingsDialog inherits Dialog {
             HorizontalLayout {
                 spacing: 8px; height: 36px;
                 if root.page == Page.computers && !root.waits && root.sub != Sub.list: Action { icon: Icons.left; name: "Back"; bare: true; clicked => { root.back(); } }
+                if root.page == Page.roles && root.role-view != RoleView.list: Action { icon: Icons.left; name: "Back"; bare: true; clicked => { root.role-view = RoleView.list; } }
                 Text {
                     horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.fg; font-size: 16px; font-weight: 700;
                     text: root.page == Page.general ? "General" : root.page == Page.keys ? "Keys"
+                        : root.page == Page.roles ? (root.role-view == RoleView.list ? "Roles" : root.role-view == RoleView.delete ? "Delete the role " + root.role.name + "?" : root.role.id == "" ? "New role" : root.role.name)
                         : root.waits ? (RingState.doing == RingDoing.phone ? "Add a phone" : RingState.doing == RingDoing.creating ? "Create a Ring" : "Join your other devices")
                         : root.sub == Sub.add ? "Add a computer or phone"
                         : root.sub == Sub.agents ? "Agents on " + (root.about.this ? "this computer" : root.about.name)
@@ -209,6 +215,7 @@ export component SettingsDialog inherits Dialog {
                 }
                 if root.page == Page.computers && root.sub == Sub.list && !root.waits && root.several: Action { text: "Update all"; primary: true; enabled: !root.busy; clicked => { root.take-keys(); if root.update-asks("") { root.sub = Sub.interrupts; } } }
                 if root.page == Page.computers && root.sub == Sub.list && !root.waits: Action { text: "Add"; icon: Icons.plus; name: "Add a computer or phone"; clicked => { root.sub = Sub.add; } }
+                if root.page == Page.roles && root.role-view == RoleView.list: Action { text: "Add"; icon: Icons.plus; name: "Add a role"; clicked => { root.role = { id: "", name: "", purpose: "", line: "" }; root.role-view = RoleView.edit; } }
                 Action { icon: Icons.cross; name: "Close"; bare: true; enabled: !root.busy; clicked => { root.close(); } }
             }
 
@@ -277,6 +284,8 @@ export component SettingsDialog inherits Dialog {
                     }
                 }
             }
+
+            if root.page == Page.roles: RolesPage { view <=> root.role-view; about <=> root.role; rest => { root.take-keys(); } }
 
             if root.page == Page.computers && root.waits: RingWait { }
             if root.page == Page.computers && root.waits: Rectangle { vertical-stretch: 1000; }

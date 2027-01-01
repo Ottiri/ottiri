@@ -3806,6 +3806,7 @@ mod peer_tests {
                 name: Some("api fixer".into()),
                 agent: Some("claude".into()),
                 generation: None,
+                team: None,
             }),
             write: None,
             op: AgentOp::Send {
@@ -3828,6 +3829,7 @@ mod peer_tests {
                 name: None,
                 agent: None,
                 generation: None,
+                team: None,
             }),
             write: Some(PeerWrite {
                 id: t(7),

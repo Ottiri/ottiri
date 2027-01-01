@@ -10,6 +10,8 @@ use ottiri_core::launch::LaunchSpec;
 use ottiri_core::terminal::state;
 use ottiri_core::HostCtx;
 use ottiri_protocol::msg::{encode_msg, ServerMsg, TerminalInfo};
+use ottiri_protocol::projects::chosen;
+use ottiri_protocol::roles;
 use ottiri_protocol::terminal_meta::{
     sanitize_restored_custom_title, validate_custom_title_record,
 };
@@ -282,6 +284,7 @@ impl Daemon {
     /// Send every connection the current `terminals` list for its role. Both lists come from
     /// one snapshot, each is encoded once, and only for a role that is connected.
     pub fn broadcast_terminals(&self, reg: &Registry) {
+        self.projects.teams(self, reg);
         // A wait of the agent surface looks again.
         self.agent_ops.waits.notify();
         let (desk, mob) = reg.conns.values().fold((false, false), |(d, m), p| {
@@ -421,9 +424,10 @@ impl Daemon {
             }
         }
         let mut staged = self.stage_settings();
-        let project = super::projects::kept(&meta);
-        if relinked || project != super::projects::kept(&t.info().meta) {
-            staged.remember_in(&spec, project);
+        let had = t.record().1;
+        if relinked || chosen(&meta) != chosen(&had) || roles::chosen(&meta) != roles::chosen(&had)
+        {
+            staged.remember_in(&spec, &meta);
         }
         let saved = self.commit_staged(reg, Some((t, &spec, &meta)), staged);
         if let Err(SaveError::NotSaved(e)) = saved {

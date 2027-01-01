@@ -5,9 +5,9 @@ import type { Palette } from '../theme/palette';
 import { AccessMarks } from './AccessMarks';
 import { Icon } from './Icon';
 import { SessionTitle } from './SessionTitle';
-import { agentName, inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
+import { inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
 import { requestLine, rowState, stateColor } from './overview';
-import { terminalName } from './terminalName';
+import { agentAndRole, terminalName } from './terminalName';
 import { minimumTarget, ThemedText as Text } from './ThemedControls';
 
 /** One session on the Board. The footer names what a tap does, or what the session does now. */
@@ -44,7 +44,7 @@ export function BoardCard({ row, now, canReviewAccess, onOpen }: {
         <View style={styles.people}>
           <View style={styles.who}>
             <Icon name="agent" size={14} color={palette.progress} />
-            <Text style={[styles.small, { color: palette.progress }]}>{agentName(t.agent)}</Text>
+            <Text testID={`card-agent-${t.id}`} style={[styles.small, { color: palette.progress }]} numberOfLines={1}>{agentAndRole(t)}</Text>
           </View>
           <View style={styles.who}>
             <Icon name="laptop" size={14} color={palette.text2} />

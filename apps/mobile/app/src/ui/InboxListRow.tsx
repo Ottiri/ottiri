@@ -6,9 +6,9 @@ import type { Palette } from '../theme/palette';
 import { AccessMarks } from './AccessMarks';
 import { Icon } from './Icon';
 import { SessionTitle } from './SessionTitle';
-import { agentName, inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
+import { inboxRowAge, lastLineText, projectLabel, rowLabel, type InboxRow } from './inbox';
 import { requestLine, rowState, stateColor } from './overview';
-import { terminalName } from './terminalName';
+import { agentAndRole, terminalName } from './terminalName';
 import { minimumTarget, ThemedText as Text } from './ThemedControls';
 
 export function InboxListRow({ row, now, canReviewAccess, onOpen }: {
@@ -53,7 +53,7 @@ export function InboxListRow({ row, now, canReviewAccess, onOpen }: {
           <Text style={styles.meta} numberOfLines={2}>
             {projectLabel(t)}{' · '}
             <Text testID={`row-host-${t.id}`} style={styles.meta}>{row.hostName}</Text>{' · '}
-            <Text style={styles.agent}>{agentName(t.agent)}</Text>
+            <Text style={styles.agent}>{agentAndRole(t)}</Text>
           </Text>
           {row.stale ? <Text testID={`row-stale-${t.id}`} style={styles.meta}>{i.staleRow}</Text> : null}
           <AccessMarks terminal={t} testID={`row-access-${t.id}`} />

@@ -656,6 +656,22 @@ fn op(
     op_at(c, caller, None, write, op)
 }
 
+/// `op` of a Terminal that its Host says is in the Project `team`.
+fn op_in(c: &mut Client, team: Option<&str>, op: AgentOp) -> Result<Value, String> {
+    c.request(&ClientMsg::PeerOp {
+        caller: Some(PeerCaller {
+            terminal: Uuid::new_v4(),
+            run: 1,
+            name: None,
+            agent: Some("codex".into()),
+            generation: None,
+            team: team.map(str::to_owned),
+        }),
+        write: None,
+        op,
+    })
+}
+
 /// `op` issued under Control generation `generation` on the target's Host.
 fn op_at(
     c: &mut Client,
@@ -671,6 +687,7 @@ fn op_at(
             name: Some("forged \"name\"\u{7}".into()),
             agent: Some("not-an-agent".into()),
             generation,
+            team: None,
         }),
         write,
         op,
@@ -727,6 +744,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
     let open = |skip: Option<bool>, params: Vec<String>| AgentOp::OpenOn {
         chosen: None,
         in_project: None,
+        role: None,
         host: own.clone(),
         agent: "claude".into(),
         project: g.cwd.to_string_lossy().into_owned(),
@@ -817,6 +835,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         None,
         AgentOp::Open {
             in_project: None,
+            role: None,
             agent: "claude".into(),
             project: "/".into(),
             params: vec![],
@@ -1606,6 +1625,7 @@ fn open_on_a_known_project_succeeds() {
         AgentOp::OpenOn {
             chosen: chosen("two"),
             in_project: None,
+            role: None,
             host: f.s.daemon.to_b64(),
             agent: "claude".into(),
             project: g.cwd.to_string_lossy().into_owned(),
@@ -1711,6 +1731,65 @@ fn a_queued_message_is_not_typed_after_its_link_is_removed() {
             write: write(1),
         },
     );
+    g.show_composer(&f.s.srv);
+    std::thread::sleep(ms(800));
+    assert!(!g.file("input.bin").contains("queued text"));
+}
+
+/// The target's Host lets in the agents of a Project on other Hosts only by its own switch and its
+/// own record of who is in the Project (ADR-0019), and what waits is not typed once it is off.
+#[test]
+fn a_project_reaches_across_hosts_by_the_switch_of_the_target() {
+    use ottiri_protocol::projects::Projects;
+    let f = fake(|_| {});
+    let mut desk = Client::in_process(&f.s.srv, Role::Desktop);
+    let g = busy_agent(&f.s.h, &mut desk, "g");
+    let shell = Uuid::new_v4();
+    desk.open(shell, sh_spec(&f.s.h.project("sh")));
+    for terminal in [g.id, shell] {
+        let meta = json!({ "project": "one" }).as_object().cloned();
+        let msg = ClientMsg::TermUpdate {
+            terminal,
+            session_id: None,
+            meta,
+        };
+        desk.request(&msg).unwrap();
+    }
+    let mut list = Projects::default();
+    for id in ["one", "two", "old"] {
+        list.create(id, id, 1).unwrap();
+    }
+    list.set_talk("two", true, 2).unwrap();
+    list.set_talk("old", true, 2).unwrap();
+    list.join("old", "one", 3).unwrap();
+    let mut p = f.client();
+    let send = |t: Uuid| AgentOp::Send {
+        target: arg(t),
+        text: "queued text".into(),
+    };
+    let none = [None, Some("one"), Some("two"), Some("old"), Some("")];
+    let mut set = |list: &Projects| {
+        let list = json!({ "list": list });
+        desk.call("projects_merge", list).unwrap();
+    };
+    set(&list);
+    for team in none {
+        let said = op_in(&mut p, team, send(g.id)).unwrap_err();
+        assert_eq!(code(&said), "unknown_terminal", "{team:?}: {said}");
+    }
+    list.set_talk("one", true, 4).unwrap();
+    set(&list);
+    // `old` is a part of it now.
+    for (team, ok) in none.into_iter().zip([false, true, false, true, false]) {
+        let said = op_in(&mut p, team, send(g.id));
+        assert_eq!(said.is_ok(), ok, "{team:?}: {said:?}");
+        assert!(op_in(&mut p, team, send(shell)).is_err(), "{team:?}");
+        let seen = op_in(&mut p, team, AgentOp::Terminals).unwrap();
+        let count = seen["terminals"].as_array().unwrap().len();
+        assert_eq!(count, usize::from(ok), "{team:?}: {seen}");
+    }
+    list.set_talk("one", false, 5).unwrap();
+    set(&list);
     g.show_composer(&f.s.srv);
     std::thread::sleep(ms(800));
     assert!(!g.file("input.bin").contains("queued text"));

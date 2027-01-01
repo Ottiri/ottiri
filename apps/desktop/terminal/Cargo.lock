@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "ottiri-terminal"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "accesskit",
  "accesskit_macos",

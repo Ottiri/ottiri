@@ -184,6 +184,9 @@ export interface Terminal {
   projectName?: string;
   /** The Project of its folder's repository, also one that was deleted. */
   suggestedProject?: NamedProject;
+  /** The id of its agent's role; absent: it has none. */
+  role?: string;
+  roleName?: string;
   agentStatus?: AgentState;
   /** Unix ms of the last Agent Status change (the Host's clock). */
   statusAtMs?: number;
@@ -220,6 +223,14 @@ export interface Terminal {
 export interface NamedProject {
   id: string;
   name: string;
+}
+
+/** What an agent is there for, such as Reviewer. The list is edited on a computer. */
+export interface AgentRole {
+  id: string;
+  name: string;
+  /** Written for the agent. */
+  purpose: string;
 }
 
 /** A Project across Hosts (ADR-0018). The Rust core has the rules. */
@@ -292,6 +303,8 @@ export interface HostFeatures {
   persistent?: boolean;
   /** Its Terminals have a Project and can be moved to another one (`projects`). */
   projects?: boolean;
+  /** Its agents can have a role (`roles`). */
+  roles?: boolean;
 }
 
 /** A skill or an own command that an agent offers. */
@@ -384,6 +397,8 @@ export interface Snapshot {
   offeredParameters?: Record<string, string[]>;
   /** The Projects a person named and those of the listed Terminals, in the order they are shown. */
   projects?: Project[];
+  /** The roles an agent can get, in the order they are shown. */
+  roles?: AgentRole[];
 }
 
 // ---- Machines and Ring changes ----------------------------------------
@@ -779,6 +794,8 @@ export interface StartChat {
   projectName: string;
   /** The id of the Project the user chose, empty for none; absent: the one its folder suggests. */
   project?: string;
+  /** The id of the role its agent gets; absent: none. */
+  role?: string;
 }
 
 // ---- Past sessions and favourites ---------------------------------------------------------
@@ -1037,6 +1054,8 @@ export interface RingClient {
   persistTerminal(hostKey: string, terminalId: string, on: boolean, sessionEpoch: number): Promise<void>;
   /** Puts a Terminal into a Project on every device (empty: none). Throws a RingError. */
   moveTerminal(hostKey: string, terminalId: string, project: string, sessionEpoch: number): Promise<void>;
+  /** Gives a Terminal's agent a role on every device (empty: none). Throws a RingError. */
+  setRole(hostKey: string, terminalId: string, role: string, sessionEpoch: number): Promise<void>;
   /** The Project each of at most 200 folders suggests, in their order. Throws a RingError. */
   projectsAt(hostKey: string, folders: string[], signal?: AbortSignal): Promise<(NamedProject | undefined)[]>;
   /** A Project's name checked by the shared rules. Never throws. */

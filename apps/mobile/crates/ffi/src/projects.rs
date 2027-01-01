@@ -1,6 +1,6 @@
 //! Projects across Hosts (ADR-0018): which Project each Terminal has, for the snapshot, and what
 //! a person changes about them. The rules are ottiri-protocol's ([`ottiri_protocol::projects`]);
-//! this module asks them and moves the list.
+//! this module asks them and moves the list. The roles of agents ([`crate::roles`]) travel with it.
 //!
 //! - **The list** is the [`Carrier`]'s. It starts with what this phone kept (`projects.json`),
 //!   takes over what each Host has, and goes to every Host that lacks something: [`carry`] runs
@@ -21,6 +21,7 @@ use ottiri_protocol::projects::{
     self, chosen, folder_id, Held, Place, Projects, Step, FOLDERS_MAX, META, NAME_MAX_CHARS,
 };
 use ottiri_protocol::ring::SignKey;
+use ottiri_protocol::roles::{self, Roles};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub(crate) struct Said {
     terminals: HashMap<String, Own>,
 }
 
-/// One Terminal's choice and the repository of its folder.
+/// One Terminal's choices and the repository of its folder.
 #[derive(Default)]
 struct Own {
     meta: Map<String, Value>,
@@ -48,12 +49,13 @@ struct Own {
 
 impl Said {
     pub(crate) fn of(list: &[TerminalInfo]) -> Said {
-        let own = |t: &TerminalInfo| Own {
-            meta: chosen(&t.meta)
-                .map(|id| (META.to_owned(), id.into()))
-                .into_iter()
-                .collect(),
-            place: t.place.clone(),
+        let own = |t: &TerminalInfo| {
+            let project = chosen(&t.meta).map(|id| (META.to_owned(), id.into()));
+            let role = roles::chosen(&t.meta).map(|id| (roles::META.to_owned(), id.into()));
+            Own {
+                meta: project.into_iter().chain(role).collect(),
+                place: t.place.clone(),
+            }
         };
         Said {
             digest: list.iter().find_map(|t| t.projects.clone()),
@@ -104,7 +106,7 @@ impl<'a> Names<'a> {
     }
 }
 
-/// Says each Terminal's Project in `hosts`, and all Projects in the order they are shown.
+/// Says each Terminal's Project and role in `hosts`, and all Projects in the order they are shown.
 pub(crate) fn fill(st: &St, hosts: &mut [HostView]) -> Vec<ProjectInfo> {
     let none = Own::default();
     let list = st.carrier.shown();
@@ -134,6 +136,9 @@ pub(crate) fn fill(st: &St, hosts: &mut [HostView]) -> Vec<ProjectInfo> {
                 *all.entry(id.clone()).or_default() |= can;
             }
             t.project = id;
+            let role = h.features.filter(|f| f.roles);
+            let role = role.and_then(|_| st.carrier.roles().of(&own.meta));
+            (t.role, t.role_name) = role.map(|it| (it.id, it.name)).unzip();
         }
     }
     let mut all: Vec<_> = all
@@ -179,15 +184,15 @@ pub(crate) fn carry(core: &Arc<Core>) {
             let Some(channel) = h.channel() else { continue };
             let digest = h.said.digest.as_deref();
             if let Some(step) = st.carrier.next(&key.to_b64(), None, digest, now_ms()) {
-                steps.push((*key, channel, step));
+                steps.push((*key, channel, step, h.features().roles));
             }
         }
     }
     // Not under the state's lock, which the answer takes.
-    for (key, channel, step) in steps {
+    for (key, channel, step, knows_roles) in steps {
         let msg = match &step {
             Step::Get => call("projects_get", json!({})),
-            Step::Merge(list) => merge(list),
+            Step::Merge(list, roles) => merge(list, knows_roles.then_some(roles)),
         };
         let (weak, token) = (Arc::downgrade(core), channel.token());
         let sent = channel.request_then(&msg, TIMEOUT, move |answer| {
@@ -233,8 +238,13 @@ fn call(method: &str, params: Value) -> ClientMsg {
     }
 }
 
-fn merge(list: &Projects) -> ClientMsg {
-    call("projects_merge", json!({ "list": list }))
+/// `roles`: only for a Host that knows them.
+fn merge(list: &Projects, roles: Option<&Roles>) -> ClientMsg {
+    let mut params = json!({ "list": list });
+    if let Some(roles) = roles {
+        params["roles"] = json!(roles);
+    }
+    call("projects_merge", params)
 }
 
 /// The Host of `t` knows the Project `id` before something there gets it. One that was deleted
@@ -254,7 +264,26 @@ pub(crate) async fn bring(core: &Arc<Core>, t: &Target, id: &str) -> Result<(), 
         return Ok(());
     }
     // It names only a Project: without an answer nothing else happened.
-    request::read_outcome(t.channel.request(&merge(&list), TIMEOUT).await)?;
+    request::read_outcome(t.channel.request(&merge(&list, None), TIMEOUT).await)?;
+    Ok(())
+}
+
+/// The Host of `t` knows role `id` before an agent there gets it: the agent reads what it does
+/// when it starts.
+pub(crate) async fn bring_role(core: &Arc<Core>, t: &Target, id: &str) -> Result<(), FfiError> {
+    let news = {
+        let st = core.st();
+        let (list, roles) = (st.carrier.list(), st.carrier.roles());
+        if roles.get(id).is_none() {
+            return Err(FfiError::internal("there is no such role"));
+        }
+        let held = st.hosts.get(&t.key).and_then(|h| h.said.digest.clone());
+        let same = roles.is_empty() || held == Some(list.digest_with(roles));
+        (!same).then(|| merge(&Projects::default(), Some(roles)))
+    };
+    if let Some(news) = news {
+        request::read_outcome(t.channel.request(&news, TIMEOUT).await)?;
+    }
     Ok(())
 }
 

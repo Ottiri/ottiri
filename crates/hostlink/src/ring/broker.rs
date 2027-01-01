@@ -59,6 +59,7 @@ fn marks(meta: &Option<Map<String, Value>>) -> bool {
     let keys = [
         ottiri_protocol::terminal_meta::PERSISTENT_KEY,
         ottiri_protocol::projects::META,
+        ottiri_protocol::roles::META,
     ];
     let meta = meta.as_ref();
     meta.is_some_and(|it| keys.iter().any(|key| it.contains_key(*key)))

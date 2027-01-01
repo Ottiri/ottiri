@@ -962,6 +962,8 @@ mod tests {
             project: None,
             project_name: None,
             suggested_project: None,
+            role: None,
+            role_name: None,
             agent_status: None,
             status_at_ms: None,
             background: None,

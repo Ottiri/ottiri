@@ -20,6 +20,7 @@ pub mod projects;
 #[cfg(feature = "ring")]
 pub mod ring;
 pub mod ring_admin;
+pub mod roles;
 pub mod startup_params;
 pub mod terminal_input;
 pub mod terminal_meta;
@@ -74,6 +75,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::TERM_STOP,
     cap::TERM_COMMANDS,
     cap::PROJECTS,
+    cap::ROLES,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
@@ -86,6 +88,10 @@ pub mod cap {
     /// `TerminalInfo.projects`, and the choice for a Terminal in `term.open` and `term.update`,
     /// for a Desktop and a Mobile.
     pub const PROJECTS: &str = "projects";
+    /// Roles ([`crate::roles`]) and the agents of a Project that work together (ADR-0019): `roles`
+    /// in the calls `projects_*`, and the role of a Terminal in `term.open` and `term.update`, for a
+    /// Desktop and a Mobile.
+    pub const ROLES: &str = "roles";
     /// `term.stop`: stop the turn an agent works on ([`crate::msg::ClientMsg::TermStop`]), for a
     /// Desktop and a Mobile. Without it no Stop is offered.
     pub const TERM_STOP: &str = "term.stop";

@@ -630,12 +630,19 @@ impl Conn {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
-                if let Err(e) = ottiri_protocol::projects::check_patch(&spec.meta) {
+                spec.meta.remove(ottiri_protocol::projects::STARTED);
+                if let Err(e) = ottiri_protocol::projects::check_patch(&spec.meta)
+                    .and_then(|_| ottiri_protocol::roles::check_patch(&spec.meta))
+                {
                     reply(&self.ob, id, Err(e.into()));
                     return;
                 }
+                let ours = [
+                    ottiri_protocol::projects::META,
+                    ottiri_protocol::roles::META,
+                ];
                 spec.meta
-                    .retain(|key, it| key != ottiri_protocol::projects::META || !it.is_null());
+                    .retain(|key, it| !ours.contains(&key.as_str()) || !it.is_null());
                 // A first message is checked for every role, after the role's own checks and
                 // before the registry is locked: a refusal here starts nothing.
                 if let Some(msg) = spec.first_message.as_deref() {
@@ -681,8 +688,23 @@ impl Conn {
                                 let key = ottiri_protocol::projects::META.to_owned();
                                 spec.meta.entry(key).or_insert(project.into());
                             }
+                            if let Some(role) = e.role {
+                                let key = ottiri_protocol::roles::META.to_owned();
+                                spec.meta.entry(key).or_insert(role.into());
+                            }
+                            if let Some(started) = e.started {
+                                let key = ottiri_protocol::projects::STARTED.to_owned();
+                                spec.meta.insert(key, json!(started));
+                            }
                         }
                     }
+                }
+                // An agent that speaks this protocol does not choose who works together: what it
+                // starts has no Project and no role (ADR-0019). It has its own tools for that.
+                if super::rights_person::check(&reg, self.ingress, self.peer_pid).is_err() {
+                    spec.meta.remove(ottiri_protocol::roles::META);
+                    let key = ottiri_protocol::projects::META.to_owned();
+                    spec.meta.insert(key, "".into());
                 }
                 spec.launch.startup_parameters =
                     ottiri_core::startup_params::normalize(spec.launch.startup_parameters);
@@ -715,8 +737,8 @@ impl Conn {
                         // Otherwise it is ended unlisted (its exit is then not published).
                         // Its session's settings are saved with it.
                         let mut staged = d.stage_settings();
-                        let project = super::projects::kept(&t.info().meta);
-                        staged.remember_in(&t.spec(), project);
+                        let (spec, meta) = t.record();
+                        staged.remember_in(&spec, &meta);
                         // Put in place but not confirmed durable: the record may start at
                         // the next boot, so the Terminal stays listed and the reply says so
                         // (never reported as failed).
@@ -920,9 +942,16 @@ impl Conn {
                         || ottiri_protocol::projects::is_mobile_update(
                             session_id.as_deref(),
                             meta.as_ref(),
+                        )
+                        || ottiri_protocol::roles::is_mobile_update(
+                            session_id.as_deref(),
+                            meta.as_ref(),
                         ),
                     "role::check admits only a Mobile rename or mark"
                 );
+                if let Some(meta) = &mut meta {
+                    meta.remove(ottiri_protocol::projects::STARTED);
+                }
                 let marked = match meta
                     .as_mut()
                     .map(ottiri_protocol::terminal_meta::normalize_persistent_patch)
@@ -947,6 +976,19 @@ impl Conn {
                         return;
                     }
                 };
+                let role = match meta.as_ref().map(ottiri_protocol::roles::check_patch) {
+                    None => false,
+                    Some(Ok(role)) => role,
+                    Some(Err(e)) => {
+                        reply(&self.ob, id, Err(e.into()));
+                        return;
+                    }
+                };
+                if role && !offered(&d.cfg, ottiri_protocol::cap::ROLES) {
+                    let e = "this Host does not know roles; update it first";
+                    reply(&self.ob, id, Err(e.into()));
+                    return;
+                }
                 if moved && !offered(&d.cfg, ottiri_protocol::cap::PROJECTS) {
                     let e = "this Host does not know projects; update it first";
                     reply(&self.ob, id, Err(e.into()));
@@ -955,6 +997,7 @@ impl Conn {
                 if self.role == Role::Mobile
                     && !marked
                     && !moved
+                    && !role
                     && !offered(&d.cfg, ottiri_protocol::cap::TERM_CUSTOM_TITLE_MOBILE)
                 {
                     reply(&self.ob, id, Err(role::forbidden("term.update")));
@@ -972,8 +1015,9 @@ impl Conn {
                     }
                 };
                 let reg = d.reg.lock().unwrap();
-                // Not an agent's: it could end the Terminal after that, or join a Project.
-                let person = match marked || moved {
+                // Not an agent's: it could end the Terminal after that, or join a Project, or
+                // give itself a role.
+                let person = match marked || moved || role {
                     true => super::rights_person::check(&reg, self.ingress, self.peer_pid),
                     false => Ok(()),
                 };

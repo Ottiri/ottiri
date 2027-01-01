@@ -1,0 +1,70 @@
+// Roles: what an agent is there for. The list in Settings; a session gets one from a menu.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Action, Buttons } from "parts.slint";
+import { Field, Lines } from "field.slint";
+import { Note, Heading } from "ring.slint";
+
+// `line`: the start of its purpose.
+export struct RoleRow { id: string, name: string, purpose: string, line: string }
+export enum RoleView { list, edit, delete }
+
+export global RolesState {
+    in property <[RoleRow]> rows;
+    // Why it was not saved.
+    in-out property <string> error;
+    callback save(string, string, string) -> bool;
+    callback delete(string) -> bool;
+}
+
+export component RolesPage inherits VerticalLayout {
+    in-out property <RoleView> view;
+    in-out property <RoleRow> about;
+    // What had the keyboard may go away.
+    callback rest();
+    spacing: 12px; vertical-stretch: 1;
+    private property <RoleView> shown: root.view;
+    changed shown => { RolesState.error = ""; if root.shown == RoleView.list { root.rest(); } }
+    if root.view == RoleView.list: Note { text: "What an agent is there for. It reads this itself, and its team sees the name. The roles are the same on all your computers."; }
+    if root.view == RoleView.list: ScrollView {
+        vertical-stretch: 1000; min-height: 60px;
+        content-width: self.visible-width; content-height: max(self.visible-height, all.preferred-height);
+        all := VerticalLayout {
+            x: 0; y: 0; width: parent.visible-width - 14px; height: self.preferred-height; alignment: start;
+            for row in RolesState.rows: HorizontalLayout {
+                padding-top: 8px; padding-bottom: 8px; spacing: 12px;
+                accessible-role: list-item; accessible-label: row.name + ", " + row.line;
+                VerticalLayout {
+                    alignment: center; spacing: 3px; horizontal-stretch: 1;
+                    Heading { text: row.name; }
+                    Text { text: row.line; color: Theme.muted; font-size: 12px; overflow: elide; min-width: 0px; }
+                }
+                Action { text: "Edit"; name: "Edit " + row.name; about: row.id; clicked => { root.about = row; root.view = RoleView.edit; } }
+            }
+        }
+    }
+    if root.view == RoleView.edit: VerticalLayout {
+        spacing: 12px; vertical-stretch: 1;
+        init => { name.text = root.about.name; purpose.text = root.about.purpose; name.focus(); }
+        name := Field { placeholder-text: "Name"; accepted => { save.clicked(); } }
+        purpose := Lines { label: "What it does"; vertical-stretch: 1; min-height: 90px; }
+        if RolesState.error != "": Text { text: RolesState.error; accessible-role: text; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 9px; vertical-stretch: 0;
+            if root.about.id != "": Action { text: "Delete…"; danger: true; clicked => { root.view = RoleView.delete; } }
+            Rectangle { horizontal-stretch: 1; }
+            Action { text: "Cancel"; clicked => { root.view = RoleView.list; } }
+            save := Action { text: "Save"; primary: true; clicked => { if RolesState.save(root.about.id, name.text, purpose.text) { root.view = RoleView.list; } } }
+        }
+    }
+    if root.view == RoleView.delete: VerticalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        init => { no.focus(); }
+        Text { text: "Its sessions keep running and have no role."; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
+        if RolesState.error != "": Text { text: RolesState.error; accessible-role: text; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
+        Buttons {
+            no := Action { text: "Cancel"; clicked => { root.view = RoleView.edit; } }
+            Action { text: "Delete"; primary: true; danger: true; clicked => { if RolesState.delete(root.about.id) { root.view = RoleView.list; } } }
+        }
+    }
+    if root.view == RoleView.delete: Rectangle { vertical-stretch: 1000; }
+}

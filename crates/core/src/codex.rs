@@ -3,6 +3,7 @@ use crate::ctx::HostCtx;
 use crate::paths::find_git_root;
 use crate::sessions::{CodexProjectInfo, SessionInfo};
 use crate::time::system_time_to_iso;
+use ottiri_protocol::agent_control::NOTE;
 use ottiri_protocol::msg::{LastLine, Speaker};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -305,6 +306,11 @@ pub(crate) struct Message {
     pub images: usize,
 }
 
+/// Whether it counts as a prompt: not what Ottiri itself told the agent.
+pub(crate) fn typed(m: &Message) -> bool {
+    m.from == Speaker::User && !m.text.starts_with(NOTE)
+}
+
 /// The user or agent message a rollout line holds, in either format Codex writes:
 ///
 /// - before 0.174: an `event_msg` of type `user_message` or `agent_message` with the text in
@@ -395,12 +401,13 @@ pub fn codex_session_names(ctx: &HostCtx) -> HashMap<String, String> {
     names
 }
 
-/// The session id and non-blank name of one `session_index.jsonl` line.
+/// The session id and non-blank name of one `session_index.jsonl` line. Codex also names a session
+/// after its first message, and that can be Ottiri's.
 fn index_name(line: &[u8]) -> Option<(String, String)> {
     let json: serde_json::Value = serde_json::from_slice(line).ok()?;
     let id = json.get("id")?.as_str()?;
     let name = json.get("thread_name")?.as_str()?;
-    (!name.trim().is_empty()).then(|| (id.to_string(), name.to_string()))
+    (!name.trim().is_empty() && !name.starts_with(NOTE)).then(|| (id.to_string(), name.to_string()))
 }
 
 /// The most of `session_index.jsonl` read for [`session_names_for`]: its end, since renames
@@ -577,7 +584,7 @@ fn read_codex_session(path: &std::path::Path) -> Option<SessionInfo> {
             Some("event_msg") => match payload.get("type").and_then(|v| v.as_str()) {
                 Some("user_message" | "item_completed") => {
                     // A malformed `user_message` (no string `message`) no longer counts.
-                    if let Some(m) = message(&json).filter(|m| m.from == Speaker::User) {
+                    if let Some(m) = message(&json).filter(typed) {
                         message_count += 1;
                         if first_user_message.is_empty() {
                             first_user_message =
@@ -1190,6 +1197,7 @@ mod tests {
                 r#"{"id":"0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee","thread_name":"first name"}"#,
                 "garbage",
                 r#"{"id":"0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee","thread_name":"second name"}"#,
+                r#"{"id":"0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee","thread_name":"[Ottiri] Your role is"}"#,
                 r#"{"id":"blank","thread_name":"   "}"#,
                 r#"{"id":"no-name"}"#,
             ]

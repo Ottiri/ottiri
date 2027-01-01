@@ -58,18 +58,20 @@ mod interrupts;
 mod menu;
 mod organising;
 mod presenting;
+mod roles;
 mod settings;
 
 use ottiri_protocol::{
     artifact::meant,
     msg::{AgentStatus, OpenReply, TerminalInfo},
+    roles::Role,
     startup_params::Refusal,
     terminal_meta::persistent,
 };
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Row, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun, WorkRow, WorkAsk } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Row, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun, WorkRow, WorkAsk, RoleRow, RolesState } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -184,6 +186,9 @@ struct App {
     projects: Rc<VecModel<MenuEntry>>,
     work: RefCell<organising::Work>,
     work_rows: Rc<VecModel<WorkRow>>,
+    /// The menu of roles, and the list in Settings.
+    role_rows: Rc<VecModel<MenuEntry>>,
+    role_list: Rc<VecModel<RoleRow>>,
     /// Attention, running, ready, others.
     lanes: [Rc<VecModel<Item>>; 4],
     inbox: Rc<VecModel<InboxRow>>,
@@ -291,7 +296,8 @@ pub fn title(host: &str, info: &TerminalInfo, known: &HashMap<SessionKey, String
 
 /// The second line of a row. A shell's title already names its folder.
 /// `called`: its Project. `host`: named in a list by Project, with the folder.
-fn detail(info: &TerminalInfo, called: &str, host: Option<&str>) -> String {
+fn detail(info: &TerminalInfo, called: &str, host: Option<&str>, role: Option<Role>) -> String {
+    let role = role.map(|it| format!("{} · ", it.name)).unwrap_or_default();
     let agent = info.spec.direct_agent().is_some();
     let control = match access::has_control(info) {
         true => " · Control",
@@ -299,9 +305,9 @@ fn detail(info: &TerminalInfo, called: &str, host: Option<&str>) -> String {
     };
     let cwd = &info.spec.cwd;
     label(&match (host, agent) {
-        (None, true) => format!("{}{control} · {called}", kind(info)),
+        (None, true) => format!("{role}{}{control} · {called}", kind(info)),
         (None, false) => cwd.clone(),
-        (Some(host), true) => format!("{host}{control} · {}", place::name(cwd)),
+        (Some(host), true) => format!("{role}{host}{control} · {}", place::name(cwd)),
         (Some(host), false) => format!("{host} · {cwd}"),
     })
 }
@@ -621,10 +627,13 @@ impl App {
         let state = self.state.borrow();
         let marks = self.attention.borrow();
         let known = self.hosts.known();
+        let apart = self.apart(&hosts);
         let world = World {
             hosts: &hosts,
             known: &known,
             titles: &state.titles,
+            work: &work,
+            apart: &apart,
         };
         let mut finished = 0;
         // The Hosts that have a Project, and how many of its sessions need the person.
@@ -675,7 +684,13 @@ impl App {
                     host: id.into(),
                     id: info.terminal.to_string().into(),
                     title: title.into(),
-                    detail: detail(info, &called, look.by_project.then_some(&*name)).into(),
+                    detail: detail(
+                        info,
+                        &called,
+                        look.by_project.then_some(&*name),
+                        work.role(info),
+                    )
+                    .into(),
                     state: text.into(),
                     tone,
                     selected: state.active.as_ref() == Some(&key),
@@ -833,6 +848,7 @@ impl App {
         self.follow_access(&hosts);
         self.show_access();
         self.show_menu(&hosts);
+        self.show_roles();
         self.follow_files(&hosts);
         self.show_search();
     }
@@ -1310,6 +1326,8 @@ impl App {
             ui.set_session_title(title(&key.0, info, &state.titles).into());
             ui.set_session_path(label(&info.spec.cwd).into());
             ui.set_session_kind(kind(info).into());
+            let role = self.known_work().role(info);
+            ui.set_session_role(role.map(|it| label(&it.name)).unwrap_or_default().into());
             ui.set_session_is_agent(info.spec.shell_mode.as_deref() != Some("raw"));
             ui.set_session_skips(info.spec.skip_permissions == Some(true));
             ui.set_session_controls(access::has_control(info));
@@ -1327,6 +1345,7 @@ impl App {
             ui.set_session_title("New terminal".into());
             ui.set_session_path(Default::default());
             ui.set_session_kind("Shell".into());
+            ui.set_session_role(Default::default());
             ui.set_session_is_agent(false);
             ui.set_session_skips(false);
             ui.set_session_controls(false);
@@ -1651,6 +1670,10 @@ impl App {
         };
         self.begin_choice(&self.ui.get_new_work());
         self.ui.set_new_sorts(self.sorts(&id));
+        let hosts = self.hosts.snapshot();
+        let host = hosts.iter().find(|host| host.status.host == id);
+        self.ui
+            .set_new_gives_roles(host.is_some_and(|host| self.gives_roles(host)));
         self.look(&self.ui.get_new_project());
         let of = id.clone();
         self.hosts.projects(&id, move |found| {
@@ -2044,6 +2067,9 @@ impl App {
             },
             false => Default::default(),
         };
+        let agent = self.ui.get_new_gives_roles() && matches!(start, Start::Agent(..));
+        let role = self.ui.get_new_role();
+        let role = agent.then(|| roles::wanted(&role, resumed)).flatten();
         let key: Key = (host.into(), Uuid::new_v4());
         let link = self.link(&key.0);
         {
@@ -2066,7 +2092,7 @@ impl App {
         let opened = self.hosts.start(
             (&key.0, key.1),
             &project,
-            (&start, work),
+            (&start, work, role),
             self.size(),
             Self::wake(&key),
             move |result| {
@@ -2780,6 +2806,8 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         host_rows: Rc::default(),
         work: RefCell::new(organising::Work::new(root)),
         work_rows: Rc::default(),
+        role_rows: Rc::default(),
+        role_list: Rc::default(),
         projects: Rc::default(),
         lanes: Default::default(),
         inbox: Rc::default(),
@@ -2809,6 +2837,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     ui.set_menu_rows(app.menu_rows.clone().into());
     ui.set_hosts(app.host_rows.clone().into());
     ui.set_work_rows(app.work_rows.clone().into());
+    ui.set_role_rows(app.role_rows.clone().into());
     ui.set_projects(app.projects.clone().into());
     ui.set_attention(app.lanes[0].clone().into());
     ui.set_running(app.lanes[1].clone().into());
@@ -2880,6 +2909,13 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_step_project, |app, by| app.step_project(by));
     on!(on_ask_project, |app, ask, id| app.ask_project(ask, &id));
     on!(on_do_project, |app| app.do_project());
+    on!(on_offer_roles, |app, new| app.offer_roles(new));
+    on!(on_give_role, |app, id| app.give_role(&id));
+    on!(on_let_talk, |app, id| app.let_talk(&id));
+    let roles = ui.global::<RolesState>();
+    roles.set_rows(app.role_list.clone().into());
+    on!(roles; on_save, |app, id, name, purpose| app.save_role(&id, &name, &purpose));
+    on!(roles; on_delete, |app, id| app.delete_role(&id));
     on!(on_open_project_menu, |app, id| app.open_project_menu(&id));
     on!(on_drag_past, |app, lines| app
         .with_active(|session| session.drag_past(lines)));

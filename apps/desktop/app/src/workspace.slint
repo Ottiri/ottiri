@@ -9,6 +9,7 @@ import { Tools } from "tools.slint";
 import { FilesPanel, FileRow, FileLine } from "files.slint";
 import { SettingsDialog, ComputerRow, Interruption, Page, Sub } from "settings.slint";
 import { SearchDialog, FoundRow } from "search.slint";
+import { RoleRow, RoleView, RolesState } from "roles.slint";
 import { WorkRow, WorkRows, WorkAsk, WorkDialog } from "projects.slint";
 import { RingState, RingStanding, RingDoing, GivenRow } from "ring.slint";
 import { Conversation, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon } from "conversation.slint";
@@ -18,7 +19,7 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, WorkRow, WorkAsk }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, WorkRow, WorkAsk, RoleRow, RolesState }
 
 export enum Row { session, host, project }
 
@@ -76,6 +77,7 @@ export component Workspace inherits Window {
     in property <bool> session-persistent;
     in property <string> session-path;
     in property <string> session-kind;
+    in property <string> session-role;
     in property <string> session-host;
     in property <string> session-state;
     in property <Tone> session-tone;
@@ -395,6 +397,26 @@ export component Workspace inherits Window {
     in-out property <string> new-work;
     // The Host can put a session into a Project.
     in property <bool> new-sorts;
+    // The Host can give an agent a role.
+    in property <bool> new-gives-roles;
+    // Empty: nothing was chosen. "none": no role, also not the one from before.
+    in-out property <string> new-role;
+    private property <string> new-role-name;
+    in property <[MenuEntry]> role-rows;
+    callback offer-roles(bool) -> bool;
+    callback give-role(string);
+    callback let-talk(string);
+    private property <bool> choosing-role;
+    private property <length> role-x;
+    private property <length> role-y;
+    // For the new session, and not for one in the list.
+    private property <bool> role-of-new;
+    function pick-role(entry: MenuEntry) {
+        root.choosing-role = false;
+        if root.role-of-new { root.new-role = entry.id; root.new-role-name = entry.text; return; }
+        if entry.deed == Deed.roles { root.start-settings(Page.roles); return; }
+        root.give-role(entry.id); root.focus-terminal();
+    }
     // The Project of a new session, or in the dialog about a Project.
     in-out property <string> work-text;
     in property <[WorkRow]> work-rows;
@@ -438,7 +460,7 @@ export component Workspace inherits Window {
     changed asked => { if root.view == 1 && !root.dialog-open { shortcuts.focus(); } }
     private property <bool> ending;
     private property <bool> ending-persistent;
-    out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project || root.work-ask != WorkAsk.none;
+    out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project || root.choosing-role || root.work-ask != WorkAsk.none;
 
     callback select(string, string);
     callback step(int);
@@ -513,6 +535,8 @@ export component Workspace inherits Window {
         if deed == Deed.create && root.menu-project != "" { root.new-host = root.host-for(root.menu-project); root.open-create-for(root.menu-project); }
         if deed == Deed.create && root.menu-project == "" { if root.in-settings { root.leave-dialog(); } root.new-host = root.menu-host; root.open-create(); }
         if deed == Deed.move && root.aim(root.menu-host, root.menu-id) { root.start-ask(WorkAsk.move, ""); }
+        if deed == Deed.role && root.aim(root.menu-host, root.menu-id) { root.role-of-new = false; root.choosing-role = root.offer-roles(false); }
+        if deed == Deed.talk { root.let-talk(root.menu-project); }
         if deed == Deed.join { root.start-ask(WorkAsk.join, root.menu-project); }
         if deed == Deed.separate { root.start-ask(WorkAsk.separate, root.menu-project); }
         if deed == Deed.rename-project { root.start-ask(WorkAsk.rename, root.menu-project); }
@@ -538,9 +562,9 @@ export component Workspace inherits Window {
     public function focus-files() { if root.files-open && root.view == 2 { files.take-keys(); } }
     function start-settings(page: Page) { root.host-error = ""; root.settings-page = page; root.settings-sub = Sub.list; root.open-settings(); root.in-settings = true; }
     function open-create() { root.open-create-for(""); }
-    function open-create-for(project: string) { if root.can-create { root.new-work = project; root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
+    function open-create-for(project: string) { if root.can-create { root.new-work = project; root.new-role = ""; root.new-error = ""; root.new-agent = root.default-agent; root.choose-host(root.new-host); root.offer-options(); root.creating = true; } }
     function start-search() { root.open-search(); root.searching = true; }
-    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.ending-persistent = false; root.renaming = false; root.changing = false; root.work-ask = WorkAsk.none; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
+    function leave-dialog() { if root.in-settings { root.ring-closed(); } root.in-settings = false; root.creating = false; root.ending = false; root.ending-persistent = false; root.renaming = false; root.changing = false; root.choosing-role = false; root.work-ask = WorkAsk.none; if root.access-open { root.close-access(); } if root.searching { root.searching = false; root.close-search(); } root.focus-terminal(); }
 
     shortcuts := FocusScope {
         capture-key-pressed(event) => {
@@ -854,7 +878,7 @@ export component Workspace inherits Window {
                     for dot in 3: Rectangle { x: 7px + dot * 6px; width: 4px; height: 4px; border-radius: 2px; background: more-touch.has-hover || tools.at-more ? Theme.fg : Theme.muted; }
                     more-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-title-menu(); } }
                 }
-                kind-text := Text { visible: bar.has-kind; x: more.x + more.width + bar.gap; width: self.preferred-width; height: parent.height - 1px; text: root.session-kind; color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                kind-text := Text { visible: bar.has-kind; x: more.x + more.width + bar.gap; width: self.preferred-width; height: parent.height - 1px; text: root.session-kind + (root.session-role == "" ? "" : " · " + root.session-role); color: Theme.purple; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                 host-text := Text { visible: bar.has-host; x: kind-text.x + kind-text.width + 5px; width: self.preferred-width; height: parent.height - 1px; text: "· " + root.session-host; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                 older-text := Text { visible: bar.has-older; x: host-text.x + host-text.width + 5px; width: self.preferred-width; height: parent.height - 1px; text: "· older version"; color: Theme.muted; font-size: 12px; vertical-alignment: center; accessible-label: root.session-older; }
                 // Its end is the folder of the project, so the start goes.
@@ -1164,7 +1188,7 @@ export component Workspace inherits Window {
         close => { if !root.changing-build { root.update-not(); root.leave-dialog(); } }
     }
     if root.creating: Dialog {
-        width: root.width; height: root.height; title: root.low ? "" : "New session"; steady: true; body-padding: root.low ? 14px : 22px; body-spacing: root.low ? 8px : 12px;
+        width: root.width; height: root.height; title: root.low ? "" : "New session"; steady: true; behind: root.choosing-role; body-padding: root.low ? 14px : 22px; body-spacing: root.low ? 8px : 12px;
         dismiss => { root.leave-dialog(); }
         init => { path.focus(); path.select-all(); }
         typing := Timer { interval: 200ms; running: false; triggered => { self.running = false; root.look(root.new-project); } }
@@ -1315,11 +1339,20 @@ export component Workspace inherits Window {
             text: "Skip permission prompts"; warns: true; checked <=> root.new-skip;
             detail: "It runs commands and edits files without asking you.";
         }
-        if root.new-agent != "" && root.new-past == "": Field {
-            text <=> root.new-parameters; accepted => { start.clicked(); }
-            placeholder-text: root.new-agent == "claude" ? "Startup parameters, such as --model opus" : "Startup parameters (optional)";
+        if root.new-agent != "": HorizontalLayout {
+            spacing: 8px; height: 36px;
+            if root.new-past == "": Field {
+                text <=> root.new-parameters; accepted => { start.clicked(); }
+                placeholder-text: root.new-agent == "claude" ? "Startup parameters, such as --model opus" : "Startup parameters (optional)";
+            }
+            if root.new-past != "": Text { horizontal-stretch: 1; min-width: 0px; text: !root.new-sorts ? "" : root.new-gives-roles ? "It also keeps its project and role, unless you choose one." : "It also keeps the project it had, unless you choose one."; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+            if root.new-gives-roles: role := Action {
+                private property <bool> chooses: root.choosing-role;
+                changed chooses => { if !self.chooses { self.focus(); } }
+                icon: Icons.person; text: root.new-role != "" ? root.new-role-name : root.new-past != "" ? "Role it had" : "No role"; name: "Role: " + self.text;
+                clicked => { root.role-of-new = true; root.role-x = self.absolute-position.x; root.role-y = self.absolute-position.y + self.height + 4px; root.choosing-role = root.offer-roles(true); }
+            }
         }
-        if root.new-sorts && root.new-agent != "" && root.new-past != "": Text { text: "It also keeps the project it had, unless you choose one."; color: Theme.muted; font-size: 12px; }
         if root.new-error != "": Text { text: root.new-error; color: Theme.amber; font-size: 12px; wrap: word-wrap; }
         Buttons {
             Action { text: "Cancel"; clicked => { root.leave-dialog(); } }
@@ -1414,6 +1447,12 @@ export component Workspace inherits Window {
         width: root.width; height: root.height; wide: 248px; rows: root.menu-rows; at-x: root.menu-x; at-y: root.menu-y;
         chosen(entry) => { root.do-in-menu(entry.deed); }
         dismiss => { root.close-menu(); }
+    }
+    if root.choosing-role: Menu {
+        width: root.width; height: root.height; rows: root.role-rows; wide: 380px; tall: true;
+        at-x: root.role-of-new ? root.role-x : root.menu-x; at-y: root.role-of-new ? root.role-y : root.menu-y;
+        chosen(entry) => { root.pick-role(entry); }
+        dismiss => { root.choosing-role = false; if !root.role-of-new { root.focus-terminal(); } }
     }
     if root.choosing-project: Menu {
         width: root.width; height: root.height; rows: root.projects; at-x: project.absolute-position.x; at-y: 56px; wide: 420px; tall: true;

@@ -598,7 +598,7 @@ export class FakeRingClient implements RingClient {
 
   /** What the folders of every Host suggest. */
   suggestions = new Map<string, NamedProject>();
-  /** The next change of a Project, or move into one, fails like this. */
+  /** The next change of a Project or role, or move into one, fails like this. */
   failProject: RingFailure | null = null;
 
   private projectCall(call: string): Promise<void> {
@@ -613,6 +613,13 @@ export class FakeRingClient implements RingClient {
       return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
     }
     return this.projectCall(`move:${hostKey}:${terminalId}:${project}`);
+  }
+
+  setRole(hostKey: string, terminalId: string, role: string, sessionEpoch: number): Promise<void> {
+    if (this.staleSession(hostKey, sessionEpoch)) {
+      return Promise.reject(new RingError({ kind: 'stale', reason: 'session' }));
+    }
+    return this.projectCall(`role:${hostKey}:${terminalId}:${role}`);
   }
 
   projectsAt(hostKey: string, folders: string[]): Promise<(NamedProject | undefined)[]> {

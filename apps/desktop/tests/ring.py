@@ -29,7 +29,7 @@ from endpoint import WINDOWS
 from settings import build, go_back, offer, runs, update
 from window import menu
 from workspace import (fake_ssh, cell, ACCESS, ARTIFACTS, HERE, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
-                       second_host, silent)
+                       repositories, second_host, silent)
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -739,6 +739,114 @@ def artifacts(tmp, viewer, daemon, shots):
             if machine.showing():
                 machine.shot('last')
         for machine in machines:
+            machine.close()
+        server.shutdown()
+        relay.close()
+
+
+def team(tmp, viewer, daemon, shots):
+    """A Programmer (Claude Code) on one computer and Marketing (Codex) on the other, in one Project."""
+    relay = Relay(tmp)
+    machines = []
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        projects = []
+        for name in ('one', 'two'):
+            (tmp/name).mkdir(mode=0o700)
+            machine = Machine(relay, tmp/name, viewer, daemon, shots and shots/name)
+            machines.append(machine)
+            projects += repositories(machine.tmp, 'riverbank', remote='https://example.com/riverbank.git')
+            machine.env |= configure(machine.tmp/'home', projects[-1], server.server_port)
+            allow_tools(machine.tmp/'home')
+            machine.command.insert(1, '--user-shell-env')
+        one, two = machines
+        form(one, two, relay)
+
+        def begin(machine, project, agent, back):
+            one.xd('key', 'ctrl+shift+t', 'sleep', '.5')
+            if back:
+                one.xd('key', *['shift+Tab'] * back, 'space', 'sleep', '.3')
+            one.xd('key', 'ctrl+a')
+            one.xd('type', '--delay', 8, '--', project)
+            one.xd('sleep', 1, 'key', *['Tab'] * (agent + 2), 'space', 'Return')
+            wait_for(lambda: reported(machine), 'the session starts', one.window)
+            time.sleep(6)
+            return reported(machine)[0]['terminal']
+
+        builder = begin(one, projects[0], 0, 0)
+        writer = begin(two, projects[1], 1, 1)
+        one.click(*BY_PROJECT)
+        # The heading, then the session of this computer and that of the other one.
+        rows = {builder: place('hr'), writer: place('hrr')}
+
+        def role(machine, id, down):
+            menu(one, *rows[id], 5)
+            one.xd('sleep', '.4', 'key', 'Home', *['Down'] * down, 'Return')
+            wait_for(lambda: reported(machine)[0]['meta'].get('role'), 'the role', one.window)
+
+        role(one, builder, 1)
+        role(two, writer, 4)
+        arrived = lambda text: any(text in prompt for prompt in Model.prompts)
+        wait_for(lambda: arrived('Your role is Programmer now') and arrived('Your role is Marketing now'),
+                 'both know their role', one.window, seconds=40)
+        one.shot('t1-roles')
+        print('PASS: agents on both computers get a role from one window')
+
+        def say(word, tool, **given):
+            """Tell the Programmer to use this tool. Returns what it answered."""
+            Model.commands, Model.results = {word: call(tool, **given)}, []
+            one.click(*rows[builder])
+            one.xd('sleep', '.5')
+            one.submit(f'{word} please')
+            said = wait_for(lambda: Model.results and Model.results[-1], f'the answer to {word}', one.window, seconds=40)
+            print('      ', word, said[:300])
+            return said
+
+        def find(word, role):
+            """The name of each teammate with this role, out of what the list of the agent says."""
+            content = json.loads(say(word, 'terminals'))
+            text = content if isinstance(content, str) else content[0]['text']
+            return [f"{it['host']}:{it['terminal']}" for it in json.loads(text)['terminals'] if it.get('role') == role and it.get('team')]
+
+        def switch():
+            menu(one, *place('h'), 3)
+            time.sleep(2)
+
+        assert find('nobodyyet', 'Marketing') == []
+        switch()
+        Model.answers = {'line about the ferry': 'The ferry runs from Monday.'}
+        found, = find('whois', 'Marketing')
+        assert found.endswith(f':{writer}')
+        say('handover', 'send', target=found, text='Write a line about the ferry')
+        wait_for(lambda: arrived('Write a line about the ferry'), 'the work on the other computer', one.window, seconds=40)
+        wait_for(lambda: reported(two)[0].get('agentStatus') == 'finished', 'its end', one.window)
+        time.sleep(1)
+        assert 'runs from Monday' in say('fetchit', 'read', target=found)
+        one.shot('t2-handed-over')
+        print('PASS: the Programmer finds Marketing on the other computer, hands over work and reads the result')
+
+        # While the other computer is off, a person turns the switch off.
+        two.halt()
+        time.sleep(2)
+        switch()
+        two.open()
+        wait_for(lambda: reported(two) and reported(two)[0]['meta'].get('role') == 'marketing', 'the role after a restart', two.window)
+        time.sleep(8)
+        say('turnedoff', 'send', target=found, text='a word after the switch')
+        time.sleep(6)
+        assert not arrived('a word after the switch')
+        assert find('nobodynow', 'Marketing') == []
+        switch()
+        assert find('whoisback', 'Marketing') == [found]
+        say('handmore', 'send', target=found, text='a word to the resumed agent')
+        wait_for(lambda: arrived('a word to the resumed agent'), 'the work after the restart', one.window, seconds=40)
+        one.shot('t3-back')
+        print('PASS: a computer that was off learns the switch, and its resumed agent has its role and team')
+    finally:
+        for machine in machines:
+            if machine.showing():
+                machine.shot('last')
             machine.close()
         server.shutdown()
         relay.close()
@@ -1681,7 +1789,7 @@ def membership(tmp, viewer, daemon, shots):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('part', choices=['membership', 'hosts', 'projects', 'aliases', 'agents', 'artifacts', 'access', 'changes', 'phone', 'hosted', 'grants', 'day'])
+    parser.add_argument('part', choices=['membership', 'hosts', 'projects', 'aliases', 'agents', 'artifacts', 'access', 'team', 'changes', 'phone', 'hosted', 'grants', 'day'])
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--shots', type=Path)

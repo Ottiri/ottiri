@@ -18,7 +18,7 @@ use super::ConnId;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_protocol::agent_control::{
     AgentCommand, AgentError, AgentOp, Answered, CallerClaim, CallerKind, ChatSender,
-    ChosenProject, Closed, ErrorCode, Grantor, Held, InProject, LinkView, Named, Opened,
+    ChosenProject, Closed, ErrorCode, Grantor, HasRole, Held, InProject, LinkView, Named, Opened,
     ProjectEntry, ReadPage, Relaunched, RequestedRight, RightRequest, RightsChange, SendState,
     Sent, TerminalArg, TerminalEntry, TerminalRef, Whoami, COMMAND_KEEP_MAX_BYTES,
     OPENS_PER_MINUTE, OPS_PER_MINUTE, REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR,
@@ -638,7 +638,11 @@ pub(crate) fn tab_name(meta: &Map<String, Value>) -> Option<String> {
 enum Basis {
     User,
     Control,
-    Link { answer_prompts: bool },
+    Link {
+        answer_prompts: bool,
+    },
+    /// Both are agents of one Project whose switch is on (ADR-0019).
+    Team,
 }
 
 // ── Authorization: the whole table ───────────────────────────────────────
@@ -658,8 +662,10 @@ pub(crate) enum Need {
     /// Control held by a Terminal; the user does it in the Ottiri app (`ring-remove`, which
     /// refuses the user itself). Used for the tools an agent is shown.
     Control,
-    /// A Link to the target, Control or the user.
+    /// A Link to the target, its team, Control or the user.
     Use,
+    /// As [`Need::Use`], but not for a team (ADR-0019): it ends what another agent remembers.
+    Command,
     /// A Link with Answer prompts, or the user (Control is not enough).
     Answer,
     /// A Link of this Host's (the only kind `link-remove` takes from an agent), Control or
@@ -681,7 +687,8 @@ pub(crate) fn may(need: Need, h: &Held) -> bool {
         Need::User => h.user,
         Need::Powerful => h.user || h.control,
         Need::Control => !h.user && h.control,
-        Need::Use => h.user || h.control || h.link,
+        Need::Use => h.user || h.control || h.link || h.team,
+        Need::Command => h.user || h.control || h.link,
         Need::Answer => h.user || h.answer_prompts,
         Need::RemoveLink => h.user || h.control || h.local_link,
         Need::Removal => h.user || h.control || h.removal,
@@ -709,6 +716,7 @@ pub(crate) fn held(caller: &Caller) -> Held {
                 agent: is_agent(&t.spec()),
                 control: r.control,
                 link: !r.links.is_empty(),
+                team: t.team().is_some(),
                 answer_prompts: r.links.iter().any(|l| l.answer_prompts),
                 local_link: r.links.iter().any(|l| l.target.is_local()),
                 removal: false,
@@ -734,13 +742,12 @@ pub(crate) fn need(op: &AgentOp) -> Need {
         | AgentOp::Close { .. }
         | AgentOp::Name { .. }
         | AgentOp::ProjectMove { .. }
+        | AgentOp::RoleSet { .. }
         | AgentOp::ProjectEdit { .. }
         | AgentOp::Relaunch { .. }
         | AgentOp::LinkAdd { .. } => Need::Powerful,
-        AgentOp::Send { .. }
-        | AgentOp::Command { .. }
-        | AgentOp::Read { .. }
-        | AgentOp::Wait { .. } => Need::Use,
+        AgentOp::Command { .. } => Need::Command,
+        AgentOp::Send { .. } | AgentOp::Read { .. } | AgentOp::Wait { .. } => Need::Use,
         AgentOp::Answer { .. } => Need::Answer,
         AgentOp::RingStatus | AgentOp::RingApprove { .. } | AgentOp::RingRemove { .. } => {
             Need::Powerful
@@ -760,6 +767,7 @@ fn control(caller: &Caller) -> bool {
 
 /// The caller's basis for using `target`, if any, as `target`'s record has it.
 fn basis(caller: &Caller, target: &Terminal) -> Option<Basis> {
+    let team = || caller.in_team_with(target).then_some(Basis::Team);
     match caller {
         Caller::User { .. } => Some(Basis::User),
         Caller::Peer { .. } => {
@@ -778,7 +786,7 @@ fn basis(caller: &Caller, target: &Terminal) -> Option<Basis> {
                     answer_prompts: true,
                 }) => link,
                 _ if control(caller) => Some(Basis::Control),
-                _ => link,
+                _ => link.or_else(team),
             }
         }
         Caller::Terminal { t, .. } => {
@@ -793,7 +801,7 @@ fn basis(caller: &Caller, target: &Terminal) -> Option<Basis> {
                     answer_prompts: true,
                 }) => link,
                 _ if t.rights().control => Some(Basis::Control),
-                _ => link,
+                _ => link.or_else(team),
             }
         }
     }
@@ -824,6 +832,9 @@ fn authorize(caller: &Caller, need: Need, target: Option<&Terminal>) -> Result<(
         | Need::RemoveLink
         | Need::Removal => may(need, &held(caller)),
         Need::Use => target.is_some_and(|t| basis(caller, t).is_some()),
+        Need::Command => {
+            target.is_some_and(|t| basis(caller, t).is_some_and(|it| it != Basis::Team))
+        }
         Need::Answer => target.is_some_and(|t| {
             matches!(
                 basis(caller, t),
@@ -943,6 +954,7 @@ impl Ops<'_> {
                 first_message,
                 skip_permissions,
                 chosen,
+                role,
                 ..
             } => self.open(
                 agent,
@@ -952,6 +964,7 @@ impl Ops<'_> {
                 false,
                 skip_permissions,
                 chosen,
+                role,
             ),
             AgentOp::Open {
                 agent,
@@ -961,6 +974,7 @@ impl Ops<'_> {
                 shell,
                 skip_permissions,
                 in_project,
+                role,
             } => {
                 let chosen = self.in_project(in_project.as_deref())?;
                 self.open(
@@ -971,11 +985,13 @@ impl Ops<'_> {
                     shell,
                     skip_permissions,
                     chosen,
+                    role,
                 )
             }
             AgentOp::ProjectMove {
                 terminal, chosen, ..
             } => self.project_move(&terminal, chosen),
+            AgentOp::RoleSet { terminal, role } => self.role_set(&terminal, &role),
             AgentOp::ProjectEdit { action } => self
                 .d
                 .projects
@@ -1098,6 +1114,9 @@ impl Ops<'_> {
                 agent: None,
                 project: None,
                 in_project: None,
+                role: None,
+                role_purpose: None,
+                team: false,
                 agent_terminal: false,
                 rights: None,
             },
@@ -1119,11 +1138,16 @@ impl Ops<'_> {
                 agent: agent.clone(),
                 project: None,
                 in_project: None,
+                role: None,
+                role_purpose: None,
+                team: false,
                 agent_terminal: true,
                 rights: None,
             },
             Caller::Terminal { t, run } => {
                 let info = t.info();
+                let role = self.d.projects.role(t);
+                let (role, role_purpose) = role.map(|it| (it.name, it.purpose)).unzip();
                 Whoami {
                     kind: CallerKind::Terminal,
                     host,
@@ -1134,6 +1158,9 @@ impl Ops<'_> {
                     agent: info.spec.agent.clone(),
                     project: Some(info.spec.cwd.clone()),
                     in_project: self.d.projects.name_of(t),
+                    role,
+                    role_purpose,
+                    team: t.team().is_some(),
                     agent_terminal: is_agent(&info.spec),
                     rights: Some(t.rights()).filter(|r| !r.is_empty()),
                 }
@@ -1439,7 +1466,8 @@ impl Ops<'_> {
                     answer_prompts: l.answer_prompts,
                 })
             });
-            if !(powerful || Some(t.id) == me || link.is_some()) {
+            let in_team = caller.in_team_with(t);
+            if !(powerful || Some(t.id) == me || link.is_some() || in_team) {
                 continue;
             }
             let info = t.info();
@@ -1451,6 +1479,10 @@ impl Ops<'_> {
                     .then(|| info.spec.agent.clone().unwrap_or_else(|| "claude".into())),
                 project: info.spec.cwd.clone(),
                 in_project: names.get(&t.id).cloned(),
+                role: self.d.projects.role(t).map(|it| it.name),
+                team: in_team,
+                takes_no_messages: is_agent(&info.spec)
+                    && ottiri_core::chat::chat_agent(&info.spec).is_none(),
                 agent_status: info.agent_status,
                 status_at_ms: info.status_at_ms,
                 exited: info.exit_code.is_some(),
@@ -1584,6 +1616,7 @@ impl Ops<'_> {
         shell: bool,
         skip_permissions: Option<bool>,
         chosen: Option<ChosenProject>,
+        role: Option<String>,
     ) -> Result<Value, AgentError> {
         let user = self.caller.is_user();
         if shell && !user {
@@ -1666,7 +1699,11 @@ impl Ops<'_> {
         let d = self.d;
         let id = Uuid::new_v4();
         *self.target = id.to_string();
-        let meta = super::projects::meta(chosen.as_ref());
+        let role = match role.as_deref() {
+            Some(name) if !shell => d.projects.role_named(name)?,
+            _ => None,
+        };
+        let meta = super::projects::meta(chosen.as_ref(), role.as_ref());
         ottiri_protocol::projects::check_patch(&meta).map_err(|e| err(ErrorCode::BadRequest, e))?;
         if let Some(chosen) = &chosen {
             let learned = d.projects.learn(d, chosen);
@@ -1704,7 +1741,8 @@ impl Ops<'_> {
         let pid = t.info().pid;
         reg.terminals.insert(id, t.clone());
         let mut staged = d.stage_settings();
-        staged.remember_in(&t.spec(), super::projects::kept(&t.info().meta));
+        let (spec, meta) = t.record();
+        staged.remember_in(&spec, &meta);
         let save_uncertain = match d.commit_staged(&reg, None, staged) {
             Ok(()) => false,
             Err(SaveError::Uncertain(e)) => {
@@ -1732,6 +1770,7 @@ impl Ops<'_> {
             existed: false,
             save_uncertain,
             in_project: d.projects.name_of(&t),
+            role: role.map(|it| it.name),
         })
     }
 
@@ -1778,7 +1817,7 @@ impl Ops<'_> {
         }
         let bad = |e: &str| err(ErrorCode::BadRequest, e);
         let chosen = chosen.ok_or_else(|| bad("name a project, or none"))?;
-        let patch = super::projects::meta(Some(&chosen));
+        let patch = super::projects::meta(Some(&chosen), None);
         ottiri_protocol::projects::check_patch(&patch).map_err(bad)?;
         let learned = self.d.projects.learn(self.d, &chosen);
         learned.map_err(|e| err(ErrorCode::SaveFailed, e))?;
@@ -1793,6 +1832,35 @@ impl Ops<'_> {
         }
         to_value(InProject {
             in_project: self.d.projects.name_of(&t),
+        })
+    }
+
+    fn role_set(&mut self, a: &TerminalArg, role: &str) -> Result<Value, AgentError> {
+        let t = self.resolve(a)?;
+        if self.me().is_some_and(|me| me.id == t.id) {
+            return Err(err(
+                ErrorCode::SelfTarget,
+                "no agent changes its own role; ask the user to do it",
+            ));
+        }
+        if !is_agent(&t.spec()) {
+            return Err(err(ErrorCode::NotAgent, "a shell has no role"));
+        }
+        let role = self.d.projects.role_named(role)?;
+        let id = role.as_ref().map(|it| it.id.as_str().into());
+        let key = ottiri_protocol::roles::META.to_owned();
+        let patch = [(key, id.unwrap_or(Value::Null))].into_iter().collect();
+        {
+            let reg = self.d.reg.lock().unwrap();
+            let t = current(&reg, &t)?;
+            recheck(&reg, self.caller, Need::Powerful, Some(&t))?;
+            let (spec, meta) = t.updated(None, Some(patch));
+            self.d
+                .apply_record(&reg, &t, spec, meta)
+                .map_err(|e| err(ErrorCode::SaveFailed, String::from(e)))?;
+        }
+        to_value(HasRole {
+            role: role.map(|it| it.name),
         })
     }
 
@@ -1975,7 +2043,7 @@ impl Ops<'_> {
                 "a Terminal cannot run a command in itself",
             ));
         }
-        authorize(self.caller, Need::Use, Some(&t))?;
+        authorize(self.caller, Need::Command, Some(&t))?;
         let spec = t.spec();
         check_takes_messages(&t, &spec)?;
         let agent = ottiri_core::chat::chat_agent(&spec);
@@ -2448,6 +2516,7 @@ pub(crate) fn serve_peer_op(
             to_value(ottiri_protocol::agent_control::ProjectList {
                 projects: ops.projects()?,
                 named: d.projects.named(d),
+                roles: d.projects.roles(),
                 hosts: Vec::new(),
             })
         }
@@ -2459,6 +2528,7 @@ pub(crate) fn serve_peer_op(
             first_message,
             skip_permissions,
             chosen,
+            role,
             ..
         } => {
             if d.ring.sign_key_if_any().as_deref() != Some(host.as_str()) {
@@ -2476,6 +2546,7 @@ pub(crate) fn serve_peer_op(
                 false,
                 skip_permissions,
                 chosen,
+                role,
             )
         }
         AgentOp::ProjectMove {
@@ -2483,6 +2554,10 @@ pub(crate) fn serve_peer_op(
         } => {
             authorize(caller, Need::Powerful, None)?;
             ops.project_move(&peer_arg(d, terminal)?, chosen)
+        }
+        AgentOp::RoleSet { terminal, role } => {
+            authorize(caller, Need::Powerful, None)?;
+            ops.role_set(&peer_arg(d, terminal)?, &role)
         }
         // The user's devices carry the list from the caller's own Host to this one.
         AgentOp::ProjectEdit { .. } => unsupported("the list of projects"),
@@ -2698,6 +2773,7 @@ pub(crate) fn current_caller(reg: &Registry, caller: &Caller) -> Result<Caller, 
             agent,
             session,
             issued,
+            team,
             ..
         } => {
             if session.0.is_cut() {
@@ -2723,6 +2799,7 @@ pub(crate) fn current_caller(reg: &Registry, caller: &Caller) -> Result<Caller, 
                 agent: agent.clone(),
                 control: reg.peer.active(&holder),
                 issued: *issued,
+                team: team.clone(),
                 session: session.clone(),
             })
         }
@@ -2782,7 +2859,7 @@ pub(crate) fn terminal_sender(t: &Terminal, host_name: String) -> ChatSender {
     }
 }
 
-fn visible<'a>(reg: &'a Registry, caller: &Caller) -> impl Iterator<Item = &'a Arc<Terminal>> {
+fn visible<'a>(reg: &'a Registry, caller: &'a Caller) -> impl Iterator<Item = &'a Arc<Terminal>> {
     let me = caller.terminal().map(|t| t.id);
     let holder = me.map(TerminalRef::local).or_else(|| caller.peer_ref());
     let peer = matches!(caller, Caller::Peer { .. });
@@ -2796,6 +2873,7 @@ fn visible<'a>(reg: &'a Registry, caller: &Caller) -> impl Iterator<Item = &'a A
             || holder
                 .as_ref()
                 .is_some_and(|h| t.rights().inbound_from(h).is_some())
+            || caller.in_team_with(t)
     })
 }
 
@@ -2805,8 +2883,9 @@ fn sender(caller: &Caller) -> super::rights_fence::Sender {
     match caller {
         Caller::Terminal { t, run } => Sender::Local(t.id, *run),
         Caller::User { .. } => Sender::User,
-        Caller::Peer { session, .. } => {
-            Sender::Peer(caller.peer_ref().expect("a Peer caller"), session.clone())
+        Caller::Peer { session, team, .. } => {
+            let holder = caller.peer_ref().expect("a Peer caller");
+            Sender::Peer(holder, session.clone(), team.clone())
         }
     }
 }

@@ -388,6 +388,8 @@ function terminal(t: TerminalView): Terminal {
     project: t.project,
     projectName: t.projectName,
     suggestedProject: t.suggestedProject ? { ...t.suggestedProject } : undefined,
+    role: t.role,
+    roleName: t.roleName,
     agentStatus: t.agentStatus === undefined ? undefined : agentStates[t.agentStatus],
     statusAtMs: num(t.statusAtMs),
     ...(t.background ? { background: { works: t.background.works, label: t.background.label, more: Number(t.background.more) } } : {}),
@@ -602,6 +604,7 @@ export function snapshot(s: RingSnapshot): Snapshot {
     notice: s.notice ? relayNotice(s.notice) : undefined,
     ringId: s.ringId,
     projects: (s.projects ?? []).map((p) => ({ id: p.id, name: p.name, changeable: p.changeable, parts: p.parts.map((x) => ({ ...x })) })),
+    roles: (s.roles ?? []).map((r) => ({ ...r })),
   };
 }
 
@@ -1175,7 +1178,7 @@ export function createNativeRingClient(): RingClient {
     listProjects: (hostKey, signal) =>
       guarded(async () => (await h().listProjects(hostKey, signal ? { signal } : undefined)).map(project)),
     startChat: (req) =>
-      guarded(() => h().startChat(req.hostKey, req.cwd, req.agent, req.message, req.projectName, req.project)),
+      guarded(() => h().startChat(req.hostKey, req.cwd, req.agent, req.message, req.projectName, req.project, req.role)),
     lastChatHost: () => h().lastChatHost(),
     listPastSessions: (hostKey, cwd, before, signal) =>
       guarded(async () =>
@@ -1280,6 +1283,8 @@ export function createNativeRingClient(): RingClient {
       guarded(() => h().persistTerminal(hostKey, terminalId, on, epochArg(sessionEpoch))),
     moveTerminal: (hostKey, terminalId, project, sessionEpoch) =>
       guarded(() => h().moveTerminal(hostKey, terminalId, project, epochArg(sessionEpoch))),
+    setRole: (hostKey, terminalId, role, sessionEpoch) =>
+      guarded(() => h().setRole(hostKey, terminalId, role, epochArg(sessionEpoch))),
     projectsAt: (hostKey, folders, signal) =>
       guarded(async () => (await h().projectsAt(hostKey, folders, signal ? { signal } : undefined)).map((p) => (p ? { ...p } : undefined))),
     checkProjectName: (text) => nameCheck(() => ffiCheckProjectName(text)),

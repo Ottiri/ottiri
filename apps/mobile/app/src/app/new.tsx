@@ -12,6 +12,7 @@ import { agentName, relativeTime } from '../ui/inbox';
 import { BottomSheet } from '../ui/BottomSheet';
 import { moveOptions } from '../ui/MoveForm';
 import { ProjectPicker } from '../ui/ProjectPicker';
+import { RolePicker } from '../ui/RoleForm';
 import { useChatProject } from '../ui/useChatProject';
 import {
   LoadFence,
@@ -78,6 +79,7 @@ export default function NewChat() {
   const [filter, setFilter] = useState('');
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [agent, setAgent] = useState<string>('claude');
+  const [roleId, setRoleId] = useState('');
   const [message, setMessage] = useState('');
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +157,9 @@ export default function NewChat() {
   const project = list.find((p) => p.path === projectPath);
   const shown = filterProjects(list, filter);
   const [choosing, setChoosing] = useState(false);
+  const hasRoles = choice?.host.features?.roles === true;
+  const role = hasRoles ? snapshot.roles?.find((r) => r.id === roleId) : undefined;
+  const [choosingRole, setChoosingRole] = useState(false);
   const chatProject = useChatProject(hostKey, project?.path, supported, inProject);
   const invalid = validMessage(message);
   const canStart = !starting && !unknownStart && hostEnabled && project !== undefined && invalid === null;
@@ -240,6 +245,7 @@ export default function NewChat() {
         message,
         projectName: project.name,
         ...(chosen === undefined ? {} : { project: chosen }),
+        ...(role ? { role: role.id } : {}),
       });
       if (mounted.current) {
         router.replace(chatRoute(hostKey, id));
@@ -443,6 +449,41 @@ export default function NewChat() {
             <Text testID="agent-new" style={styles.small}>
               {strings.newChat.agentNew(agentName(agent))}
             </Text>
+          ) : null}
+
+          {hasRoles ? (
+            <>
+              <Text style={[styles.heading, !project ? styles.headingOff : null]}>{strings.role.title}</Text>
+              <Pressable
+                testID="chat-role"
+                accessibilityRole="button"
+                accessibilityLabel={`${strings.role.change}. ${role?.name ?? strings.role.none}`}
+                accessibilityState={{ disabled: !project || starting }}
+                disabled={!project || starting}
+                onPress={() => {
+                  if (!appLock.isLocked()) setChoosingRole(true);
+                }}
+                style={[styles.field, !project ? styles.chipOff : null]}
+              >
+                <View style={styles.fieldText}>
+                  <Text testID="chat-role-name" numberOfLines={2}>{role?.name ?? strings.role.none}</Text>
+                </View>
+                <Icon name="chevron" size={16} color={palette.text2} />
+              </Pressable>
+            </>
+          ) : null}
+          {choosingRole ? (
+            <BottomSheet testID="chat-role-sheet" onClose={() => setChoosingRole(false)}>
+              <RolePicker
+                roles={snapshot.roles ?? []}
+                selected={role?.id ?? ''}
+                onPick={(id) => {
+                  setRoleId(id);
+                  setChoosingRole(false);
+                }}
+                onCancel={() => setChoosingRole(false)}
+              />
+            </BottomSheet>
           ) : null}
 
           <Text style={styles.heading}>{strings.newChat.messageLabel}</Text>

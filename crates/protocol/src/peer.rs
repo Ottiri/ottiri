@@ -65,6 +65,10 @@ pub struct PeerCaller {
     /// grant. Required with `link-add`; ignored otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
+    /// The Project in which it works together with the others (ADR-0019): none while the switch of
+    /// its Project is off on its own Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// The condition of a write across Hosts: idempotent and conditional.
@@ -440,8 +444,9 @@ mod tests {
             name: Some("api fixer".into()),
             agent: Some("claude".into()),
             generation: None,
+            team: Some("git:h/a".into()),
         };
-        let v = json!({"terminal": t(1), "run": 4, "name": "api fixer", "agent": "claude"});
+        let v = json!({"terminal": t(1), "run": 4, "name": "api fixer", "agent": "claude", "team": "git:h/a"});
         assert_eq!(serde_json::to_value(&c).unwrap(), v);
         assert_eq!(serde_json::from_value::<PeerCaller>(v).unwrap(), c);
         let bare = PeerCaller {
@@ -450,6 +455,7 @@ mod tests {
             name: None,
             agent: None,
             generation: None,
+            team: None,
         };
         let v = json!({"terminal": t(1), "run": 0});
         assert_eq!(serde_json::to_value(&bare).unwrap(), v);

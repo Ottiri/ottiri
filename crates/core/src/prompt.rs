@@ -70,6 +70,8 @@ pub struct ScreenModel {
     /// The start of a UTF-8 character the last read ended inside of, held until the rest
     /// arrives ([`ScreenModel::feed`]).
     held: Vec<u8>,
+    /// What stood right above the input box when it was last empty ([`ScreenModel::above_empty`]).
+    above: Option<String>,
 }
 
 impl ScreenModel {
@@ -77,6 +79,7 @@ impl ScreenModel {
         Self {
             parser: vt100::Parser::new(rows.max(1), cols.max(1), 0),
             held: Vec::new(),
+            above: None,
         }
     }
 
@@ -96,6 +99,36 @@ impl ScreenModel {
         let keep = incomplete_utf8_tail(&data);
         self.held = data.split_off(data.len() - keep);
         self.parser.process(&data);
+        // Only a control sequence puts the caret back to the start of an input.
+        if let Some(above) = data.contains(&0x1b).then(|| self.above_empty()).flatten() {
+            self.above = Some(above);
+        }
+    }
+
+    /// The row two above the caret, when the caret is at the start of an input with nothing typed in
+    /// it. No menu is open then, and one that opens later takes the place of that row. Asked for each
+    /// piece of output, so it reads few cells: a caret that the agent draws itself is looked for only
+    /// where an input starts.
+    fn above_empty(&self) -> Option<String> {
+        let screen = self.parser.screen();
+        let marked = |row: u16| {
+            screen.cell(row, 0).is_some_and(|cell| {
+                cell.contents().starts_with(|c| {
+                    is_composer_mark(HookAgent::Claude, c) || is_composer_mark(HookAgent::Codex, c)
+                })
+            })
+        };
+        let row = match (screen.hide_cursor(), screen.cursor_position()) {
+            (false, (row, 2)) => Some(row).filter(|row| marked(*row)),
+            (false, _) => None,
+            (true, _) => (0..screen.size().0)
+                .rev()
+                .find(|row| marked(*row) && screen.cell(*row, 2).is_some_and(vt100::Cell::inverse)),
+        }?;
+        let typed = (2..screen.size().1)
+            .filter_map(|col| screen.cell(row, col))
+            .any(|cell| shows(cell) && !cell.dim() && !cell.inverse());
+        (row > 1 && !typed).then(|| self.row_without(row - 2, is_drifting_dot))
     }
 
     /// Whether output is held back that the screen does not show yet (a character's start,
@@ -107,6 +140,7 @@ impl ScreenModel {
     /// Follow the PTY's size (the screen reflows nothing; the TUI redraws on SIGWINCH).
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.parser.screen_mut().set_size(rows.max(1), cols.max(1));
+        self.above = None;
     }
 
     /// `(cols, rows)`.
@@ -254,7 +288,7 @@ impl ScreenModel {
         coloured.then_some((row.into(), col.into()))
     }
 
-    fn grid<'a>(&self, ends: &'a [usize]) -> Grid<'a> {
+    fn grid<'a>(&'a self, ends: &'a [usize]) -> Grid<'a> {
         Grid {
             command: self.after_command().map(|(row, _)| row),
             caret: self.caret_past_blank(),
@@ -264,6 +298,7 @@ impl ScreenModel {
                 .map(|(row, col)| (row.into(), col.into())),
             cols: usize::from(self.parser.screen().size().1),
             ends,
+            above: self.above.as_deref(),
         }
     }
 
@@ -2184,6 +2219,8 @@ struct Grid<'a> {
     drawn: Option<(usize, usize)>,
     cols: usize,
     ends: &'a [usize],
+    /// What stood right above the input box when it was last empty.
+    above: Option<&'a str>,
 }
 
 impl Grid<'_> {
@@ -2200,6 +2237,20 @@ impl Grid<'_> {
 pub fn composer_on(agent: HookAgent, m: &ScreenModel) -> bool {
     let (rows, ends) = (m.rows(), m.row_ends());
     composer_input_on(agent, &rows, m.grid(&ends)).is_some()
+}
+
+/// Why [`composer_on`] says no, for the log. It names no text of the screen.
+pub fn composer_missing_on(agent: HookAgent, m: &ScreenModel) -> &'static str {
+    let (rows, ends) = (m.rows(), m.row_ends());
+    let Some((row, _)) = m.grid(&ends).drawn else {
+        return "no caret";
+    };
+    let input = rows.iter().take(row + 1).rev();
+    let mut input = input.take_while(|row| !is_rule(row) && !is_named_rule(row));
+    match input.any(|row| is_composer_head(agent, row)) {
+        true => "a menu, or another input",
+        false => "the caret is elsewhere",
+    }
 }
 
 /// [`composer_text`] on the screen model itself (as [`composer_on`]).
@@ -2591,6 +2642,55 @@ fn claude_composer(r: &[&str], g: Grid) -> Option<Vec<String>> {
 }
 
 fn claude_span(r: &[&str], g: Grid) -> Option<Span> {
+    claude_known_span(r, g).or_else(|| claude_caret_span(r, g))
+}
+
+/// Claude Code's input box told by the caret in it: the rows above and below it can say anything,
+/// so a hint, a notice or a status line that nobody recorded does not hide the box. It has the
+/// keyboard while the caret shows in it: a dialog or a picker takes its place, and a panel takes
+/// the caret. Only a menu has the keyboard as well ([`no_menu`]).
+fn claude_caret_span(r: &[&str], g: Grid) -> Option<Span> {
+    let (row, col) = g.drawn?;
+    let edge = |row: &&str| is_rule(row) || is_named_rule(row);
+    let top = r.get(..row)?.iter().rposition(edge)?;
+    let end = row + r[row..].iter().position(|row| is_rule(row))?;
+    let (head, width) = (top + 1, |row: usize| r[row].trim_end().chars().count());
+    if row == end
+        || col < 2
+        || width(top) != width(end)
+        || !is_composer_head(HookAgent::Claude, r[head])
+        || !r[head + 1..end]
+            .iter()
+            .all(|row| is_composer_continuation(row, true))
+    {
+        return None;
+    }
+    let input: Vec<String> = r[head..end].iter().map(|row| row.to_string()).collect();
+    (no_menu(&input, r, head, g) && !claude_mention_pending(&input, head, g.caret)).then_some(
+        Span {
+            head,
+            end,
+            boxed: false,
+        },
+    )
+}
+
+/// Whether no menu is open for what is typed in the box at `r[head]`. One opens only for a word
+/// that starts like a command, a file or a skill, and it takes the row right above the box: that row
+/// is then still the one from before anything was typed. An input that is a command is never told so.
+fn no_menu(input: &[String], r: &[&str], head: usize, g: Grid) -> bool {
+    let text = |row: &String| row.chars().skip(2).collect::<String>();
+    let opens = input.iter().any(|row| {
+        text(row)
+            .split_whitespace()
+            .any(|word| word.starts_with(['/', '@', '$']))
+    });
+    !text(&input[0]).starts_with('/')
+        && (!opens || head > 1 && g.above == Some(r[head - 2].trim_end()))
+}
+
+/// Claude Code's input box with nothing around it but rows that are known.
+fn claude_known_span(r: &[&str], g: Grid) -> Option<Span> {
     let caret = g.caret;
     let agent = HookAgent::Claude;
     // Its subagent panel below the footer is read past; the footer must then be its own.
@@ -2792,6 +2892,62 @@ fn codex_composer(r: &[&str], g: Grid) -> Option<Vec<String>> {
 }
 
 fn codex_span(r: &[&str], g: Grid) -> Option<Span> {
+    codex_known_span(r, g).or_else(|| codex_caret_span(r, g))
+}
+
+/// Codex's input told by the visible caret in it, as [`claude_caret_span`]: between two rules, or
+/// with a blank row above and below. Without rules its help and its lists stand right on that
+/// blank row, with the caret still in the input (`codex-0.175.0-shaded-help-*`).
+fn codex_caret_span(r: &[&str], g: Grid) -> Option<Span> {
+    let (row, col) = g.cursor?;
+    let mark = |c| is_composer_mark(HookAgent::Codex, c);
+    let head = (0..=row.min(r.len().checked_sub(1)?))
+        .rev()
+        .find(|at| r[*at].trim_start().starts_with(mark))?;
+    let above = *r.get(head.checked_sub(1)?)?;
+    let end = row
+        + match is_rule(above) {
+            true => r[row..].iter().position(|row| row.trim() == above.trim())?,
+            false => r[row..].iter().position(|row| row.is_empty())?,
+        };
+    let end = end.max(head + 1);
+    let padded = || above.is_empty() && head > 1 && r[head - 2].is_empty();
+    (col >= 2
+        && (is_rule(above) || padded())
+        && is_input_head(r[head], mark)
+        && r[head + 1..end]
+            .iter()
+            .all(|row| is_composer_continuation(row, true))
+        && no_menu(
+            &r[head..end]
+                .iter()
+                .map(|row| row.to_string())
+                .collect::<Vec<_>>(),
+            r,
+            head,
+            g,
+        ))
+    .then_some(Span {
+        head,
+        end,
+        boxed: false,
+    })
+}
+
+/// Whether the composer is told by the rows around it alone, without its caret: how it is read
+/// while a menu could be open.
+#[cfg(test)]
+fn known_on(agent: HookAgent, m: &ScreenModel) -> bool {
+    let (rows, ends) = (m.rows(), m.row_ends());
+    let r: Vec<&str> = rows.iter().map(|row| row.trim_end()).collect();
+    match agent {
+        HookAgent::Codex => codex_known_span(&r, m.grid(&ends)).is_some(),
+        _ => claude_known_span(&r, m.grid(&ends)).is_some(),
+    }
+}
+
+/// Codex's input with nothing around it but rows that are known.
+fn codex_known_span(r: &[&str], g: Grid) -> Option<Span> {
     let agent = HookAgent::Codex;
     let shell = in_shell_mode(agent, r);
     let mark = |c: char| match shell {
@@ -4191,7 +4347,7 @@ $ ";
             let mut m = drawn(cols, text);
             let row = text.lines().position(|l| l.starts_with('❯')).unwrap_or(0);
             m.feed(cursor.replace("ROW", &(row + 1).to_string()).as_bytes());
-            composer_on(HookAgent::Claude, &m)
+            known_on(HookAgent::Claude, &m)
         };
         let on = |cols: u16, text: &str| caret(cols, text, "\x1b[ROW;3H");
         let (r60, r50, r100) = (rule(60), rule(50), rule(100));

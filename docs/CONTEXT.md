@@ -150,6 +150,14 @@ _Avoid_: repo, workspace, folder (each can be a part of a Project)
 The working directory of a **Terminal** on one **Host**, identified by the pair (Host, path). It suggests the **Project** of a new **Terminal**; whoever starts it, a person or an agent with **Control**, can choose another or none. No agent can move its own **Terminal** to another **Project**. **Terminals** in the same folder can belong to different **Projects**. A folder outside any repository suggests none, unless a person added it to a **Project**; a **Terminal** without a **Project** is listed under "No project".
 _Avoid_: project (for the directory)
 
+**Team**:
+The agent **Terminals** of one **Project** while a person lets its agents communicate. Each may message, read and wait for every other one, on all **Hosts**, without a **Link** (ADR-0019). The switch is off until a person turns it on.
+_Avoid_: group, Ring (that is the devices)
+
+**Role**:
+What an agent is there for, such as Reviewer: a name and a description that the agent reads itself and its **Team** finds it by. A person gives it, or an agent with **Control**, never to itself. It gives no right and limits none. All **Projects** share one list of them.
+_Avoid_: agent type, persona
+
 ## Relationships
 
 ### Terminals

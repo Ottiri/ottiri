@@ -38,6 +38,8 @@ pub(crate) enum Caller {
         /// The Control generation the request says it was issued under (a Link write is
         /// refused under any other).
         issued: Option<u64>,
+        /// The Project it says it works together in, when the switch of that is on here too.
+        team: Option<String>,
         /// The session the request came on: every effect and every PTY write of the request
         /// (a queued message's included) holds it, so nothing happens once it is cut.
         session: super::peer_serve::PeerSession,
@@ -49,6 +51,15 @@ impl Caller {
         match self {
             Caller::Terminal { t, .. } => Some(t),
             Caller::User { .. } | Caller::Peer { .. } => None,
+        }
+    }
+
+    /// Whether it works together with `target`: both in one Project whose switch is on (ADR-0019).
+    pub fn in_team_with(&self, target: &Terminal) -> bool {
+        match self {
+            Caller::Terminal { t, .. } => t.id != target.id && same_team(t.team(), target),
+            Caller::Peer { team, .. } => same_team(team.clone(), target),
+            Caller::User { .. } => false,
         }
     }
 
@@ -99,6 +110,10 @@ impl Caller {
             } => format!("peer:{}:{terminal}.{run}", &host[..host.len().min(8)]),
         }
     }
+}
+
+pub(crate) fn same_team(team: Option<String>, target: &Terminal) -> bool {
+    team.is_some() && team == target.team()
 }
 
 /// A stable key for a Peer Host (`terminal: None`) or one of its Terminals, to count limits
@@ -319,11 +334,12 @@ pub(crate) fn resolve<'a>(
 pub(crate) fn resolve_id(ids: &[Uuid], name: &str) -> Result<Uuid, AgentError> {
     let name = name.trim().to_ascii_lowercase();
     if let Ok(id) = Uuid::parse_str(&name) {
-        return ids
-            .iter()
-            .find(|t| **t == id)
-            .copied()
-            .ok_or_else(|| err(ErrorCode::UnknownTerminal, format!("unknown terminal {id}")));
+        return ids.iter().find(|t| **t == id).copied().ok_or_else(|| {
+            err(
+                ErrorCode::UnknownTerminal,
+                format!("unknown terminal {id}; one on another Host is named <host>:<id>"),
+            )
+        });
     }
     let hex: String = name.chars().filter(|c| *c != '-').collect();
     if hex.len() < 8 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {

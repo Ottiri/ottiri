@@ -390,7 +390,8 @@ fn relaunch_empty_list_clears_and_removes_entry() {
     e.relaunch(t, None, Some(&[]));
     assert_eq!(e.last_argv(), ["--resume", SID]);
     assert_eq!(e.info(t).spec.startup_parameters, None);
-    assert!(e.stored(SID).is_none(), "{:?}", e.settings());
+    let left = e.stored(SID).unwrap_or_default();
+    assert!(left.get("startupParameters").is_none(), "{left}");
     assert!(e.h.state_json()["terminals"][0]["spec"]
         .get("startupParameters")
         .is_none());
@@ -863,6 +864,8 @@ fn bad_stored_settings_entry_is_dropped_at_load() {
     let cwd = h.project("app");
     let entry = ottiri_core::terminal::state::PersistedSessionSettings {
         project: None,
+        role: None,
+        started: None,
         agent: "claude".into(),
         session_id: SID.into(),
         cwd: cwd.to_string_lossy().into_owned(),

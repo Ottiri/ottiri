@@ -4,19 +4,23 @@
 //!
 //! The calls, for a Desktop and a Mobile:
 //! - `projects_get`: the Host's list, as [`Held`].
-//! - `projects_merge {list}`: take the newer entries of `list` over; answered with [`Held`]. Only
-//!   a person's connection may.
+//! - `projects_merge {list, roles}`: take the newer entries of both over (ADR-0019 for `roles`);
+//!   answered with [`Held`]. Only a person's connection may.
 //! - `projects_at {folders}`: the [`Place`] of each folder, `null` for one outside a repository.
 //!
 //! A Terminal says its choice in `meta` under [`META`]; without one its folder suggests the
 //! Project.
 
+use crate::roles::Roles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The Project chosen for a Terminal, in its `meta`: an id, or empty for none.
 pub const META: &str = "project";
+/// Where a Terminal keeps the place that its folder was when it started ([`Started`]). Its Host
+/// alone writes it.
+pub const STARTED: &str = "startPlace";
 pub const NAME_MAX_CHARS: usize = 80;
 pub const ID_MAX_BYTES: usize = 1024;
 /// The most entries a list takes. Those of deleted Projects make room for others.
@@ -112,6 +116,19 @@ fn remote_id(url: &str) -> Option<(String, String)> {
     Some((format!("{REMOTE}{host}/{id}"), last(path).to_owned()))
 }
 
+/// Whether a change is from a wrong clock.
+pub(crate) fn ahead(at: u64, now: u64) -> bool {
+    at > now.saturating_add(AHEAD_MAX_MS)
+}
+
+/// When a change is that replaces one of `at`: later, also when another device's clock is ahead.
+pub(crate) fn later(at: u64, now: u64) -> u64 {
+    match ahead(at, now) {
+        true => now,
+        false => now.max(at + 1),
+    }
+}
+
 /// What is known about one id. Each entry is merged on its own, and the later change wins.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
@@ -126,6 +143,10 @@ pub struct Entry {
     /// Its Terminals have none.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// Its agents may send to, read and wait for each other (ADR-0019). Only a person's device
+    /// turns it on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub talk: bool,
 }
 
 impl Entry {
@@ -141,12 +162,15 @@ impl Entry {
     }
 
     fn ahead(&self, now: u64) -> bool {
-        self.at > now.saturating_add(AHEAD_MAX_MS)
+        ahead(self.at, now)
     }
 
     /// The same on every device, also for two changes in the same millisecond.
     fn newer(&self, than: &Entry) -> bool {
-        let key = |it: &Entry| (it.at, it.deleted, it.into.clone(), it.name.clone());
+        let key = |it: &Entry| {
+            // On wins: an older Host keeps the same entry without it. Turning it off is later.
+            (it.at, it.deleted, it.talk, it.into.clone(), it.name.clone())
+        };
         key(self) > key(than)
     }
 }
@@ -166,11 +190,13 @@ pub fn name(text: &str) -> Result<String, &'static str> {
     }
 }
 
-/// A Host's list as it answers it.
+/// A Host's lists as it answers them. `digest` is that of both.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Held {
     pub digest: String,
     pub list: Projects,
+    #[serde(default, skip_serializing_if = "Roles::is_empty")]
+    pub roles: Roles,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -192,7 +218,15 @@ impl Projects {
 
     /// Two lists that say the same have the same one, on every device.
     pub fn digest(&self) -> String {
-        let text = serde_json::to_vec(self).unwrap_or_default();
+        self.digest_with(&Roles::default())
+    }
+
+    /// The digest of this list and the roles. Without roles it is that of an older Ottiri.
+    pub fn digest_with(&self, roles: &Roles) -> String {
+        let mut text = serde_json::to_vec(self).unwrap_or_default();
+        if !roles.is_empty() {
+            text.extend(serde_json::to_vec(roles).unwrap_or_default());
+        }
         let hash = text.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
         });
@@ -268,11 +302,7 @@ impl Projects {
             return Err("there are too many projects");
         }
         let mut entry = self.0.get(id).cloned().unwrap_or_default();
-        // Later than what it replaces, also when another device's clock is ahead.
-        entry.at = match entry.ahead(now) {
-            true => now,
-            false => now.max(entry.at + 1),
-        };
+        entry.at = later(entry.at, now);
         what(&mut entry);
         if !entry.valid(id) {
             return Err("this is no project");
@@ -295,14 +325,17 @@ impl Projects {
         }
     }
 
-    /// A Project, a repository or a folder becomes a part of `into`.
+    /// A Project, a repository or a folder becomes a part of `into`. Its own switch is off when it
+    /// is on its own again.
     pub fn join(&mut self, id: &str, into: &str, now: u64) -> Result<(), &'static str> {
         let into = self.end(into).to_owned();
         if self.chain(&into).any(|it| it == id) || into == id {
             return Err("a project cannot be a part of itself");
         }
         self.restore(&into, now)?;
-        self.change(id, now, |it| (it.into, it.deleted) = (Some(into), false))
+        self.change(id, now, |it| {
+            (it.into, it.deleted, it.talk) = (Some(into), false, false)
+        })
     }
 
     /// What was joined is on its own again.
@@ -313,7 +346,7 @@ impl Projects {
     /// Its Terminals have none, and those of its parts neither.
     pub fn delete(&mut self, id: &str, now: u64) -> Result<(), &'static str> {
         let id = self.end(id).to_owned();
-        self.change(&id, now, |it| it.deleted = true)
+        self.change(&id, now, |it| (it.deleted, it.talk) = (true, false))
     }
 
     /// A person chose it, so it is there: also the one of a repository that was deleted, or the
@@ -324,6 +357,27 @@ impl Projects {
             true => self.change(&id, now, |it| it.deleted = false),
             false => Ok(()),
         }
+    }
+
+    /// Whether the agents of the Project `id` may work together.
+    pub fn set_talk(&mut self, id: &str, on: bool, now: u64) -> Result<(), &'static str> {
+        let id = self.end(id).to_owned();
+        match self.talks(&id) == on {
+            true => Ok(()),
+            false => self.change(&id, now, |it| it.talk = on),
+        }
+    }
+
+    pub fn talks(&self, id: &str) -> bool {
+        self.there(id)
+            .and_then(|id| self.0.get(id))
+            .is_some_and(|it| it.talk)
+    }
+
+    /// The same list with every switch off: what is learned from another Host and not from a person.
+    pub fn silent(mut self) -> Projects {
+        self.0.values_mut().for_each(|it| it.talk = false);
+        self
     }
 
     fn chain<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
@@ -412,6 +466,22 @@ impl Projects {
     }
 }
 
+/// What a Terminal's folder was when it started. An agent can change the remote of a repository, and
+/// that must not move a Terminal that is there (ADR-0019).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Started {
+    pub folder: String,
+    pub place: Option<Place>,
+}
+
+impl Started {
+    /// What is kept for a Terminal in `folder`.
+    pub fn of(meta: &Map<String, Value>, folder: &str) -> Option<Started> {
+        let kept: Started = serde_json::from_value(meta.get(STARTED)?.clone()).ok()?;
+        (kept.folder == folder).then_some(kept)
+    }
+}
+
 /// The choice for a Terminal: `None` when nobody chose, an empty id for no Project.
 pub fn chosen(meta: &Map<String, Value>) -> Option<&str> {
     meta.get(META)?.as_str()
@@ -438,8 +508,8 @@ pub fn is_mobile_update(session: Option<&str>, meta: Option<&Map<String, Value>>
 pub enum Step {
     /// `projects_get`
     Get,
-    /// `projects_merge` with this list
-    Merge(Projects),
+    /// `projects_merge` with these
+    Merge(Projects, Roles),
 }
 
 /// The digest of the Host's list and of the one it should have.
@@ -448,6 +518,7 @@ type Try = (Option<String>, String);
 #[derive(Default)]
 struct Known {
     list: Projects,
+    roles: Roles,
     /// The digest that the Host gave with that list.
     digest: Option<String>,
     /// What it is asked at now, while it did not answer.
@@ -460,6 +531,7 @@ struct Known {
 #[derive(Default)]
 pub struct Carrier {
     list: Projects,
+    roles: Roles,
     hosts: BTreeMap<String, Known>,
     /// Those reached only over SSH: they can belong to another Ring.
     apart: Projects,
@@ -467,9 +539,10 @@ pub struct Carrier {
 
 impl Carrier {
     /// With what this device kept from the last time.
-    pub fn new(list: Projects) -> Carrier {
+    pub fn new(list: Projects, roles: Roles) -> Carrier {
         Carrier {
             list,
+            roles,
             ..Default::default()
         }
     }
@@ -494,6 +567,14 @@ impl Carrier {
         what(&mut self.list)
     }
 
+    pub fn roles(&self) -> &Roles {
+        &self.roles
+    }
+
+    pub fn change_roles<T>(&mut self, what: impl FnOnce(&mut Roles) -> T) -> T {
+        what(&mut self.roles)
+    }
+
     /// What a usable Host needs now. `digest`: the one in its list of Terminals, if it has any.
     /// `apart`: for a Host reached only over SSH, the ids that its Terminals have.
     /// The answer goes to [`Carrier::got`] or [`Carrier::failed`].
@@ -510,20 +591,25 @@ impl Carrier {
         }
         let news =
             known.digest.is_none() || digest.is_some_and(|it| known.digest.as_deref() != Some(it));
-        let list = match apart {
+        let (list, roles) = match apart {
             // It gets what is new about the Projects that it knows and uses.
             Some(used) => {
                 let mut list = known.list.clone();
                 let used = used.iter().map(String::as_str).filter(|id| list.has(id));
-                let news = self.list.only(used);
+                let mut news = self.list.only(used);
+                // Who works together there is for its own people to say, as the roles are.
+                for (id, entry) in &mut news.0 {
+                    entry.talk = list.0.get(id).is_some_and(|it| it.talk);
+                }
                 list.merge(&news, now);
-                list
+                // The roles there are those of its own people.
+                (list, known.roles.clone())
             }
-            None => self.list.clone(),
+            None => (self.list.clone(), self.roles.clone()),
         };
         let try_ = (
             digest.or(known.digest.as_deref()).map(str::to_owned),
-            list.digest(),
+            list.digest_with(&roles),
         );
         if known.tried.as_ref() == Some(&try_) {
             return None;
@@ -531,7 +617,7 @@ impl Carrier {
         let step = match news {
             true => Step::Get,
             false if known.digest.as_deref() == Some(&try_.1) => return None,
-            false => Step::Merge(list),
+            false => Step::Merge(list, roles),
         };
         if step != Step::Get {
             known.tried = Some(try_.clone());
@@ -546,9 +632,9 @@ impl Carrier {
         (known.asking, known.digest) = (None, Some(held.digest));
         let changed = match apart {
             true => self.apart.merge(&held.list, now),
-            false => self.list.merge(&held.list, now),
+            false => self.list.merge(&held.list, now) | self.roles.merge(&held.roles, now),
         };
-        known.list = held.list;
+        (known.list, known.roles) = (held.list, held.roles);
         changed
     }
 

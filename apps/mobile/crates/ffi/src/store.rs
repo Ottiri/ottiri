@@ -7,6 +7,8 @@
 //!   or exact completion UUIDs. Local only, never conversation text or shared acknowledgement.
 //! - `projects.json`: `{v, list}`, the names of the Projects and what belongs to them, as
 //!   ottiri-protocol's `Projects`: what this phone still has to bring to a Host stays so.
+//! - `roles.json`: `{v, list}`, the roles of agents that a person changed, as ottiri-protocol's
+//!   `Roles`. Kept for the same reason.
 //! - `prefs.json`: `{v, lastChatHost, appLockAfterS, favourites, pushNeedsYou, pushFinished}`,
 //!   the app's preferences (the Host a new chat starts on by default; the App lock's timeout;
 //!   the starred Projects, `[{host, path, name, addedAtMs}]`, never sent anywhere and cleared
@@ -46,6 +48,8 @@ use crate::error::FfiError;
 use crate::types::KeyProtection;
 use ottiri_protocol::projects::Projects;
 use ottiri_protocol::ring::{b64, NoiseKey, RosterChain, SignKey};
+use ottiri_protocol::roles::Roles;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -56,6 +60,7 @@ pub const DEVICE_FILE: &str = "device.json";
 pub const RING_FILE: &str = "ring.json";
 pub const READS_FILE: &str = "reads.json";
 pub const PROJECTS_FILE: &str = "projects.json";
+pub const ROLES_FILE: &str = "roles.json";
 pub const PREFS_FILE: &str = "prefs.json";
 pub const ENTITLEMENT_FILE: &str = "entitlement.json";
 pub const PUSH_REG_FILE: &str = "push-reg.json";
@@ -139,10 +144,11 @@ struct ReadsFile {
     completion_reads: BTreeMap<String, uuid::Uuid>,
 }
 
+/// `projects.json` and `roles.json`.
 #[derive(Serialize, Deserialize)]
-struct ProjectsFile {
+struct ListFile<T> {
     v: u32,
-    list: Projects,
+    list: T,
 }
 
 /// The app's preferences (`prefs.json`). Fields this version does not know are kept.
@@ -486,21 +492,33 @@ impl Store {
     /// The list of Projects; a file this version cannot read counts as none (every Host keeps
     /// the list).
     pub fn load_projects(&self) -> Projects {
-        if let Ok(Some(bytes)) = read_opt(&self.dir.join(PROJECTS_FILE)) {
-            if let Ok(ProjectsFile { v: 1, list: kept }) = serde_json::from_slice(&bytes) {
-                return Projects::restored(kept);
-            }
-        }
-        Projects::default()
+        Projects::restored(self.load_list(PROJECTS_FILE).unwrap_or_default())
     }
 
     pub fn save_projects(&self, list: &Projects) -> Result<(), FfiError> {
-        let f = ProjectsFile {
-            v: 1,
-            list: list.clone(),
-        };
-        let bytes = serde_json::to_vec(&f).map_err(FfiError::storage)?;
-        write_atomic(&self.dir.join(PROJECTS_FILE), &bytes).map_err(FfiError::storage)
+        self.save_list(PROJECTS_FILE, list)
+    }
+
+    /// The roles of agents, read like the list of Projects.
+    pub fn load_roles(&self) -> Roles {
+        Roles::restored(self.load_list(ROLES_FILE).unwrap_or_default())
+    }
+
+    pub fn save_roles(&self, roles: &Roles) -> Result<(), FfiError> {
+        self.save_list(ROLES_FILE, roles)
+    }
+
+    fn load_list<T: DeserializeOwned>(&self, file: &str) -> Option<T> {
+        let bytes = read_opt(&self.dir.join(file)).ok()??;
+        match serde_json::from_slice(&bytes) {
+            Ok(ListFile { v: 1, list }) => Some(list),
+            _ => None,
+        }
+    }
+
+    fn save_list<T: Serialize>(&self, file: &str, list: &T) -> Result<(), FfiError> {
+        let bytes = serde_json::to_vec(&ListFile { v: 1, list }).map_err(FfiError::storage)?;
+        write_atomic(&self.dir.join(file), &bytes).map_err(FfiError::storage)
     }
 
     /// The preferences; a file this version cannot read counts as none (they are only a
@@ -597,6 +615,7 @@ impl Store {
             PREFS_FILE,
             READS_FILE,
             PROJECTS_FILE,
+            ROLES_FILE,
             PENDING_FILE,
             JOIN_FILE,
             RING_FILE,
@@ -989,6 +1008,7 @@ mod tests {
             JOIN_FILE,
             READS_FILE,
             PROJECTS_FILE,
+            ROLES_FILE,
             PREFS_FILE,
             ENTITLEMENT_FILE,
             PUSH_REG_FILE,
@@ -1014,6 +1034,7 @@ mod tests {
             JOIN_FILE,
             READS_FILE,
             PROJECTS_FILE,
+            ROLES_FILE,
             PREFS_FILE,
             ENTITLEMENT_FILE,
             PUSH_REG_FILE,
@@ -1062,16 +1083,25 @@ mod tests {
     }
 
     #[test]
-    fn the_list_of_projects_is_kept_and_a_damaged_one_is_none() {
+    fn the_lists_of_projects_and_roles_are_kept_and_a_damaged_one_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         let mut list = Projects::default();
         list.create("one", "Relay", 5).unwrap();
         store.save_projects(&list).unwrap();
         assert_eq!(store.load_projects(), list);
-        for damaged in ["nonsense", r#"{"v":2,"list":{"one":{"at":1,"name":"x"}}}"#] {
+        let mut roles = Roles::default();
+        roles.set("one", "Tester", "You test.", 5).unwrap();
+        store.save_roles(&roles).unwrap();
+        assert_eq!(store.load_roles(), roles);
+        for damaged in [
+            "nonsense",
+            r#"{"v":2,"list":{"one":{"at":1,"name":"x","purpose":""}}}"#,
+        ] {
             fs::write(dir.path().join(PROJECTS_FILE), damaged).unwrap();
             assert!(store.load_projects().is_empty());
+            fs::write(dir.path().join(ROLES_FILE), damaged).unwrap();
+            assert!(store.load_roles().is_empty());
         }
     }
 
