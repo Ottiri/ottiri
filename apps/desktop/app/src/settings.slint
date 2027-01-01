@@ -25,6 +25,8 @@ export struct ComputerRow {
     this: bool,
     // `offer`: it can be updated from here. `hand`: only on that computer.
     offer: bool,
+    // It has the newest build already, which only has to start.
+    ready: bool,
     hand: bool,
     // It does not run or cannot be reached.
     away: bool,
@@ -332,7 +334,7 @@ export component SettingsDialog inherits Dialog {
                         buttons := HorizontalLayout {
                             x: parent.width - self.width - 14px; y: 11px; width: self.min-width; height: 36px; spacing: 6px;
                             if row.offer || row.hand: Action {
-                                text: row.offer ? "Update" : "How to update"; name: self.text + " " + row.name; primary: row.offer && !root.several; about: row.id; enabled: !root.busy;
+                                text: !row.offer ? "How to update" : row.ready ? "Update now" : "Update"; name: self.text + " " + row.name; primary: row.offer && !root.several; about: row.id; enabled: !root.busy;
                                 changed has-keys => { if self.has-keys { list.reveal(i); } }
                                 clicked => {
                                     root.take-keys();

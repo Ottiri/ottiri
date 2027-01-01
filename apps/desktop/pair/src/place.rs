@@ -5,22 +5,23 @@
 //! the folder get its name. Nothing is started or changed by this.
 use crate::{
     HOST, PROGRAMS, WINDOW, app,
-    change::{build_of, digest, pair},
+    change::{build_of, digest, pair, said_by},
     feed::{PROGRAM_MAX, Program},
 };
 use ottiri_platform::files::{self, Open};
 use ottiri_protocol::build::BuildId;
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime},
 };
 use uuid::Uuid;
 
-const PART: &str = ".ottiri-part-";
+pub(crate) const PART: &str = ".ottiri-part-";
 /// A hidden folder this old belongs to a download that nobody continues.
 const STALE: Duration = Duration::from_secs(24 * 3600);
 
@@ -31,8 +32,41 @@ struct Written {
     hash: Sha256,
 }
 
+/// The hidden folder of a build that is not whole yet.
+pub struct Part {
+    folder: PathBuf,
+    /// It was removed, or it is a build now.
+    over: Mutex<bool>,
+}
+
+impl Part {
+    /// Give the unfinished build up, also from another thread than the one that writes it. A
+    /// build that has its name already stays.
+    pub fn remove(&self) {
+        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        if !std::mem::replace(&mut *over, true) {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        *self.over.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Give the folder its name, unless it was given up.
+    fn rename(&self, target: &Path) -> io::Result<()> {
+        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        if *over {
+            return Err(io::Error::other("the download was stopped"));
+        }
+        fs::rename(&self.folder, target)?;
+        *over = true;
+        Ok(())
+    }
+}
+
 pub struct Place {
-    part: PathBuf,
+    part: Arc<Part>,
     /// The folder that gets its name at the end, and the one of its programs: the same but in
     /// an app.
     target: PathBuf,
@@ -88,6 +122,57 @@ fn beside(own: &Path, build: &BuildId) -> Result<PathBuf, String> {
     })
 }
 
+/// Where the programs of `build` lie when it is beside the one in `own`.
+pub fn folder_of(own: &Path, build: &BuildId) -> Result<PathBuf, String> {
+    let target = beside(own, build)?;
+    Ok(match app::around(own) {
+        Some(_) => app::programs(&target),
+        None => target,
+    })
+}
+
+/// The folder of `build` when it lies beside the one in `own` already, with a window.
+pub fn placed(own: &Path, build: &BuildId) -> Option<PathBuf> {
+    let found = pair(&folder_of(own, build).ok()?)?;
+    (found.window && found.build.same(build)).then_some(found.folder)
+}
+
+/// Whether a program in `folder` is not as it was published.
+pub fn damaged(folder: &Path, programs: &[Program]) -> bool {
+    programs.iter().any(|program| {
+        let path = folder.join(app::place(&program.name));
+        path.is_file() && digest(&path).as_deref() != Some(&*program.sha256)
+    })
+}
+
+/// What a person can delete to be rid of the build whose programs lie in `folder`, and of
+/// nothing else. Nothing when other files lie there too.
+pub fn whole(folder: &Path) -> Option<&Path> {
+    whole_in(folder, app::builds().as_deref())
+}
+
+fn whole_in<'a>(folder: &'a Path, builds: Option<&Path>) -> Option<&'a Path> {
+    let only = |folder: &Path, ours: &dyn Fn(&OsStr) -> bool| {
+        fs::read_dir(folder).is_ok_and(|mut all| {
+            // The Finder leaves its own file wherever somebody looks.
+            all.all(|it| it.is_ok_and(|it| it.file_name() == ".DS_Store" || ours(&it.file_name())))
+        })
+    };
+    let Some(app) = app::around(folder) else {
+        let ours = |name: &OsStr| PROGRAMS.iter().any(|it| name == *it);
+        return only(folder, &ours).then_some(folder);
+    };
+    // A downloaded app has a folder of its own. One that a person put somewhere has not.
+    let real = |path: &Path| files::canonical(path).ok();
+    let own = app.parent().filter(|above| {
+        let all = above.parent().and_then(real);
+        all.is_some()
+            && all == builds.and_then(real)
+            && only(above, &|it| Some(it) == app.file_name())
+    });
+    own.or(Some(app))
+}
+
 /// What a build consists of, to describe it to another computer.
 pub fn describe(folder: &Path, window: bool) -> io::Result<Vec<Program>> {
     // A build made by hand can lack the console on Windows, and on a Mac the app.
@@ -123,13 +208,26 @@ pub fn room(folder: &Path, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// When something in `folder` was last written. Its own date stays while a file in it grows.
+/// Links are not followed: they can lead anywhere.
+fn last_written(folder: &Path) -> Option<SystemTime> {
+    let own = fs::symlink_metadata(folder).ok()?;
+    let below = own.is_dir().then(|| fs::read_dir(folder).ok()).flatten();
+    let below = below.into_iter().flatten().flatten();
+    let below = below.filter_map(|entry| last_written(&entry.path())).max();
+    own.modified().ok().max(below)
+}
+
 /// Remove what interrupted downloads left in `folder`.
 fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let ours = entry.file_name().to_string_lossy().starts_with(PART);
-        let age = entry.metadata().and_then(|meta| meta.modified()).ok();
-        let age = age.and_then(|at| SystemTime::now().duration_since(at).ok());
-        if ours && age.is_some_and(|age| age > STALE) {
+        // What else lies here is nobody's business, and can be large.
+        if !entry.file_name().to_string_lossy().starts_with(PART) {
+            continue;
+        }
+        let at = last_written(&entry.path());
+        let age = at.and_then(|at| SystemTime::now().duration_since(at).ok());
+        if age.is_some_and(|age| age > STALE) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -152,14 +250,17 @@ impl Place {
         let part = above.join(format!("{PART}{}", Uuid::new_v4().simple()));
         files::create_private_dir(&part).map_err(failed)?;
         let mut place = Self {
-            part,
+            part: Arc::new(Part {
+                folder: part,
+                over: Mutex::new(false),
+            }),
             target,
             app: app::around(own).is_some(),
             build: build.clone(),
             programs: Vec::new(),
         };
         if place.app {
-            files::create_program_dirs(&place.programs_in(&place.part)).map_err(failed)?;
+            files::create_program_dirs(&place.programs_in(&place.part.folder)).map_err(failed)?;
         }
         for program in programs {
             let around = app::PARTS.iter().any(|(part, _)| *part == program.name);
@@ -167,7 +268,7 @@ impl Place {
                 continue;
             }
             let path = place
-                .programs_in(&place.part)
+                .programs_in(&place.part.folder)
                 .join(app::place(&program.name));
             if let Some(folder) = path.parent().filter(|folder| !folder.is_dir()) {
                 files::create_program_dirs(folder).map_err(failed)?;
@@ -194,6 +295,11 @@ impl Place {
             true => app::programs(folder),
             false => folder.to_owned(),
         }
+    }
+
+    /// What is written so far, to give it up from elsewhere.
+    pub fn part(&self) -> Arc<Part> {
+        self.part.clone()
     }
 
     pub fn wanted(&self) -> Vec<Program> {
@@ -229,16 +335,22 @@ impl Place {
             kept.map_err(|error| format!("cannot save the new build: {error}"))?;
             // Closed before it runs: a program that is open for writing cannot be started.
         }
-        let (new, target) = (self.programs_in(&self.part), self.programs_in(&self.target));
+        let (new, target) = (
+            self.programs_in(&self.part.folder),
+            self.programs_in(&self.target),
+        );
         let host = new.join(HOST);
         if !build_of(&host).is_some_and(|build| build == self.build) {
             return Err("the new build is not the one that was announced".into());
         }
         runs(&host)?;
         let failed = |error: io::Error| format!("cannot save the new build: {error}");
-        files::sync_dir(&self.part).map_err(failed)?;
-        files::open_program_dir(&self.part).map_err(failed)?;
-        if let Err(error) = fs::rename(&self.part, &self.target) {
+        files::sync_dir(&self.part.folder).map_err(failed)?;
+        files::open_program_dir(&self.part.folder).map_err(failed)?;
+        if let Err(error) = self.part.rename(&self.target) {
+            if self.part.is_over() {
+                return Err(error.to_string());
+            }
             // Something has that name. It counts when it is the same, whoever put it there.
             let same = PROGRAMS.iter().all(|name| {
                 let (new, old) = (new.join(app::place(name)), target.join(app::place(name)));
@@ -260,8 +372,7 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        // Gone already when it got its name.
-        let _ = fs::remove_dir_all(&self.part);
+        self.part.remove();
     }
 }
 
@@ -270,11 +381,7 @@ impl Drop for Place {
 fn runs(program: &Path) -> Result<(), String> {
     let mut tries = 0;
     let output = loop {
-        let command = Command::new(program)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output();
-        match command {
+        match said_by(program, "--version") {
             // Another thread started a program while the file was still open for writing.
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && tries < 100 => {
                 tries += 1;
@@ -349,6 +456,42 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// A person is told to delete what this names.
+    #[test]
+    fn what_to_delete_holds_nothing_but_that_build() {
+        let root = std::env::temp_dir().join(format!("ottiri-whole-{}", Uuid::new_v4()));
+        let builds = root.join("home/builds");
+        let put = |folder: &Path| {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("ottirid"), "").unwrap();
+            fs::write(folder.join("ottiri"), "").unwrap();
+        };
+        let named = |folder: &Path| whole_in(folder, Some(&builds)).map(Path::to_owned);
+
+        let plain = root.join("build");
+        put(&plain);
+        assert_eq!(named(&plain), Some(plain.clone()));
+        for other in ["letter.txt", ".env"] {
+            fs::write(plain.join(other), "").unwrap();
+            assert_eq!(named(&plain), None, "{other} lies there too");
+            fs::remove_file(plain.join(other)).unwrap();
+        }
+
+        // An app that was downloaded, and one that a person put among others.
+        let downloaded = builds.join("bbbbbbbbbbbb");
+        let app = downloaded.join("Ottiri.app");
+        let programs = app.join("Contents/MacOS");
+        put(&programs);
+        fs::write(downloaded.join(".DS_Store"), "").unwrap();
+        assert_eq!(named(&programs), Some(downloaded.clone()));
+        fs::write(downloaded.join("letter.txt"), "").unwrap();
+        assert_eq!(named(&programs), Some(app));
+        let app = root.join("Applications/Ottiri.app");
+        put(&app.join("Contents/MacOS"));
+        assert_eq!(named(&app.join("Contents/MacOS")), Some(app), "alone there");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_build_appears_only_when_it_is_whole() {
         let root = std::env::temp_dir().join(format!("ottiri-place-{}", Uuid::new_v4()));
@@ -402,6 +545,67 @@ mod tests {
         assert!(send(&twin, &twin).unwrap_err().contains("in the way"));
         let left = fs::read_dir(target.parent().unwrap()).unwrap().count();
         assert_eq!(left, 1, "nothing hidden stays");
+
+        // One that is given up while it is written is gone at once, and never gets its name.
+        assert_eq!(
+            placed(&own, &build),
+            Some(files::canonical(&target).unwrap())
+        );
+        fs::remove_dir_all(target.parent().unwrap()).unwrap();
+        assert_eq!(placed(&own, &build), None);
+        let programs = [
+            program("ottirid", good.as_bytes()),
+            program("ottiri", b"window"),
+        ];
+        let mut place = Place::begin(&own, &build, &programs).unwrap();
+        place.put("ottirid", 0, good.as_bytes()).unwrap();
+        place.put("ottiri", 0, b"window").unwrap();
+        // Whoever looks for builds meanwhile does not take it for one.
+        assert!(pair(&place.part().folder).is_some());
+        assert!(
+            crate::change::beside(&own)
+                .iter()
+                .all(|it| it.build != build)
+        );
+        place.part().remove();
+        assert!(!place.part().folder.exists());
+        assert!(place.finish().is_err() && !target.exists());
+
+        // What an interrupted download left goes after a day, one that is still written stays.
+        let above = target.parent().unwrap();
+        let days = SystemTime::now() - 2 * STALE;
+        let old = |path: &Path| fs::File::open(path).unwrap().set_modified(days).unwrap();
+        for name in ["left", "written"] {
+            let folder = above.join(format!("{PART}{name}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("ottirid"), "so far").unwrap();
+            // Links that lead back are not followed, neither here nor in a folder beside it.
+            for (at, link) in [
+                (&folder, "a"),
+                (&above.join("other"), "a"),
+                (&above.join("other"), "b"),
+            ] {
+                fs::create_dir_all(at).unwrap();
+                let _ = std::os::unix::fs::symlink(at, at.join(link));
+            }
+            old(&folder);
+        }
+        old(&above.join(format!("{PART}left/ottirid")));
+        // The link there is new: only a day without any change counts.
+        fs::remove_file(above.join(format!("{PART}left/a"))).unwrap();
+        old(&above.join(format!("{PART}left")));
+        sweep(above);
+        assert!(!above.join(format!("{PART}left")).exists());
+        assert!(above.join(format!("{PART}written")).exists());
+        assert!(above.join("other").exists());
+
+        // A Host that hangs is not waited for.
+        let hangs = good.replace("exit 0", "sleep 100");
+        assert!(
+            send(&hangs, &hangs)
+                .unwrap_err()
+                .contains("does not answer")
+        );
 
         // A computer without a window gets only the Host, also from a full description.
         fs::remove_file(own.join("ottiri")).unwrap();

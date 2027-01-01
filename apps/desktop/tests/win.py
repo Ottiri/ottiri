@@ -439,8 +439,8 @@ class Screen(mac.Screen):
             found |= {it.decode() for it in shape.findall(part)}
         return sorted(found)
 
-    def holds(self, text):
-        return any(text.encode() in part for part in Handle(self.process()).memory())
+    def holds(self, text, pid=None):
+        return any(text.encode() in part for part in Handle(pid or self.process()).memory())
 
     def copied(self):
         return self.clipboard.get(13).decode('utf-16-le').split('\0')[0].replace('\r\n', '\n').encode()

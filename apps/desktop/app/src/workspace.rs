@@ -3135,6 +3135,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     });
     on!(on_update_anyway, |app| app.update_anyway());
     on!(on_update_not, |app| app.update_not());
+    on!(on_answer_update, |app, yes| app.answer_update(yes));
     on!(on_zoom, |app, by| app.zoom(by));
     on!(on_paste_wanted, |app| app.begin_paste());
     on!(on_paste_other, |app| app.other_image());
@@ -3224,6 +3225,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     app.close_talks();
     // Detach before the links close. Sessions keep running in their Hosts.
     APP.with(|slot| slot.borrow_mut().take());
+    crate::updates::abandon();
     app.state.borrow_mut().open.clear();
     app.ring.shutdown();
     app.hosts.shutdown();

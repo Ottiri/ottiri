@@ -8,7 +8,11 @@ use crate::{PLATFORM, PROGRAMS, place};
 use ottiri_protocol::build::BuildId;
 use ottiri_release::SigError;
 use serde::{Deserialize, Serialize};
-use std::{io::Read, sync::OnceLock, time::Duration};
+use std::{
+    io::Read,
+    sync::{OnceLock, mpsc},
+    time::Duration,
+};
 
 /// Tests only: `http://127.0.0.1:PORT KEYFILE`, with the public keys in a file. Release builds
 /// have this too, so the candidate itself is tested. Only a server on this machine counts.
@@ -24,7 +28,10 @@ const LATEST_MAX: u64 = 16 * 1024;
 pub const PROGRAM_MAX: u64 = 256 * 1024 * 1024;
 const CONNECT: Duration = Duration::from_secs(10);
 const ASK: Duration = Duration::from_secs(30);
-const DOWNLOAD: Duration = Duration::from_secs(20 * 60);
+/// For one program. A slow connection may take its time, one that is dead may not.
+const DOWNLOAD: Duration = Duration::from_secs(6 * 3600);
+/// How long nothing may arrive.
+const SILENT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Program {
@@ -113,6 +120,7 @@ pub fn read(keys: &str, text: &str) -> Result<Release, String> {
     Ok(release)
 }
 
+#[derive(Clone)]
 pub struct Feed {
     base: String,
     keys: String,
@@ -173,6 +181,36 @@ pub(crate) fn agent(local: bool) -> ureq::Agent {
     config.build().into()
 }
 
+/// What arrives of a program of `size` bytes, and at the end an empty piece. It is asked for and
+/// read on a thread of its own: neither says when a connection is dead.
+fn pieces(feed: Feed, path: String, size: u64) -> mpsc::Receiver<Result<Vec<u8>, String>> {
+    let (send, pieces) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut body = match feed.get(&path, DOWNLOAD) {
+            Ok(body) => body,
+            Err(error) => {
+                let _ = send.send(Err(error));
+                return;
+            }
+        };
+        // One byte more than named is already too much, and refused by the place.
+        let mut reader = body.as_reader().take(size + 1);
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            let piece = match reader.read(&mut buffer) {
+                Ok(read) => Ok(buffer[..read].to_vec()),
+                Err(error) => Err(format!("the download stopped: {error}")),
+            };
+            let last = piece.as_ref().map_or(true, Vec::is_empty);
+            // Nobody waits for it any more when the download was given up.
+            if send.send(piece).is_err() || last {
+                break;
+            }
+        }
+    });
+    pieces
+}
+
 impl Feed {
     /// Nothing when this build has no key: then only builds that somebody put on this
     /// computer count.
@@ -210,7 +248,12 @@ impl Feed {
     fn get(&self, path: &str, whole: Duration) -> Result<ureq::Body, String> {
         let url = format!("{}/{path}", self.base);
         let request = agent(self.local).get(&url);
-        let request = request.config().timeout_global(Some(whole)).build();
+        let request = request
+            .config()
+            .timeout_global(Some(whole))
+            // Only so that a thread nobody waits for ends: see `pieces`.
+            .timeout_recv_response(Some(2 * SILENT))
+            .build();
         match request.call() {
             Ok(answer) if answer.status() == 200 => Ok(answer.into_body()),
             Ok(answer) => Err(format!("{} answered {}", self.name(), answer.status())),
@@ -243,23 +286,22 @@ impl Feed {
         mut progress: impl FnMut(u64) -> bool,
     ) -> Result<(), String> {
         let mut done = 0;
-        let mut buffer = vec![0; 256 * 1024];
         for program in place.wanted() {
             let path = format!("v1/{PLATFORM}/{}/{}", release.commit, program.name);
-            let mut body = self.get(&path, DOWNLOAD)?;
-            // One byte more than named is already too much, and refused by the place.
-            let mut reader = body.as_reader().take(program.size + 1);
+            let pieces = pieces(self.clone(), path, program.size);
             let mut offset = 0;
             loop {
-                let read = reader
-                    .read(&mut buffer)
-                    .map_err(|error| format!("the download stopped: {error}"))?;
-                if read == 0 {
+                let piece = pieces.recv_timeout(SILENT).map_err(|_| {
+                    let seconds = SILENT.as_secs();
+                    format!("the download stopped: nothing arrived for {seconds} seconds")
+                })?;
+                let piece = piece?;
+                if piece.is_empty() {
                     break;
                 }
-                place.put(&program.name, offset, &buffer[..read])?;
-                offset += read as u64;
-                done += read as u64;
+                place.put(&program.name, offset, &piece)?;
+                offset += piece.len() as u64;
+                done += piece.len() as u64;
                 if !progress(done) {
                     return Err("the download was stopped".into());
                 }
@@ -277,6 +319,57 @@ mod properties;
 mod tests {
     use super::*;
     use ottiri_release::test_sign::keygen;
+
+    /// A connection that dies says nothing. The person is told soon, and nothing stays.
+    #[test]
+    fn a_download_that_stands_still_ends() {
+        // In the middle of a program, and before the server says anything.
+        stands_still("HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nbegun", 5);
+        stands_still("", 0);
+    }
+
+    fn stands_still(begun: &'static str, arrived: u64) {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let held = std::thread::spawn(move || {
+            let (mut there, _) = server.accept().unwrap();
+            let _ = there.read(&mut [0; 4096]);
+            there.write_all(begun.as_bytes()).unwrap();
+            there
+        });
+        let root = std::env::temp_dir().join(format!("ottiri-still-{}", uuid::Uuid::new_v4()));
+        let own = root.join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        let release = Release {
+            product: "ottiri".into(),
+            platform: PLATFORM.into(),
+            commit: "0123456789ab".into(),
+            time: 1_700_000_000,
+            version: None,
+            programs: vec![Program {
+                name: crate::HOST.into(),
+                size: 1000,
+                sha256: "a".repeat(64),
+            }],
+        };
+        let feed = Feed {
+            base,
+            keys: String::new(),
+            local: true,
+        };
+        let mut place = place::Place::begin(&own, &release.build(), &release.programs).unwrap();
+        let mut done = 0;
+        let ended = feed.fetch(&release, &mut place, |now| {
+            done = now;
+            true
+        });
+        assert!(ended.unwrap_err().contains("nothing arrived"));
+        assert_eq!(done, arrived);
+        drop((place, held.join().unwrap()));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_a_signed_description_for_this_computer_counts() {

@@ -11,7 +11,7 @@ use ottiri_pair::{
     PLATFORM,
     change::{self, Builds, Pair, is_newer},
     feed::{Feed, Release},
-    place::{Place, describe},
+    place::{self, Part, Place, describe},
     startup,
 };
 pub use ottiri_protocol::build::day;
@@ -19,10 +19,10 @@ use ottiri_protocol::{build::BuildId, cap::HOST_PLATFORM};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
+    fs::{File, TryLockError},
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -32,7 +32,7 @@ const PIECE: usize = 256 * 1024;
 /// Longer than a Host takes to come back, also with the build from before.
 const RETURN: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Newest {
     pub build: BuildId,
     /// Its number. A build that somebody put here by hand does not say it.
@@ -44,6 +44,20 @@ pub struct Newest {
 }
 
 impl Newest {
+    #[cfg(test)]
+    pub fn lying_in(folder: &str) -> Self {
+        Self {
+            build: BuildId {
+                commit: "a".repeat(12),
+                dirty: None,
+                time: 1,
+            },
+            version: None,
+            release: None,
+            folder: Some(folder.into()),
+        }
+    }
+
     /// Whether a Host with these capabilities can have it: ottiri.com has each version for
     /// every kind of computer, a build that lies here is only for its own kind.
     pub fn fits(&self, capabilities: &[String]) -> bool {
@@ -94,15 +108,16 @@ fn newest(local: Option<Pair>, release: Option<Release>) -> Option<Newest> {
     })
 }
 
-/// Reads whole programs and asks the server, so not on the window's thread.
-pub fn look(root: &Path) -> Found {
+/// Reads whole programs and asks the server, so not on the window's thread. `known`: what the
+/// last look found. Without an answer now, what the server offered then still counts.
+pub fn look(root: &Path, known: Option<Newest>) -> Found {
     let builds = change::look(root, user_shell_env());
     let (release, asked) = match Feed::new() {
         Ok(None) => (None, Asked::Nobody),
         Err(error) => (None, Asked::Failed(error)),
         Ok(Some(feed)) => match feed.latest() {
             Ok(release) => (Some(release), Asked::Answered),
-            Err(error) => (None, Asked::Failed(error)),
+            Err(error) => (known.and_then(|it| it.release), Asked::Failed(error)),
         },
     };
     Found {
@@ -116,50 +131,128 @@ fn percent(done: u64, whole: u64) -> u64 {
     (done * 100).checked_div(whole).unwrap_or(0).min(100)
 }
 
+/// The download that runs in this process, and whether the window is closing.
+static UNFINISHED: Mutex<(Option<Arc<Part>>, bool)> = Mutex::new((None, false));
+
+/// The window closes. A download ends with it, and what it wrote so far goes.
+pub fn abandon() {
+    let mut unfinished = UNFINISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    unfinished.1 = true;
+    if let Some(part) = unfinished.0.take() {
+        part.remove();
+    }
+}
+
+/// A build on this computer.
+pub struct Here {
+    pub folder: PathBuf,
+    /// Another window of this profile downloaded it while this one waited.
+    pub by_other: bool,
+}
+
 /// The folder of `newest` on this computer. Downloads it when it is not here yet.
-fn here(newest: &Newest, say: &dyn Fn(String)) -> Result<PathBuf> {
-    if let Some(folder) = &newest.folder {
-        return Ok(folder.clone());
+pub fn fetch_here(root: &Path, newest: &Newest, say: &dyn Fn(String)) -> Result<Here> {
+    /// What this process downloaded last.
+    static FETCHED: Mutex<Option<BuildId>> = Mutex::new(None);
+    let fetched = || FETCHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(folder) = newest.folder.as_ref().filter(|it| it.exists()) {
+        return Ok(Here {
+            folder: folder.clone(),
+            by_other: false,
+        });
     }
-    // Several computers may need it from here at once. One download is enough.
-    static FETCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
-    let mut fetched = FETCHED.lock().unwrap_or_else(PoisonError::into_inner);
-    let whole = |folder: &&PathBuf| {
-        change::pair(folder).is_some_and(|pair| pair.window && pair.build.same(&newest.build))
-    };
-    if let Some(folder) = fetched.as_ref().filter(whole) {
-        return Ok(folder.clone());
-    }
-    let release = newest.release.as_ref().context("the new build is gone")?;
-    let feed = Feed::new().map_err(anyhow::Error::msg)?;
-    let feed = feed.context("this build has no address for updates")?;
     let own = ottiri_platform::files::canonical(startup::sibling()?)?;
     let own = own.parent().context("this program has no folder")?;
+    // Several computers may need it from here at once, and another window may download it too.
+    // One download is enough.
+    say("Downloading…".into());
+    let lock = ottiri_profile::inspect(root)?.xdg_state;
+    let lock = File::create(lock.join("window.download"))?;
+    let mut waited = false;
+    while let Err(error) = lock.try_lock() {
+        match error {
+            TryLockError::WouldBlock => waited = true,
+            TryLockError::Error(error) => return Err(error.into()),
+        }
+        sleep(Duration::from_millis(300));
+    }
+    if let Some(folder) = place::placed(own, &newest.build) {
+        let mine = fetched().as_ref().is_some_and(|it| it.same(&newest.build));
+        return Ok(Here {
+            folder,
+            by_other: waited && !mine,
+        });
+    }
+    let release = newest.release.as_ref().context("the new build is gone")?;
+    let folder = place::folder_of(own, &newest.build).map_err(anyhow::Error::msg)?;
+    if change::pair(&folder).is_none() && place::damaged(&folder, &release.programs) {
+        return Err(damaged(&folder));
+    }
+    let feed = Feed::new().map_err(anyhow::Error::msg)?;
+    let feed = feed.context("this build has no address for updates")?;
     let mut place =
         Place::begin(own, &newest.build, &release.programs).map_err(anyhow::Error::msg)?;
+    let part = place.part();
+    {
+        let mut unfinished = UNFINISHED.lock().unwrap_or_else(PoisonError::into_inner);
+        if unfinished.1 {
+            bail!("Ottiri was closed");
+        }
+        unfinished.0 = Some(part.clone());
+    }
     let whole = place.wanted().iter().map(|program| program.size).sum();
     let mut said = u64::MAX;
     feed.fetch(release, &mut place, |done| {
         let now = percent(done, whole);
         if now != said {
             said = now;
-            say(format!("Downloading… {now}%"));
+            say(format!("Downloading {now}%"));
         }
-        true
+        !part.is_over()
     })
     .map_err(anyhow::Error::msg)?;
     let folder = place.finish().map_err(anyhow::Error::msg)?;
-    Ok(fetched.insert(folder).clone())
+    *fetched() = Some(newest.build.clone());
+    Ok(Here {
+        folder,
+        by_other: false,
+    })
 }
 
-/// Move this computer to `newest`. Returns the window to open. The Host starts again.
-pub fn update_here(root: &Path, newest: &Newest, say: &dyn Fn(String)) -> Result<PathBuf> {
-    let folder = here(newest, say).context("Nothing was changed")?;
-    say("Restarting…".into());
-    let pair = change::pair(&folder)
-        .filter(|pair| pair.window && pair.build.same(&newest.build))
-        .context("Nothing was changed: the new build was changed meanwhile")?;
-    change::change(root, user_shell_env(), &pair, change::Way::Upgrade)?;
+/// Nothing deletes it by itself: it could be anybody's.
+fn damaged(folder: &Path) -> anyhow::Error {
+    match place::whole(folder) {
+        Some(whole) => anyhow!(
+            "The downloaded build is damaged. Delete this folder to download it again: {}",
+            whole.display()
+        ),
+        None => anyhow!(
+            "The downloaded build is damaged. Other files lie beside it, so delete only the \
+             programs of Ottiri there to download it again: {}",
+            folder.display()
+        ),
+    }
+}
+
+/// Move this computer to the build in `folder`. Returns the window to open. The Host starts
+/// again.
+pub fn change_here(root: &Path, newest: &Newest, folder: &Path) -> Result<PathBuf> {
+    // It may have waited here for days.
+    let pair = change::pair(folder).filter(|pair| pair.window && pair.build.same(&newest.build));
+    let changed = match &pair {
+        Some(pair) => change::change(root, user_shell_env(), pair, change::Way::Upgrade),
+        None => Err(anyhow!(
+            "Nothing was changed: the new build is gone or was changed meanwhile"
+        )),
+    };
+    changed.map_err(|error| {
+        let unusable = pair.is_none() || error.is::<change::Unusable>();
+        let release = newest.release.as_ref().filter(|_| unusable);
+        match release.is_some_and(|it| place::damaged(folder, &it.programs)) {
+            true => damaged(folder),
+            false => error,
+        }
+    })?;
     Ok(folder.join(ottiri_pair::WINDOW))
 }
 
@@ -248,9 +341,16 @@ fn send(
     Ok(())
 }
 
-/// Move another Host to `newest`. Its sessions start again.
-pub fn update_there(host: &Reader, newest: &Newest, say: &dyn Fn(String)) -> Result<()> {
-    let nothing = "Nothing was changed there";
+const NOTHING_THERE: &str = "Nothing was changed there";
+
+/// Bring `newest` to another Host, which goes on with the build it runs.
+pub fn bring_there(
+    root: &Path,
+    host: &Reader,
+    newest: &Newest,
+    say: &dyn Fn(String),
+) -> Result<()> {
+    let nothing = NOTHING_THERE;
     let build = &newest.build;
     say("Asking…".into());
     let info: Info = ask(host, "info", json!({})).context(nothing)?;
@@ -264,21 +364,26 @@ pub fn update_there(host: &Reader, newest: &Newest, say: &dyn Fn(String)) -> Res
             if info.platform != PLATFORM {
                 return Err(why.context("Nothing was changed there, and this computer has no build for that kind of computer"));
             }
-            let sent =
-                here(newest, say).and_then(|folder| send(host, build, &folder, info.window, say));
+            let sent = fetch_here(root, newest, say)
+                .and_then(|here| send(host, build, &here.folder, info.window, say));
             // Why the shorter way failed matters only when this one did too.
             sent.with_context(|| {
                 format!("{nothing}. It could not get the build itself ({why:#})")
             })?;
         }
     }
+    Ok(())
+}
+
+/// Move another Host to the build that it has ready. Its sessions start again.
+pub fn restart_there(host: &Reader, build: &BuildId, say: &dyn Fn(String)) -> Result<()> {
     say("Restarting…".into());
     let link = host.link().0;
     // Without an answer it may have begun: only the Host itself can say no.
     if let Err(error) = host.command("host_update_apply", json!({ "build": build }))
         && error.code == HostErrorCode::Remote
     {
-        return Err(anyhow!(error.message).context(nothing));
+        return Err(anyhow!(error.message).context(NOTHING_THERE));
     }
     let until = Instant::now() + RETURN;
     while Instant::now() < until {

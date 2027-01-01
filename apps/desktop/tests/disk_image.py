@@ -13,7 +13,7 @@ from mac import Handle
 from pair import wait_for
 from settings import build, host_program, offer, update, window_program
 import updates
-from updates import Server, accepted
+from updates import ANSWER, Server, accepted, version
 from workspace import Desk
 
 INSIDE = 'Ottiri.app/Contents/MacOS'
@@ -83,6 +83,12 @@ def main():
             newer = home/'Library/Application Support/Ottiri/builds/2222222222aa'
             offer(desk, 'i2')
             update(desk)
+            desk.says(f'{version(desk)} is ready.')
+            desk.xd('key', 'Escape', 'sleep', '.3')
+            desk.shot('i2-ready')
+            assert host_program(desk) == app/'ottirid', 'it did not ask'
+            # Without a session there is no title above the message.
+            desk.click(ANSWER[0], ANSWER[1] - 40)
             wait_for(lambda: host_program(desk) == newer/INSIDE/'ottirid', 'the new Host', desk.window, seconds=60)
             wait_for(lambda: window_program(desk) == newer/INSIDE/'ottiri', 'the new window', desk.window, seconds=60)
             desk.daemon = newer/INSIDE/'ottirid'

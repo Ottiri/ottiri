@@ -104,10 +104,19 @@ pub fn pair(folder: &Path) -> Option<Pair> {
 
 /// The pairs beside the one in `own`: its neighbours, or with one folder for each build, the
 /// folder of the same name in the neighbours of that (`BUILD/linux-x86_64`).
-fn beside(own: &Path) -> Vec<Pair> {
+pub(crate) fn beside(own: &Path) -> Vec<Pair> {
+    beside_in(own, crate::app::builds())
+}
+
+fn beside_in(own: &Path, builds: Option<PathBuf>) -> Vec<Pair> {
+    // One that is still being written is no build yet.
+    let whole = |entry: &fs::DirEntry| {
+        let name = entry.file_name();
+        !name.to_string_lossy().starts_with(crate::place::PART)
+    };
     if crate::app::around(own).is_some() {
-        let builds = crate::app::builds().and_then(|builds| fs::read_dir(builds).ok());
-        let builds = builds.into_iter().flatten().flatten();
+        let builds = builds.and_then(|builds| fs::read_dir(builds).ok());
+        let builds = builds.into_iter().flatten().flatten().filter(whole);
         let builds = builds.map(|entry| crate::app::programs(&entry.path()));
         let all = builds.chain(crate::app::installed());
         return all.filter_map(|folder| pair(&folder)).collect();
@@ -116,7 +125,7 @@ fn beside(own: &Path) -> Vec<Pair> {
         return Vec::new();
     };
     let folders = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten();
-    let near = folders(above).map(|entry| entry.path());
+    let near = folders(above).filter(whole).map(|entry| entry.path());
     let far = above.parent().into_iter().flat_map(folders);
     let far = far.map(|entry| entry.path()).filter(|path| path != above);
     near.chain(far.map(|path| path.join(name)))
@@ -299,6 +308,54 @@ impl Running {
     }
 }
 
+/// How long a program may take to say what it is. Closing the window waits for it, and a virus
+/// scanner can hold a new program for a minute.
+const START: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
+
+/// What a program says that only has to start, as with `--version`.
+pub(crate) fn said_by(program: &Path, arg: &str) -> io::Result<std::process::Output> {
+    let mut child = Command::new(program)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let until = Instant::now() + START;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "it does not answer",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
+/// Why a change did not begin: a program of the other build does not start.
+#[derive(Debug)]
+pub struct Unusable(&'static str);
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Nothing was changed: the other {} does not start",
+            self.0
+        )
+    }
+}
+
+/// What cannot even start must not cost a running session.
+fn starts(program: &Path, arg: &str) -> Result<()> {
+    let output =
+        said_by(program, arg).with_context(|| format!("starting {}", program.display()))?;
+    succeeded(&output)
+}
+
 /// Run a command of a Host program and return what it said when it failed.
 fn run(program: &Path, args: &[&str], root: Option<&Path>, other: Option<&Path>) -> Result<()> {
     let mut command = Command::new(program);
@@ -311,6 +368,10 @@ fn run(program: &Path, args: &[&str], root: Option<&Path>, other: Option<&Path>)
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("starting {}", program.display()))?;
+    succeeded(&output)
+}
+
+fn succeeded(output: &std::process::Output) -> Result<()> {
     if !output.status.success() {
         let text = String::from_utf8_lossy(&output.stderr);
         let text = text.trim().trim_start_matches("ottirid: ");
@@ -326,11 +387,10 @@ pub fn change(root: &Path, user: bool, pair: &Pair, way: Way) -> Result<()> {
         pair.folder.join(crate::HOST),
         pair.folder.join(crate::WINDOW),
     );
-    // What cannot even start must not cost a running session.
     if pair.window {
-        run(&window, &["--help"], None, None)
-            .context("Nothing was changed: the other window does not start")?;
+        starts(&window, "--help").context(Unusable("window"))?;
     }
+    starts(&host, "--version").context(Unusable("Host"))?;
     ensure!(
         build_of(&host).as_ref() == Some(&pair.build),
         "Nothing was changed: the other Host was replaced meanwhile"
@@ -735,6 +795,27 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, [10, 20, 30]);
+
+        // One that is still downloaded is no build yet, whatever lies in it already. An app
+        // finds the others in the folder for builds.
+        put(&format!("a/{}1", crate::place::PART), 'e', 91);
+        let app = |folder: &str| format!("apps/{folder}/Ottiri.app/Contents/MacOS");
+        let installed = put("Ottiri.app/Contents/MacOS", 'a', 10);
+        put(&app("b"), 'b', 31);
+        put(&app(&format!("{}2", crate::place::PART)), 'e', 92);
+        let times = |own: &Path| {
+            let found = beside_in(own, Some(root.join("apps")));
+            let mut times: Vec<_> = found.into_iter().map(|pair| pair.build.time).collect();
+            times.sort();
+            times
+        };
+        assert_eq!(times(&own), [10, 20, 30]);
+        // Installed apps of this computer count too. They are from no year as early as these.
+        let ours: Vec<_> = times(&installed)
+            .into_iter()
+            .filter(|it| *it < 100)
+            .collect();
+        assert_eq!(ours, [31]);
         assert!(is_newer(&build('b', 30), &build('a', 10)));
         assert!(!is_newer(&build('b', 30), &build('b', 20)), "the same");
         assert!(!is_newer(&build('b', 30), &build('f', 40)), "an older one");

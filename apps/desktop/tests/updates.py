@@ -1,5 +1,5 @@
 """Linux, and `ring` on Windows too: new versions of Ottiri, from an update server on this machine or from a folder
-beside the running build, for this computer, a Ring Host and an SSH Host.
+beside the running build, for this computer (`here`), a Ring Host and an SSH Host.
 
 The newer builds are copies of the pair with another build stamp. SIGN is the example `sign` of
 the crate `ottiri-release` (feature `test-sign`), with a key made for this run. Like `ring.py` it
@@ -25,7 +25,7 @@ from endpoint import connect
 from host_client import ProtocolClient, stop_group
 from pair import state_of, stop, wait_for
 from ring import Machine, Relay, below, form
-from settings import HOST, STAMP, WINDOW, build, host_program, own_windows, update, window_program
+from settings import HOST, STAMP, WINDOW, build, host_program, own_windows, runs, update, window_program
 from workspace import HERE, MAC, WINDOWS, Desk, add_host, arguments, environment_of, folders, second_host
 from workspace import program as program_of
 
@@ -35,12 +35,16 @@ SIGN = None
 ALL_PROGRAMS = sorted([WINDOW, HOST, *(['conpty.dll', 'OpenConsole.exe'] if WINDOWS else [])])
 # **Update all**, above the list.
 ALL = 925, 192
+# The buttons of the message over the terminal.
+ANSWER, LATER = (1090, 142), (1000, 142)
 
 
 class Server:
     """What get.ottiri.com is for the released programs."""
     def __init__(self, tmp):
         self.root, self.asked = tmp/'served', []
+        # How many seconds a program takes, and after which part of it the connection ends.
+        self.slow, self.cut = 0, None
         self.root.mkdir()
         sp.run([SIGN, 'keygen', tmp/'key'], check=True, stdout=sp.DEVNULL)
         self.key = tmp/'key/update.key'
@@ -56,12 +60,34 @@ class Server:
                 server.asked.append(self.path)
                 super().do_GET()
 
+            def copyfile(self, source, target):
+                if self.path.endswith('.json'):
+                    return super().copyfile(source, target)
+                data = source.read()
+                for at in range(100):
+                    if server.cut is not None and at >= server.cut:
+                        return
+                    with contextlib.suppress(OSError): # The window was closed.
+                        target.write(data[len(data)*at//100:len(data)*(at + 1)//100])
+                    time.sleep(server.slow/100)
+
             def log_message(self, *_):
                 pass
-        self.http = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=self.root))
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.handler, self.http = functools.partial(Handler, directory=self.root), None
+        self.open()
         self.setting = f'http://127.0.0.1:{self.http.server_port} {self.key}.pub'
         self.dead = f'http://127.0.0.1:9 {self.key}.pub'
+
+    def open(self):
+        port = self.http.server_port if self.http else 0
+        self.http = http.server.ThreadingHTTPServer(('127.0.0.1', port), self.handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def gone(self):
+        """Nobody answers at its address any more, and what was on its way ends."""
+        self.http.shutdown()
+        self.http.server_close()
+        self.cut = 0
 
     def publish(self, pair, *keys):
         if MAC and not pair.match('Ottiri.app/Contents/MacOS'): # What is published there is an app.
@@ -161,8 +187,8 @@ def followed(desk, folder, what):
 
 class Agent:
     """A session of an agent on this computer. Its program does nothing; the test reports for it."""
-    def __init__(self, desk):
-        folder, = folders(desk.tmp, 'agent')
+    def __init__(self, desk, name='agent'):
+        folder, = folders(desk.tmp, name)
         self.host = ProtocolClient(desk.profile/'xdg/runtime/ottirid.sock')
         self.id = str(uuid.uuid4())
         self.host.request(1, {'t': 'term.open', 'spec': {
@@ -177,6 +203,158 @@ class Agent:
     def end(self):
         self.host.request(3, {'t': 'term.close', 'terminal': self.id})
         self.host.close()
+
+
+def here(tmp, viewer, daemon, shots):
+    """This computer: Ottiri can be used during the download, and restarts only when it is told to."""
+    server, desk = Server(tmp), Desk(tmp, viewer, daemon, shots)
+    desk.env['OTTIRI_LOCAL_UPDATES'] = server.setting
+    source = desk.daemon.parent
+    river, harbour, builds = folders(tmp, 'riverbank', 'harbour', 'builds')
+    new = tmp/'1111111111aa'
+    parts = lambda: list(tmp.glob('.ottiri-part-*'))
+    try:
+        desk.open()
+        desk.create(river)
+        server.publish(build(source, builds/'first', b'1111111111aa', 5000))
+
+        def begin(name):
+            look(desk, f'{name}-offered')
+            update(desk)
+            wait_for(parts, 'the download', desk.window)
+
+        def untouched():
+            assert host_program(desk) == source/HOST and window_program(desk) == source/WINDOW
+
+        server.slow = 15
+        begin('h0')
+        desk.shot('h0-downloading')
+        desk.xd('key', 'Escape', 'sleep', '.3')
+        assert desk.shell()[0] == river
+        desk.create(harbour)
+        assert desk.shell()[0] == harbour and parts()
+        desk.shot('h1-works')
+        small(desk, 'h1-small')
+        print('PASS: Settings closes during a download, and sessions can be used and started')
+
+        desk.window.terminate()
+        desk.window.wait(10)
+        assert not parts() and not new.exists()
+        assert host_program(desk) == source/HOST
+        desk.open()
+        print('PASS: the window closes during a download and leaves nothing of it')
+
+        server.slow = 10
+        begin('h2')
+        desk.xd('key', 'Escape')
+        server.gone()
+        desk.says('Ottiri was not updated. The download stopped')
+        desk.shot('h2-failed')
+        small(desk, 'h2-small')
+        untouched()
+        assert not parts() and not new.exists()
+        # The look for versions after that fails too. The window's own build is no update.
+        time.sleep(3)
+        desk.click(*ANSWER)
+        desk.says(f'Ottiri was not updated. 127.0.0.1:{server.http.server_port} cannot be reached')
+        desk.shot('h2-gone')
+        untouched()
+        time.sleep(3)
+        server.open()
+        server.slow, server.cut = 6, None
+        server.programs()
+        desk.click(*ANSWER)
+        wait_for(parts, 'the second try', desk.window)
+        print('PASS: a download that fails says so with Settings closed, and the next try works')
+
+        # The same in a second window, which waits for the first.
+        first, = desk.windows()
+        second = sp.Popen(desk.command, env=desk.env, cwd=tmp)
+        try:
+            other, = wait_for(lambda: [it for it in desk.windows() if it != first], 'the second window', second)
+            desk.xd('windowsize', '--sync', other, 1440, 900, 'windowraise', other, 'windowfocus', '--sync', other)
+            look(desk, 'h3-second')
+            update(desk)
+            desk.shot('h3-second-waits')
+            desk.says(f'{version(desk)} is ready.', desk.window)
+            wait_for(new.exists, 'the build', desk.window)
+            time.sleep(4)
+            desk.xd('key', 'Escape')
+            desk.shot('h3-second-after')
+            assert not desk.holds(f'{version(desk)} is ready.', second), 'the message in both windows'
+        finally:
+            stop(second)
+        desk.xd('windowfocus', '--sync', first)
+        assert server.programs() == ALL_PROGRAMS, 'one download'
+        # It takes no keys: what is typed goes to the session.
+        assert desk.shell()[0] in (river, harbour)
+        desk.shot('h4-ready')
+        small(desk, 'h4-small')
+        untouched()
+        desk.click(*LATER)
+        desk.shot('h5-later')
+        desk.window.terminate()
+        desk.window.wait(10)
+        desk.open()
+        desk.says('Update ready')
+        desk.shot('h6-reopened')
+        small(desk, 'h6-small')
+        look(desk, 'h7-settings')
+        untouched()
+        update(desk)
+        runs(desk, new, 'the update')
+        assert server.programs() == [], 'downloaded twice'
+        print('PASS: the update waits for its answer, also in the next window, and is downloaded once')
+
+        # It was damaged while it waited. Nothing touches that folder: it could be anybody's.
+        server.slow = 1
+        server.publish(build(source, builds/'second', b'2222222222aa', 10000))
+        later = tmp/'2222222222aa'
+        look(desk, 'h8-offered')
+        update(desk)
+        wait_for(later.exists, 'the next version', desk.window, seconds=30)
+        time.sleep(3)
+        desk.xd('key', 'Escape')
+        server.programs()
+        # First the window does not start, then the Host does not even say what it is.
+        for name in (WINDOW, HOST, None):
+            if name:
+                os.truncate(later/name, 1000000)
+            desk.click(*ANSWER)
+            time.sleep(4)
+            desk.says('The downloaded build is damaged. Delete this folder')
+            assert desk.holds(str(later)), 'which folder'
+            desk.shot(f'h8-damaged-{name}')
+            assert host_program(desk) == new/HOST and window_program(desk) == new/WINDOW
+            assert (later/WINDOW).stat().st_size == 1000000 and server.programs() == []
+        small(desk, 'h8-small')
+        shutil.rmtree(later)
+        desk.click(*ANSWER)
+        wait_for(later.exists, 'another download', desk.window, seconds=30)
+        desk.says(f'{version(desk)} is ready.')
+        assert server.programs() == ALL_PROGRAMS
+        desk.shot('h9-again')
+        desk.click(*ANSWER)
+        runs(desk, later, 'the undamaged one')
+        print('PASS: a build that was damaged while it waited is named, and downloaded again once it is deleted')
+    finally:
+        with contextlib.suppress(Exception):
+            desk.shot('last')
+        desk.close()
+
+
+def version(desk):
+    return json.loads(sp.check_output([desk.daemon, '--version'], text=True))['version']
+
+
+def small(desk, name):
+    """Pictures of the smallest window and of one between that and the usual one."""
+    win = own_windows(desk)[0]
+    desk.xd('windowsize', '--sync', win, 720, 480, 'sleep', 1)
+    desk.shot(name)
+    desk.xd('windowsize', '--sync', win, 960, 600, 'sleep', 1)
+    desk.shot(f'{name}-middle')
+    desk.xd('windowsize', '--sync', win, 1440, 900, 'sleep', 1)
 
 
 def ring(tmp, viewer, daemon, shots):
@@ -228,7 +406,7 @@ def ring(tmp, viewer, daemon, shots):
         print('PASS: one known signature among several is enough')
 
         # Update all. The other computer has no internet: this window sends it the build, and
-        # updates this computer only after that.
+        # says only after that that this computer can be updated.
         # Until then the new Host is watched, and one that ends would be given up.
         accepted(two, 'the first update')
         two.halt()
@@ -255,6 +433,12 @@ def ring(tmp, viewer, daemon, shots):
         wait_for(lambda: host_program(two) == two.tmp/'2222222222aa'/HOST, 'the Host gets it from here', one.window,
                  seconds=300 if WINDOWS else 120)
         print(f'NOTE sent and changed after {time.monotonic() - began:.0f} s')
+        one.xd('key', 'Escape')
+        one.says(f'{version(one)} is ready.')
+        one.shot('u7-ready')
+        time.sleep(3)
+        assert host_program(one) == source/HOST, 'this computer did not ask'
+        one.click(*ANSWER)
         wait_for(lambda: host_program(one) == one.tmp/'2222222222aa'/HOST, 'the update here', seconds=60)
         followed(one, one.tmp/'2222222222aa', 'the window here')
         assert WINDOWS or one.window.pid == window
@@ -265,29 +449,63 @@ def ring(tmp, viewer, daemon, shots):
         reaches(one, two, two.tmp/'2222222222aa', work, 'its session from the new window')
         accepted(two, 'the second update')
         assert server.programs() == ALL_PROGRAMS, 'one download, here'
-        print('PASS: Update all: a Host without internet gets the new version from here, then this computer updates')
+        print('PASS: Update all: a Host without internet gets the new version from here, then this computer asks and updates')
         print('PASS: the reserve key alone is enough')
 
         # Nobody has internet: a folder put beside this build is the new version, everywhere.
         third = build(source, one.tmp/'by-hand', b'3333333333aa', 15000)
         shutil.rmtree(server.root/'v1')
-        agent = Agent(one)
+        agent, there, agreed = Agent(one), Agent(two), Agent(two, 'agreed')
+        agreed.says('working')
         look(one, 'u9-by-hand')
         press_all(one, 'u10')
-        # Nobody was asked about this one: it had nothing to do when the updates began.
-        agent.says('working')
+        one.says('1 session is working. The update interrupts it.')
+        one.xd('key', 'Tab', 'sleep', '.2', 'key', 'Return')
+        # That one is done during the download. Nobody was asked about these, which begin now.
+        agreed.says('finished')
+        for it in (agent, there):
+            it.says('working')
         one.xd('key', 'Escape')
+        wait_for((two.tmp/'3333333333aa').exists, 'the build there', one.window, seconds=300 if WINDOWS else 120)
+        one.says('3333333333aa is ready on ')
+        one.shot('u10-works-there')
+        assert host_program(two) == two.tmp/'2222222222aa'/HOST, 'the update interrupted an agent without a question'
+        # Here there is a newer one meanwhile, and then none at all. That one still waits there.
+        newer = build(source, one.tmp/'newer', b'3434343434aa', 17500)
+        look(one, 'u10-newer')
+        assert not one.holds('3434343434aa is ready on '), 'not there'
+        one.xd('key', 'Escape')
+        shutil.rmtree(newer)
+        third.rename(one.tmp.parent/'aside')
+        look(one, 'u10-none')
+        one.xd('key', 'Escape', 'sleep', '.3')
+        one.shot('u10-still-there')
+        one.click(*ANSWER)
+        one.shot('u10-question-there')
+        one.xd('key', 'Tab', 'sleep', '.2', 'key', 'Return')
+        there.host.close()
+        agreed.host.close()
         wait_for(lambda: host_program(two) == two.tmp/'3333333333aa'/HOST, 'the build put beside this one', one.window,
-                 seconds=300 if WINDOWS else 120)
-        try:
-            one.says('This computer is not updated yet: sessions work here now.')
-        finally:
-            assert host_program(one) == one.tmp/'2222222222aa'/HOST, 'the update interrupted an agent without a question'
-        one.shot('u10-works-here')
+                 seconds=120)
+        one.xd('key', 'Escape')
+        assert not (two.tmp/'3434343434aa').exists()
+        (one.tmp.parent/'aside').rename(third)
+        look(one, 'u10-back')
+        one.xd('key', 'Escape')
+        one.says('3333333333aa is ready.')
+        one.shot('u10-ready')
+        one.click(*ANSWER)
+        one.says('1 session is working. The update interrupts it.')
+        one.shot('u10-question-here')
+        one.xd('key', 'Escape', 'sleep', '.3', 'key', 'Escape')
+        time.sleep(1)
+        assert host_program(one) == one.tmp/'2222222222aa'/HOST, 'the update interrupted an agent without a question'
+        one.click(*LATER)
         reaches(one, two, two.tmp/'3333333333aa', work, 'the build put beside this one')
         agent.end()
         print('PASS: without a server, a build put beside this one reaches the other computer')
-        print('PASS: Update all leaves this computer alone when an agent started to work here meanwhile')
+        print('PASS: the build that waits on another computer is the one that starts there')
+        print('PASS: agents that started to work meanwhile, here or there, are not interrupted without a question')
 
         # One that does not come up there: before it moved the profile, and right after.
         shutil.rmtree(third)
@@ -314,6 +532,9 @@ def ring(tmp, viewer, daemon, shots):
             time.sleep(4)
             one.shot(f'u13-{name}')
             one.xd('key', 'Escape')
+            if name == 'dead':
+                one.says('4444444444aa is ready. ')
+                one.shot('u13-told')
             reaches(one, two, kept, work, 'the old Host again')
             assert 'does not work here' in note.read_text()
             assert one.members() == two.members() == 4
@@ -538,7 +759,7 @@ def ssh(tmp, viewer, daemon, shots):
 def main():
     global SIGN
     parser = argparse.ArgumentParser()
-    parser.add_argument('part', choices=['ring', 'ssh'])
+    parser.add_argument('part', choices=['here', 'ring', 'ssh'])
     parser.add_argument('viewer', type=Path)
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--sign', type=Path)

@@ -103,7 +103,9 @@ A computer without a screen joins from the command line. Start its Host once, th
 
 ## Updates
 
-**Settings**, **Versions** lists the build of each computer. The newest build is the one that the update server offers, or one that you put beside the running pair as `BUILD/` or `BUILD/SAME_NAME/`, whichever has the later commit.
+**Settings**, **Computers** lists the build of each computer. The newest build is the one that the update server offers, or one that you put beside the running pair as `BUILD/` or `BUILD/SAME_NAME/`, whichever has the later commit.
+
+**Update** downloads the new pair in the background, and Ottiri can be used meanwhile. A message says when it is ready. Nothing restarts before **Update now**; **Later** keeps the download, also when the window is closed. Another computer restarts by itself when its download is over, unless sessions started to work there meanwhile: then the same message asks first. A build that was damaged after its download does not start: the message names its folder, and once that is deleted **Update** downloads it again.
 
 An update puts the new pair in a folder of its own, ends the sessions of that Host and starts them again. Agents continue their conversation. If the new Host does not answer, the old one comes back by itself. The old pair stays as the way back:
 
@@ -185,7 +187,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `startup_failure.py VIEWER` | A Host that does not start | |
 | `host_upgrade.py [OLD_OTTIRID] NEW_OTTIRID` | `upgrade` and `rollback` | A debug build as the new one also tests what a crash leaves |
 | `ring.py PART VIEWER DAEMON` | The Ring, on a local Relay | The Relay variables above, `openssl` |
-| `updates.py ring\|ssh VIEWER DAEMON --sign SIGN` | Updates from a local server | The Relay variables above, `openssl` |
+| `updates.py here\|ring\|ssh VIEWER DAEMON --sign SIGN` | Updates from a local server | The Relay variables above, `openssl` |
 | `installer.py SETUP` | Windows: install, open, sign in, remove | The installer |
 | `disk_image.py IMAGE --sign SIGN` | Mac: install, open, an update, sign in | The disk image |
 

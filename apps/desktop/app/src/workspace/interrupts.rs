@@ -8,6 +8,7 @@ const NAMED: usize = 5;
 /// A session in the middle of its work.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interrupted {
+    pub id: Uuid,
     title: String,
     host: String,
     /// It needs the person to go on.
@@ -49,6 +50,7 @@ pub fn interrupted(
             }
             let background = info.background.as_ref().filter(|it| it.works && !waits);
             found.push(Interrupted {
+                id: info.terminal,
                 title: title(id, info),
                 host: label(&name(id)),
                 waits,
@@ -115,6 +117,7 @@ mod tests {
 
     fn session(title: &str, waits: bool, stays: bool) -> Interrupted {
         Interrupted {
+            id: Uuid::nil(),
             title: title.into(),
             host: "forge".into(),
             waits,

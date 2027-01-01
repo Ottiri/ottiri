@@ -129,7 +129,19 @@ export component Workspace inherits Window {
     in property <string> by-hand;
     // Some computer runs an older build.
     in property <bool> update-waits;
+    // The same in a few words, or how far the update of this computer is.
+    in property <string> update-text;
+    // Where that has no room. Without it only the color says so.
+    in property <string> update-short;
+    private property <bool> update-shows: root.update-text != "";
     in property <bool> several-updates;
+    // What there is to say about an update. It stays until it is answered.
+    in property <string> update-says;
+    in property <string> update-yes;
+    in property <string> update-no;
+    in property <bool> update-failed;
+    // Whether to ask first what the update may interrupt.
+    callback answer-update(bool) -> bool;
     in property <string> change-message;
     in property <bool> changing-build;
     callback open-settings();
@@ -661,18 +673,23 @@ export component Workspace inherits Window {
                     TouchArea { mouse-cursor: pointer; clicked => { root.choose-project(true); } }
                 }
             }
+            // Only measured.
+            update-long := Text { visible: false; text: root.update-text; font-size: 13px; font-weight: 600; }
+            update-brief := Text { visible: false; text: root.update-short; font-size: 13px; font-weight: 600; }
             HorizontalLayout {
                 x: parent.width - self.width - 16px; width: self.preferred-width; spacing: topbar.close ? 14px : 20px;
+                private property <length> update-room: topbar.width - 16px - new.min-width - hosts-row.preferred-width - search-row.preferred-width - 3 * self.spacing - 24px - (views.x + views.width) - 8px;
+                private property <string> update-word: update-long.preferred-width <= self.update-room ? root.update-text : update-brief.preferred-width <= self.update-room ? root.update-short : "";
                 // On the outside: the word Update must not move the others.
                 Rectangle {
                     width: settings-row.preferred-width; horizontal-stretch: 0;
-                    accessible-role: button; accessible-label: root.update-waits ? "Settings, update available" : "Settings";
-                    accessible-action-default => { root.start-settings(root.update-waits ? Page.computers : Page.general); }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.start-settings(root.update-waits ? Page.computers : Page.general); } }
+                    accessible-role: button; accessible-label: root.update-shows ? "Settings, " + (root.update-text == "Update" ? "update available" : root.update-text) : "Settings";
+                    accessible-action-default => { root.start-settings(root.update-shows ? Page.computers : Page.general); }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.start-settings(root.update-shows ? Page.computers : Page.general); } }
                     settings-row := HorizontalLayout {
                         spacing: 7px;
-                        VerticalLayout { alignment: center; Icon { commands: Icons.settings; size: 17px; tint: root.update-waits ? Theme.mint : Theme.muted; } }
-                        if root.update-waits && root.width >= 780px: Text { text: "Update"; color: Theme.mint; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Icon { commands: Icons.settings; size: 17px; tint: root.update-shows ? Theme.mint : Theme.muted; } }
+                        if update-word != "": Text { text: update-word; color: Theme.mint; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                     }
                 }
                 Rectangle {
@@ -699,7 +716,7 @@ export component Workspace inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Action { text: topbar.close ? "" : "New session"; name: "New session"; icon: Icons.plus; primary: true; enabled: root.can-create; clicked => { root.open-create(); } }
+                    new := Action { text: topbar.close ? "" : "New session"; name: "New session"; icon: Icons.plus; primary: true; enabled: root.can-create; clicked => { root.open-create(); } }
                 }
             }
         }
@@ -825,6 +842,8 @@ export component Workspace inherits Window {
         pane := Rectangle {
             x: sidebar.width; y: topbar.height; width: root.width - self.x - tools.width; height: root.height - self.y; visible: root.view == 2;
             background: Theme.bg;
+            // Its bars, and what lies over the terminal below them.
+            out property <length> covered: alert.y + alert.height + (root.shows-new-artifact ? 56px : 0px) + (root.load-title != "" ? 56px : 0px);
             // One slim bar. With little room it loses the path first, then the Host and the agent,
             // which the list has too, then the words of the state, then the icon. Two warnings then
             // stand one above the other, so that the title keeps some room. It gives way last.
@@ -1148,6 +1167,24 @@ export component Workspace inherits Window {
         }
     }
 
+    // Over the content, which keeps its size, and under every dialog. It takes no keys.
+    if root.update-says != "": Rectangle {
+        property <length> left: root.view == 2 ? sidebar.width : 0px;
+        property <length> room: root.width - self.left - (root.view == 2 ? tools.width : 0px);
+        width: min(self.room - 36px, 560px); height: max(48px, update-row.preferred-height); border-radius: 11px;
+        x: self.left + (self.room - self.width) / 2; y: root.view == 2 ? pane.y + pane.covered + 10px : topbar.height + 10px;
+        background: Theme.raised; border-width: 1px; border-color: root.update-failed ? Theme.amber : Theme.mint;
+        accessible-role: groupbox; accessible-label: root.update-says;
+        // What is below gets no click through it.
+        TouchArea { }
+        update-row := HorizontalLayout {
+            padding: 6px; padding-left: 16px; spacing: 8px;
+            VerticalLayout { alignment: center; Icon { commands: Icons.update; tint: root.update-failed ? Theme.amber : Theme.mint; } }
+            Text { text: root.update-says; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 40px; }
+            if root.update-no != "": VerticalLayout { alignment: center; Action { text: root.update-no; clicked => { root.answer-update(false); root.focus-terminal(); } } }
+            if root.update-yes != "": VerticalLayout { alignment: center; Action { text: root.update-yes; primary: true; clicked => { if root.answer-update(true) { root.show-computers(Sub.interrupts); } else { root.focus-terminal(); } } } }
+        }
+    }
     if root.searching: SearchDialog {
         width: root.width; height: root.height;
         rows: root.search-rows; note: root.search-note; query <=> root.search-text; at <=> root.search-at;

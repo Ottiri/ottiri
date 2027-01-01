@@ -199,20 +199,23 @@ class Desk:
         line = lambda at: data[start + at * head[12] + x * 4:start + at * head[12] + (x + width) * 4]
         return sum(value > 150 for at in range(y, y + height) for value in line(at)[1::4])
 
-    def says(self, text):
+    def holds(self, text, window=None):
+        """Whether a text is in the memory of a window: this one, or another one of the profile."""
+        pid = (window or self.window).pid
+        with open(f'/proc/{pid}/maps') as maps, open(f'/proc/{pid}/mem', 'rb', 0) as memory:
+            for line in maps:
+                span, rights = line.split()[:2]
+                if rights.startswith('rw') and '[v' not in line:
+                    first, last = (int(part, 16) for part in span.split('-'))
+                    with contextlib.suppress(OSError, ValueError, OverflowError):
+                        memory.seek(first)
+                        if text.encode() in memory.read(last - first):
+                            return True
+        return False
+
+    def says(self, text, window=None):
         """Wait for a text that this window has not shown before, in its memory."""
-        def find():
-            with open(f'/proc/{self.window.pid}/maps') as maps, open(f'/proc/{self.window.pid}/mem', 'rb', 0) as memory:
-                for line in maps:
-                    span, rights = line.split()[:2]
-                    if rights.startswith('rw') and '[v' not in line:
-                        first, last = (int(part, 16) for part in span.split('-'))
-                        with contextlib.suppress(OSError, ValueError, OverflowError):
-                            memory.seek(first)
-                            if text.encode() in memory.read(last - first):
-                                return True
-            return False
-        wait_for(find, f'"{text}" in the window', self.window)
+        wait_for(lambda: self.holds(text, window), f'"{text}" in the window', self.window)
 
     def create(self, project):
         before = len(self.listing())
@@ -347,8 +350,9 @@ class MacDesk(Desk):
     def ink(self, x, y, width, height):
         return self.display.ink(x, y, width, height)
 
-    def says(self, text):
-        wait_for(lambda: self.display.holds(text), f'"{text}" in the window', self.window)
+    def holds(self, text, window=None):
+        """Without a window it is the one that has the keyboard."""
+        return self.display.holds(text, window and window.pid)
 
 
 class WinDesk(MacDesk):

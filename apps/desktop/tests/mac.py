@@ -84,15 +84,16 @@ class Screen:
             raise RuntimeError(f'the window ended at: {words[0]}')
         return answer.decode()[:-1]
 
-    def ask(self, *words):
+    def ask(self, *words, window=None):
+        window = window or self.window
         # An update starts the new program in the same process. It takes a moment to answer.
         until = time.monotonic() + 15
         while True:
             try:
-                return self.tell(self.window, *words)
+                return self.tell(window, *words)
             except OSError:
-                self.links.pop(self.window, None)
-                if time.monotonic() > until or Handle(int(self.window)).ended(0):
+                self.links.pop(window, None)
+                if time.monotonic() > until or Handle(int(window)).ended(0):
                     raise
                 time.sleep(.05)
 
@@ -209,8 +210,8 @@ class Screen:
         """What a screen reader learns about the window: role, name, text, place, start and length of the selection."""
         return json.loads(base64.b64decode(self.ask('spoken')))
 
-    def holds(self, text):
-        return bool(self.ask('holds', pack(bytes(255 - byte for byte in text.encode()))))
+    def holds(self, text, pid=None):
+        return bool(self.ask('holds', pack(bytes(255 - byte for byte in text.encode())), window=pid and str(pid)))
 
     def copied(self):
         return base64.b64decode(self.ask('clipboard'))

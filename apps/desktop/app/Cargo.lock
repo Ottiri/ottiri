@@ -3428,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "ottiri"
-version = "0.3.26"
+version = "0.3.27"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "ottiri-terminal"
-version = "0.3.26"
+version = "0.3.27"
 dependencies = [
  "accesskit",
  "accesskit_macos",
