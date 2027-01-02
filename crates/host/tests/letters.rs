@@ -7,7 +7,7 @@ mod world;
 
 use ottiri_core::agent_status::AgentStatus;
 use ottiri_host::server::Config;
-use ottiri_protocol::agent_control::{AgentCommand, AgentOp, RequestedRight, RightsChange};
+use ottiri_protocol::agent_control::{AgentCommand, AgentOp, RequestedRight, RightsChange, NOTE};
 use ottiri_protocol::msg::{ClientMsg, TurnFacts};
 use ottiri_protocol::notice::{Notice, NoticeKind, NoticeWhy, NotifyKind};
 use serde_json::json;
@@ -76,6 +76,61 @@ fn letters_and_notices_outlive_the_host() {
     let bad = all.filter_map(|it| Some(it.ok()?.path()));
     let mut bad = bad.filter(|it| it.to_string_lossy().contains("letters.json.bad-"));
     assert_eq!(fs::read(bad.next().unwrap()).unwrap(), b"{");
+}
+
+/// Who sent a message that waited and came back hears it once, with the reason, and what the user asked
+/// for goes on with that. One that found it out is not told.
+#[test]
+fn the_sender_hears_what_came_back() {
+    let tweak = |_: &mut Config| ();
+    let mut w = World::new(2, tweak);
+    w.renamed(1, "Tester");
+    w.user_says(0, "Import the data.");
+    let read = w.begins(0);
+    let letter = w.sends(0, 1, "Please test it.");
+    w.ends(0, read);
+    w.starts_again(1);
+    let read = w.begins(0);
+    let (text, other) = (&read[0], w.agents[1].id);
+    assert_eq!(read.len(), 1);
+    assert!(text.starts_with(NOTE), "{text}");
+    for part in [
+        letter.to_string(),
+        format!("\"Tester\" ({other})"),
+        "Nothing was typed there: its input box did not become free".into(),
+    ] {
+        assert!(text.contains(&part), "{text}");
+    }
+    assert_eq!(w.kinds(0), [], "the user's request goes on");
+
+    // It waits for the next one itself.
+    let letter = w.sends(0, 1, "Please test it now.");
+    let wait = AgentOp::Wait {
+        target: w.target(0, 1),
+        reply: Some(letter),
+        after: None,
+        run: None,
+        timeout_s: Some(20),
+    };
+    let wait = std::thread::spawn(w.asking(0, wait));
+    w.starts_again(1);
+    assert_eq!(wait.join().unwrap().unwrap()["outcome"], "returned");
+    w.hears_nothing(0, "it knows that");
+    w.ends(0, read);
+    let told = w.finished(0);
+    assert_eq!((told.worked, told.why), (0, None));
+
+    // The Host ends before it can tell.
+    w.user_says(0, "Once more.");
+    let read = w.begins(0);
+    let letter = w.sends(0, 1, "Please test it again.");
+    w.ends(0, read);
+    w.restarts(0, tweak);
+    let read = w.begins(0);
+    assert!(read[0].contains(&letter.to_string()), "{read:?}");
+    assert!(read[0].contains("Ottiri was started again"), "{read:?}");
+    w.ends(0, read);
+    w.hears_nothing(0, "it was told");
 }
 
 /// What the user types is theirs, also below a message that they have pasted. A command that another

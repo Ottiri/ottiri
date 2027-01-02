@@ -1059,6 +1059,7 @@ impl Client {
                 handled_completion_id: None,
                 terminal: t,
                 data: data.into(),
+                typed: None,
             },
             None,
         );

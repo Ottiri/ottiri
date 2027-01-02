@@ -7,6 +7,7 @@ use crate::{
     project,
     saved::{self, Saved},
     sessions::Start,
+    typed::Typed,
     user_shell_env,
 };
 use ottiri_hostlink::{
@@ -17,7 +18,6 @@ use ottiri_hostlink::{
     cross_host::{ControlStatus, CrossHost, CrossView, HostState, LinkDone, Store},
     cross_manager::{self, ManagerPort},
     dial::CommandDialer,
-    handle::InputTarget,
     ring::hosts::AvailableHost,
 };
 use ottiri_pair::startup;
@@ -617,9 +617,11 @@ impl Hosts {
     }
 
     fn remote(&self, host: HostAccess, id: Uuid, output: Arc<Output>) -> Remote {
+        let name = host.id().to_owned();
         Remote {
+            typed: Typed::new(self.manager.clone(), name.clone(), id, output.clone()),
             manager: self.manager.clone(),
-            host: host.id().to_owned(),
+            host: name,
             attached: host,
             id,
             output,
@@ -1145,12 +1147,14 @@ impl Hosts {
 }
 
 #[derive(Default)]
-struct Queue {
-    events: Vec<Event>,
+pub struct Queue {
+    pub events: Vec<Event>,
     bytes: usize,
     /// The size asked for last: used when the Host does not report the real one.
     asked: Option<(u16, u16)>,
     sized: bool,
+    /// How many screens began: one with each connection.
+    screen: u64,
     closed: bool,
     /// A program printed faster than this window reads. Nothing more is taken until the
     /// window asks the Host for the screen as it is then.
@@ -1158,7 +1162,7 @@ struct Queue {
 }
 
 /// Output of one attachment, from the link thread to the window.
-struct Output {
+pub struct Output {
     queue: Mutex<Queue>,
     wake: Wake,
 }
@@ -1171,8 +1175,12 @@ impl Output {
         })
     }
 
+    pub fn screen(&self) -> u64 {
+        self.queue.lock().unwrap().screen
+    }
+
     /// Change the queue, then wake the window if it was empty. `false`: already closed.
-    fn push(&self, change: impl FnOnce(&mut Queue)) -> bool {
+    pub fn push(&self, change: impl FnOnce(&mut Queue)) -> bool {
         let mut queue = self.queue.lock().unwrap();
         if queue.closed {
             return false;
@@ -1215,6 +1223,7 @@ impl TermSink for Output {
                 let (cols, rows) = queue.asked.unwrap_or((80, 24));
                 queue.events.push(Event::Size(cols, rows));
                 queue.sized = true;
+                queue.screen += 1;
             }
             queue.bytes += bytes.len();
             match queue.events.last_mut() {
@@ -1234,6 +1243,7 @@ impl TermSink for Output {
 
     fn size(&self, cols: u16, rows: u16) {
         self.push(|queue| {
+            queue.screen += u64::from(!queue.sized);
             queue.sized = true;
             queue.events.push(Event::Size(cols, rows));
         });
@@ -1260,11 +1270,12 @@ pub struct Remote {
     attached: HostAccess,
     id: Uuid,
     output: Arc<Output>,
+    typed: Typed,
 }
 
 /// The way to a Host now. A Ring Host gets a new one when another window takes over the
 /// connection, so it is asked for each time.
-fn access(manager: &Manager, id: &str) -> Result<HostAccess, HostError> {
+pub fn access(manager: &Manager, id: &str) -> Result<HostAccess, HostError> {
     manager
         .access(id)
         .ok_or_else(|| HostError::new(HostErrorCode::UnknownHost, "This Host was removed"))
@@ -1278,6 +1289,7 @@ impl Remote {
         let asked = self.output.queue.lock().unwrap().asked;
         output.queue.lock().unwrap().asked = asked;
         self.output = output.clone();
+        self.typed.moved(output.clone());
         match access(&self.manager, &self.host) {
             Ok(host) => self.attached = host,
             Err(error) => return output.close(&error.message),
@@ -1308,7 +1320,7 @@ fn in_order(list: &mut [TerminalInfo]) {
     list.sort_by_key(|info| (info.created_at_ms, info.terminal));
 }
 
-fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
+pub fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         if text.is_empty() {
             return None;
@@ -1331,33 +1343,22 @@ impl Transport for Remote {
             // What came after it, such as the end of the session, comes again.
             return vec![Event::Reset];
         }
+        if events.contains(&Event::Reset) {
+            self.typed.replaced();
+        }
         events
     }
 
     fn input(&mut self, data: &[u8]) {
-        let Ok(text) = std::str::from_utf8(data) else {
-            return self.notice("Unsupported terminal encoding; not sent".into());
-        };
-        let host = match access(&self.manager, &self.host) {
-            Ok(host) => host,
-            Err(error) => return self.notice(format!("Not sent: {}", error.message)),
-        };
-        let status = host.status();
-        // One input belongs to one connection. A reconnect in between must not deliver the
-        // rest of a paste to a screen the user has not seen.
-        let target = InputTarget {
-            config_generation: status.config_generation,
-            link_generation: status.link_generation,
-        };
-        for (index, chunk) in chunks(text).enumerate() {
-            if let Err(error) = host.term_input(self.id, chunk.into(), None, Some(target)) {
-                let sent = if index == 0 {
-                    "Not sent"
-                } else {
-                    "Partly sent"
-                };
-                return self.notice(format!("{sent}: {}", crate::label(&error.message)));
-            }
+        match std::str::from_utf8(data) {
+            Ok(text) => self.typed.input(text),
+            Err(_) => self.notice("Unsupported terminal encoding; not sent".into()),
+        }
+    }
+
+    fn pointer(&mut self, data: &[u8]) {
+        if let Ok(text) = std::str::from_utf8(data) {
+            self.typed.now_or_never(text);
         }
     }
 

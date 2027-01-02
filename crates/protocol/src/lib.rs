@@ -26,6 +26,7 @@ pub mod roles;
 pub mod startup_params;
 pub mod terminal_input;
 pub mod terminal_meta;
+pub mod typing;
 
 pub use launch::LaunchSpec;
 use msg::ProtocolRange;
@@ -81,10 +82,15 @@ pub const CAPABILITIES: &[&str] = &[
     cap::MANAGER,
     cap::AGENT_PI,
     cap::NOTICE,
+    cap::TYPED,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
 pub mod cap {
+    /// The Host takes each numbered piece of input once (`typed` of `term.input`) and says which
+    /// was the last ([`crate::msg::ClientMsg::TermTyped`], [`crate::typing`]), for a Desktop and a
+    /// Mobile.
+    pub const TYPED: &str = "term.typed";
     /// Pi does what Claude Code and Codex do: its conversation is read, and it takes messages,
     /// files, commands, a Stop and a first message. From a Mobile: it also lists past sessions
     /// of Pi and formats its notifications.

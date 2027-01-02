@@ -77,6 +77,8 @@ pub(super) struct St {
     given: Vec<Uuid>,
     /// When [`listens`] looked at the conversation of a session that says nothing.
     listened: HashMap<Uuid, u64>,
+    /// The sessions that are being told that messages of theirs came back.
+    pub telling: HashSet<Uuid>,
     /// What agents said that they need the user for, which is not listed yet.
     needed: Vec<(Uuid, Notice)>,
 }
@@ -86,6 +88,12 @@ impl St {
     fn letter(&self, reply: Uuid) -> Uuid {
         let known = self.replies.iter().rev().find(|it| it.0 == reply);
         known.map_or(reply, |it| it.1)
+    }
+
+    /// The message that `letter` is here.
+    fn reply(&self, letter: Uuid) -> Uuid {
+        let known = self.replies.iter().rev().find(|it| it.1 == letter);
+        known.map_or(letter, |it| it.0)
     }
 }
 
@@ -105,10 +113,12 @@ pub(crate) enum From {
     Session(Uuid),
     /// Ottiri, for that session, to its project manager.
     Note(Uuid),
+    /// Ottiri, to the one that sent these letters, which came back.
+    Back(Vec<Uuid>),
     /// Nobody whose work waits for it.
     Nobody,
-    /// A session on another Host, with the id that this one gave it.
-    Away(Option<Uuid>),
+    /// A session on another Host: its key here, and the id that it gave the message.
+    Away(Option<Uuid>, Option<Uuid>),
 }
 
 /// How a status came to be that no report explains.
@@ -302,12 +312,20 @@ impl Letters {
             let (by, note) = match from {
                 From::Session(by) => (by, false),
                 From::Note(by) => (by, true),
-                From::Nobody | From::Away(None) => {
-                    st.book.arrives(reply, to, Some(print), now);
+                From::Back(letters) => {
+                    st.book.tells_back(to, &letters, reply, Some(print), now);
                     return Some(reply);
                 }
-                From::Away(Some(letter)) => {
-                    if !st.book.arrives(letter, to, Some(print), now) {
+                From::Nobody => {
+                    st.book.arrives(reply, None, to, Some(print), now);
+                    return Some(reply);
+                }
+                From::Away(key, None) => {
+                    st.book.arrives(reply, key, to, Some(print), now);
+                    return Some(reply);
+                }
+                From::Away(key, Some(letter)) => {
+                    if !st.book.arrives(letter, key, to, Some(print), now) {
                         return None;
                     }
                     st.replies.push_back((reply, letter));
@@ -353,7 +371,7 @@ impl Letters {
             st.users.remove(&reply);
             let letter = st.letter(reply);
             match state {
-                ReplyState::Returned { .. } => st.book.dropped(letter, now),
+                ReplyState::Returned { reason } => st.book.dropped(letter, *reason, now),
                 // It may stand in the input box, or be read. Only the agent knows.
                 _ => st.book.handed(letter, now),
             }
@@ -367,6 +385,24 @@ impl Letters {
             let letter = st.letter(reply);
             st.book.returned(letter);
         });
+    }
+
+    /// The messages that wait to be typed, with the session of each.
+    pub fn held(&self) -> Vec<(Uuid, Uuid)> {
+        let st = self.lock();
+        let all = st.book.held_back().into_iter();
+        all.map(|(session, letter)| (session, st.reply(letter)))
+            .collect()
+    }
+
+    /// `by` (a session of this Host, or the key of one of another) closes `session` itself: it needs no word of what waits there.
+    pub fn closed_by(&self, session: Uuid, by: Uuid) {
+        self.with(|st, _| st.book.closed_by(session, by));
+    }
+
+    /// The sender of the message that another Host calls `reply` was told that it came back.
+    pub fn returned_there(&self, reply: Uuid) {
+        self.with(|st, _| st.book.returned_there(reply));
     }
 
     /// The sender of `reply` was told this of it.
@@ -603,7 +639,8 @@ pub(crate) fn run(weak: Weak<Daemon>, letters: Arc<Letters>) {
             st.woke = false;
         }
         let Some(d) = weak.upgrade() else { return };
-        due = decide(&d);
+        let again = super::came_back::look(&d);
+        due = decide(&d).into_iter().chain(again).min();
         d.letters.save(&d);
     }
 }

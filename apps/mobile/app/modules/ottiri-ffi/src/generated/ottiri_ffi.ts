@@ -9405,13 +9405,220 @@ const FfiConverterTypeLiveState = (() => {
     return new FFIConverter();
 })();
 
+export enum TypingLost {
+    /**
+     * The connection was away too long.
+     */
+    TooLong,
+    /**
+     * The session was started again.
+     */
+    Restarted,
+    /**
+     * There is a question that was not there.
+     */
+    Asks
+}
+
+const FfiConverterTypeTypingLost = (() => {
+    type TypeName = TypingLost;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return TypingLost.TooLong;
+                case 2: return TypingLost.Restarted;
+                case 3: return TypingLost.Asks;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value) {
+                case TypingLost.TooLong: return c.writeI32(1);
+                case TypingLost.Restarted: return c.writeI32(2);
+                case TypingLost.Asks: return c.writeI32(3);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+
+// Enum: TypingState
+export enum TypingState_Tags {
+    Kept = "Kept",
+    Sent = "Sent",
+    Lost = "Lost"
+}
+export const TypingState = (() => {
+
+    type Kept__interface = {
+        tag: TypingState_Tags.Kept
+    };
+    /**
+     * It waits for the connection.
+     */
+    class Kept_ extends UniffiEnum implements Kept__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "TypingState";
+        readonly tag = TypingState_Tags.Kept;
+        constructor() {
+            super("TypingState", "Kept");
+        }
+
+        static new(): Kept_ {
+            return new Kept_();
+        }
+
+        static instanceOf(obj: any): obj is Kept_ {
+            return obj.tag === TypingState_Tags.Kept;
+        }
+
+    }
+
+    type Sent__interface = {
+        tag: TypingState_Tags.Sent
+    };
+    class Sent_ extends UniffiEnum implements Sent__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "TypingState";
+        readonly tag = TypingState_Tags.Sent;
+        constructor() {
+            super("TypingState", "Sent");
+        }
+
+        static new(): Sent_ {
+            return new Sent_();
+        }
+
+        static instanceOf(obj: any): obj is Sent_ {
+            return obj.tag === TypingState_Tags.Sent;
+        }
+
+    }
+
+    type Lost__interface = {
+        tag: TypingState_Tags.Lost;
+        inner: 
+Readonly<{why: TypingLost; part: boolean}>
+    };
+    /**
+     * It was not sent, or only a `part` of it, and never will be.
+     */
+    class Lost_ extends UniffiEnum implements Lost__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "TypingState";
+        readonly tag = TypingState_Tags.Lost;
+        readonly inner: 
+Readonly<{why: TypingLost; part: boolean}>;
+        constructor(
+inner: {why: TypingLost; part: boolean }) {
+            super("TypingState", "Lost");
+
+            this.inner = Object.freeze(inner);
+        }
+        static new(
+inner: {why: TypingLost; part: boolean }): Lost_ {
+            return new Lost_(inner);
+        }
+
+        static instanceOf(obj: any): obj is Lost_ {
+            return obj.tag === TypingState_Tags.Lost;
+        }
+
+    }
+
+    function instanceOf(obj: any): obj is TypingState {
+        return obj[uniffiTypeNameSymbol] === "TypingState";
+    }
+
+    return Object.freeze({
+        instanceOf,
+  Kept: Kept_, 
+  Sent: Sent_, 
+  Lost: Lost_
+    });
+
+})();
+export type TypingState = InstanceType<
+    typeof TypingState['Kept' | 'Sent' | 'Lost']
+>;
+
+// FfiConverter for enum TypingState
+const FfiConverterTypeTypingState = (() => {
+    type TypeName = TypingState;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return new TypingState.Kept();
+                case 2: return new TypingState.Sent();
+                case 3: return new TypingState.Lost({why: FfiConverterTypeTypingLost.readFromCursor(c), part: FfiConverterBool.readFromCursor(c) });
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value.tag) {
+                case TypingState_Tags.Kept: {
+                    c.writeI32(1);
+                    return;
+                }
+                case TypingState_Tags.Sent: {
+                    c.writeI32(2);
+                    return;
+                }
+                case TypingState_Tags.Lost: {
+                    c.writeI32(3);
+                    const inner = value.inner;
+                    FfiConverterTypeTypingLost.writeIntoCursor(inner.why, c);
+                    FfiConverterBool.writeIntoCursor(inner.part, c);
+                    return;
+                }
+                default:
+                    // Throwing from here means that TypingState_Tags hasn't matched an ordinal.
+                    throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        allocationSize(value: TypeName): number {
+            switch (value.tag) {
+                case TypingState_Tags.Kept: {
+                    return 4;
+                }
+                case TypingState_Tags.Sent: {
+                    return 4;
+                }
+                case TypingState_Tags.Lost: {
+                    const inner = value.inner;
+                    let size = 4;
+                    size += FfiConverterTypeTypingLost.allocationSize(inner.why);
+                    size += FfiConverterBool.allocationSize(inner.part);
+                    return size;
+                }
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+    }
+    return new FFIConverter();
+})();
+
 
 // Enum: LiveEvent
 export enum LiveEvent_Tags {
     State = "State",
     Size = "Size",
     Output = "Output",
-    Exit = "Exit"
+    Exit = "Exit",
+    Typing = "Typing"
 }
 /**
  * One event of an open Terminal View, in order.
@@ -9551,6 +9758,40 @@ inner: {code: number }): Exit_ {
 
     }
 
+    type Typing__interface = {
+        tag: LiveEvent_Tags.Typing;
+        inner: 
+Readonly<{state: TypingState}>
+    };
+    /**
+     * What became of typing that could not be sent at once.
+     */
+    class Typing_ extends UniffiEnum implements Typing__interface {
+        /**
+         * @private
+         * This field is private and should not be used, use `tag` instead.
+         */
+        readonly [uniffiTypeNameSymbol] = "LiveEvent";
+        readonly tag = LiveEvent_Tags.Typing;
+        readonly inner: 
+Readonly<{state: TypingState}>;
+        constructor(
+inner: {state: TypingState }) {
+            super("LiveEvent", "Typing");
+
+            this.inner = Object.freeze(inner);
+        }
+        static new(
+inner: {state: TypingState }): Typing_ {
+            return new Typing_(inner);
+        }
+
+        static instanceOf(obj: any): obj is Typing_ {
+            return obj.tag === LiveEvent_Tags.Typing;
+        }
+
+    }
+
     function instanceOf(obj: any): obj is LiveEvent {
         return obj[uniffiTypeNameSymbol] === "LiveEvent";
     }
@@ -9560,7 +9801,8 @@ inner: {code: number }): Exit_ {
   State: State_, 
   Size: Size_, 
   Output: Output_, 
-  Exit: Exit_
+  Exit: Exit_, 
+  Typing: Typing_
     });
 
 })();
@@ -9568,7 +9810,7 @@ inner: {code: number }): Exit_ {
  * One event of an open Terminal View, in order.
  */
 export type LiveEvent = InstanceType<
-    typeof LiveEvent['State' | 'Size' | 'Output' | 'Exit']
+    typeof LiveEvent['State' | 'Size' | 'Output' | 'Exit' | 'Typing']
 >;
 
 // FfiConverter for enum LiveEvent
@@ -9581,6 +9823,7 @@ const FfiConverterTypeLiveEvent = (() => {
                 case 2: return new LiveEvent.Size({cols: FfiConverterUInt16.readFromCursor(c), rows: FfiConverterUInt16.readFromCursor(c) });
                 case 3: return new LiveEvent.Output({b64: FfiConverterString.readFromCursor(c) });
                 case 4: return new LiveEvent.Exit({code: FfiConverterInt32.readFromCursor(c) });
+                case 5: return new LiveEvent.Typing({state: FfiConverterTypeTypingState.readFromCursor(c) });
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
             }
         }
@@ -9609,6 +9852,12 @@ const FfiConverterTypeLiveEvent = (() => {
                     c.writeI32(4);
                     const inner = value.inner;
                     FfiConverterInt32.writeIntoCursor(inner.code, c);
+                    return;
+                }
+                case LiveEvent_Tags.Typing: {
+                    c.writeI32(5);
+                    const inner = value.inner;
+                    FfiConverterTypeTypingState.writeIntoCursor(inner.state, c);
                     return;
                 }
                 default:
@@ -9641,6 +9890,12 @@ const FfiConverterTypeLiveEvent = (() => {
                     const inner = value.inner;
                     let size = 4;
                     size += FfiConverterInt32.allocationSize(inner.code);
+                    return size;
+                }
+                case LiveEvent_Tags.Typing: {
+                    const inner = value.inner;
+                    let size = 4;
+                    size += FfiConverterTypeTypingState.allocationSize(inner.state);
                     return size;
                 }
                 default: throw new UniffiInternalError.UnexpectedEnumCase();
@@ -14684,6 +14939,8 @@ export default Object.freeze({
     FfiConverterTypeTerminalRefView,
     FfiConverterTypeTerminalView,
     FfiConverterTypeTier,
+    FfiConverterTypeTypingLost,
+    FfiConverterTypeTypingState,
     FfiConverterTypeUpdateSide,
     FfiConverterTypeUsageRead,
   }

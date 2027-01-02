@@ -71,6 +71,11 @@ impl Letters {
                     st.book.is_for(letter, session);
                 }
                 st.book.landed(letter, false);
+                let state = it.get("state").cloned();
+                let state = state.and_then(|it| serde_json::from_value(it).ok());
+                if let Some(reply) = id(it, "reply").filter(|_| state == Some(SendState::Queued)) {
+                    st.book.waits_there(letter, reply);
+                }
             }
             Ok(it) => {
                 let state = it.get("state").cloned();
@@ -174,7 +179,7 @@ fn look(d: &Arc<Daemon>, hosts: &mut HashMap<String, Asked>) {
     let asks = {
         let st = d.letters.lock();
         let mut asks: BTreeMap<String, Ask> = BTreeMap::new();
-        for (host, mut letters) in st.book.questions() {
+        for (host, mut letters) in st.book.questions(now_ms()) {
             letters.truncate(RECEIPTS_ASKED_MAX);
             let before = hosts.get(&host).map(|it| &it.letters);
             let new = |id: &Uuid| st.book.is_new(id) && before.is_none_or(|it| !it.contains(id));

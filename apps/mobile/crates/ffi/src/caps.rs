@@ -511,6 +511,7 @@ mod tests {
                     handled_completion_id: None,
                     terminal: t,
                     data: String::new(),
+                    typed: None,
                 },
                 ClientMsg::TermResize {
                     terminal: t,

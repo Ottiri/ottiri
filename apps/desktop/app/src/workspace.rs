@@ -15,7 +15,7 @@ use crate::{
         AGENTS, Options, Past, Project as KnownProject, Start, ago, can_skip, millis, not_done,
         now, parameters, reason, unanswered,
     },
-    user_shell_env,
+    typed, user_shell_env,
 };
 use anyhow::{Context, Result};
 use ottiri_hostlink::{
@@ -1432,6 +1432,9 @@ impl App {
         let interrupted = host.is_some_and(|host| host.status.interrupted);
         let session = state.open.get(key).map(|open| &open.session);
         let (text, tone) = match (info, session.and_then(Session::closed)) {
+            _ if session.is_some_and(|it| typed::says(it.status())) => {
+                (session.unwrap().status().to_owned(), Tone::Amber)
+            }
             _ if offline => ("Offline · last output".to_owned(), Tone::Amber),
             _ if !online || interrupted => ("Reconnecting…".to_owned(), Tone::Amber),
             (_, Some(reason)) => (reason.to_owned(), Tone::Amber),
@@ -2336,6 +2339,19 @@ impl App {
             }
             None => Default::default(),
         };
+        // What became of the typing stands there too.
+        let state = self.state.borrow();
+        let open = state.active.as_ref().and_then(|key| state.open.get(key));
+        let typing = open
+            .map(|it| it.session.status())
+            .filter(|it| typed::says(it));
+        let next = match typing.filter(|_| !text.is_empty()) {
+            Some(typed::KEPT) => "Your typing is kept".to_owned(),
+            Some(lost) if next.is_empty() => lost.to_owned(),
+            Some(lost) => format!("{lost} {next}"),
+            None => next,
+        };
+        drop(state);
         self.ui.set_away_moves(text.ends_with('…'));
         self.ui.set_away(text.into());
         self.ui.set_away_next(next.into());

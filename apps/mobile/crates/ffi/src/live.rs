@@ -22,15 +22,20 @@
 //! is merged. When more than [`MAX_QUEUED_OUTPUT`] bytes of output wait (the app stalled),
 //! the queued output is dropped and the view attaches again for a fresh replay.
 //!
+//! **Typing** goes through [`Typing`] (`ottiri_protocol::typing`): while the session is away it is
+//! kept for a few seconds, and sent after the next attach once the Daemon said what has arrived.
+//!
 //! Lock order: this module's state, then the Core's state, then a channel's, then the event
 //! queue.
 
 use crate::channel::{Channel, NotSent, Reply, RequestError, Ticket, Unanswered, REQUEST_TIMEOUT};
+use crate::hosts::now_ms;
 use crate::ring::{lk, Core};
 use crate::LiveListener;
 use base64::Engine;
 use ottiri_protocol::msg::ClientMsg;
 use ottiri_protocol::ring::SignKey;
+use ottiri_protocol::typing::{Arrived, Line, Seen, Step, Stroke, Typing, Why, KEPT_MS};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -81,7 +86,38 @@ pub enum LiveEvent {
     Exit {
         code: i32,
     },
+    /// What became of typing that could not be sent at once.
+    Typing {
+        state: TypingState,
+    },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TypingState {
+    /// It waits for the connection.
+    Kept,
+    Sent,
+    /// It was not sent, or only a `part` of it, and never will be.
+    Lost {
+        why: TypingLost,
+        part: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TypingLost {
+    /// The connection was away too long.
+    TooLong,
+    /// The session was started again.
+    Restarted,
+    /// There is a question that was not there.
+    Asks,
+}
+
+/// How long after an outage the app may still show the view from before it.
+const SETTLE_MS: u64 = 1_500;
+/// Typing after which the Daemon is asked again what has arrived.
+const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a Host offers a Terminal View right now (read under the Core's lock).
 pub(crate) struct LiveTarget {
@@ -95,6 +131,12 @@ pub(crate) struct LiveTarget {
     pub(crate) has_terminal: bool,
     /// The current list shows the Terminal running (no exit code).
     pub(crate) running: bool,
+    /// The Daemon counts what is typed (`term.typed`).
+    pub(crate) counts: bool,
+    /// What the newest list says to somebody who types.
+    pub(crate) seen: Seen,
+    /// The Host's session epoch.
+    pub(crate) epoch: u64,
 }
 
 impl LiveTarget {
@@ -105,6 +147,9 @@ impl LiveTarget {
             listed: false,
             has_terminal: false,
             running: false,
+            counts: false,
+            seen: Seen::default(),
+            epoch: 0,
         }
     }
 }
@@ -154,6 +199,34 @@ struct Slot {
     /// (the attach answer's size and state, output, `term.size`, `term.exit`) reaches the
     /// app only while this is still it.
     session: Option<u64>,
+    typing: Typing<u64>,
+    /// The last time without a session, once the view was attached: since and until when.
+    away: Option<(u64, Option<u64>)>,
+    /// The Host session epoch of the first attach: older observations are of another view.
+    first_epoch: Option<u64>,
+    counts: bool,
+    seen: Seen,
+    /// The Host session whose list `seen` is from.
+    seen_on: Option<u64>,
+    /// The Daemon was asked on this session what has arrived.
+    asking: Option<u64>,
+    /// The app was told that typing is kept.
+    told: bool,
+    /// A thread looks when the time is over.
+    looks: bool,
+}
+
+impl Slot {
+    fn line(&self) -> Line<u64> {
+        let open = match &self.remote {
+            Remote::Attached { ch } if !self.exited => Some(ch.token()),
+            _ => None,
+        };
+        Line {
+            open,
+            away: self.away,
+        }
+    }
 }
 
 struct St {
@@ -167,6 +240,7 @@ enum Ev {
     Size(u16, u16),
     Output(Vec<u8>),
     Exit(i32),
+    Typing(TypingState),
 }
 
 /// An event on its way: its slot, the Host session it came from (session-bound events:
@@ -245,6 +319,15 @@ impl Lives {
             state: None,
             exited: false,
             session: None,
+            typing: Typing::default(),
+            away: None,
+            first_epoch: None,
+            counts: false,
+            seen: Seen::default(),
+            seen_on: None,
+            asking: None,
+            told: false,
+            looks: false,
         });
         if let Some(slot) = st.slot.as_mut() {
             self.set_state(slot, LiveState::Waiting);
@@ -295,8 +378,8 @@ impl Lives {
         q.output -= freed;
     }
 
-    /// Sends `data` as input to slot `id`'s Terminal. False when it is not attached (or the
-    /// agent exited, or the session's queue is full).
+    /// Types `data` into slot `id`'s Terminal: now, or when the session is back within a few
+    /// seconds. False when neither is possible (the agent exited, the session's queue is full).
     pub(crate) fn input(
         &self,
         id: u64,
@@ -304,8 +387,8 @@ impl Lives {
         observed_completion_id: Option<String>,
         epoch: u64,
     ) -> bool {
-        let st = lk(&self.inner.st);
-        let Some(slot) = st.slot.as_ref().filter(|s| s.id == id) else {
+        let mut st = lk(&self.inner.st);
+        let Some(slot) = st.slot.as_mut().filter(|s| s.id == id) else {
             return false;
         };
         if slot.exited {
@@ -326,29 +409,210 @@ impl Lives {
         let Some(host) = core_st.hosts.get(&slot.host) else {
             return false;
         };
-        if !crate::request::fence_terminal(host, epoch, &slot.terminal.to_string())
-            .is_ok_and(|t| t.exit_code.is_none())
-        {
+        // What the app saw last can be of the session before, when that one just ended.
+        let just = slot
+            .away
+            .is_some_and(|(_, back)| back.is_none_or(|back| now_ms() <= back + SETTLE_MS));
+        let first = slot.first_epoch.filter(|_| just).unwrap_or(host.epoch());
+        if !(first..=host.epoch()).contains(&epoch) {
             return false;
         }
-        let handled_completion_id = crate::attention::observed(host, &observed_completion_id);
-        if !host.channel().is_some_and(|c| {
-            slot.remote
-                .channel()
-                .is_some_and(|ch| c.token() == ch.token())
-        }) {
+        let terminal = slot.terminal.to_string();
+        if let Some(list) = host.current_terminals() {
+            let t = list.iter().find(|t| t.id == terminal);
+            if t.is_none_or(|t| t.exit_code.is_some()) {
+                return false;
+            }
+        }
+        let handled = crate::attention::observed(host, &observed_completion_id);
+        let seen = host.seen(&slot.terminal);
+        drop(core_st);
+        self.types(slot, data, handled, seen)
+    }
+
+    fn types(&self, slot: &mut Slot, data: String, handled: Option<Uuid>, seen: Seen) -> bool {
+        let line = slot.line();
+        let waits = slot.state == Some(LiveState::Waiting);
+        let away = waits && slot.away.is_some_and(|it| it.1.is_none());
+        if line.open.is_none() && !away {
             return false;
         }
-        send_input(slot, data, handled_completion_id)
+        let pieces = std::iter::once(data.as_str());
+        slot.typing.add(pieces, now_ms(), seen, line) && self.go(slot, handled)
+    }
+
+    /// Does with what was typed what can be done now. `false`: it was not taken.
+    fn go(&self, slot: &mut Slot, handled: Option<Uuid>) -> bool {
+        loop {
+            let line = slot.line();
+            match slot.typing.step(now_ms(), line) {
+                Step::Nothing => {
+                    if std::mem::take(&mut slot.told) {
+                        self.push(slot.id, None, Ev::Typing(TypingState::Sent));
+                    }
+                    return true;
+                }
+                Step::Wait => break,
+                Step::Ask(on) => match self.ask(slot, on) {
+                    Some(step) => {
+                        if let Step::Lost(why, part) = step {
+                            self.lost(slot, why, part);
+                            return false;
+                        }
+                    }
+                    None => break,
+                },
+                Step::Send(on, piece) => {
+                    let Remote::Attached { ch } = &slot.remote else {
+                        break;
+                    };
+                    let writer = slot.typing.writer;
+                    let sent = ch.send(&ClientMsg::TermInput {
+                        terminal: slot.terminal,
+                        data: piece.text,
+                        handled_completion_id: handled,
+                        typed: Some(Stroke { writer, n: piece.n }),
+                    });
+                    slot.typing.sent(on);
+                    match sent {
+                        Ok(()) => {}
+                        // Its end is on the way here.
+                        Err(NotSent::Closed | NotSent::WriteFailed) => {
+                            slot.typing.came_back(piece.n, true);
+                            break;
+                        }
+                        Err(_) => {
+                            slot.typing.forget();
+                            if slot.told {
+                                self.lost(slot, Why::TooLong, false);
+                            }
+                            return false;
+                        }
+                    }
+                }
+                Step::Lost(why, part) => self.lost(slot, why, part),
+            }
+        }
+        if slot.typing.holds() && slot.line().open.is_none() {
+            if !std::mem::replace(&mut slot.told, true) {
+                self.push(slot.id, None, Ev::Typing(TypingState::Kept));
+            }
+            self.look(slot);
+        }
+        true
+    }
+
+    fn lost(&self, slot: &mut Slot, why: Why, part: bool) {
+        slot.told = false;
+        let why = match why {
+            Why::TooLong => TypingLost::TooLong,
+            Why::OtherRun => TypingLost::Restarted,
+            Why::Asks => TypingLost::Asks,
+        };
+        self.push(slot.id, None, Ev::Typing(TypingState::Lost { why, part }));
+    }
+
+    /// Asks the Daemon what has arrived; an older one cannot tell, and its new list has to do.
+    fn ask(&self, slot: &mut Slot, on: u64) -> Option<Step<u64>> {
+        if !slot.counts {
+            let (seen, line) = (slot.seen, slot.line());
+            let listed = slot.seen_on == Some(on);
+            return listed.then(|| slot.typing.answer(now_ms(), on, None, seen, line));
+        }
+        let Remote::Attached { ch } = &slot.remote else {
+            return None;
+        };
+        if slot.asking == Some(on) {
+            return None;
+        }
+        let (weak, id) = (Arc::downgrade(&self.inner), slot.id);
+        let writer = slot.typing.writer;
+        let question = ClientMsg::TermTyped {
+            terminal: slot.terminal,
+            writer,
+        };
+        let asked = ch.request_then(&question, ASK_TIMEOUT, move |reply| {
+            if let Some(inner) = weak.upgrade() {
+                Lives { inner }.arrived(id, on, reply);
+            }
+        });
+        if asked.is_ok() {
+            slot.asking = Some(on);
+        }
+        None
+    }
+
+    fn arrived(&self, id: u64, on: u64, reply: Result<Reply, RequestError>) {
+        let mut st = lk(&self.inner.st);
+        let Some(slot) = st.slot.as_mut().filter(|s| s.id == id) else {
+            return;
+        };
+        if slot.asking != Some(on) {
+            return;
+        }
+        slot.asking = None;
+        let answer = match reply {
+            Ok(Ok(it)) => serde_json::from_value::<Arrived>(it).ok(),
+            Ok(Err(_)) => None,
+            // On another session it is asked again, and on this one too.
+            Err(_) => {
+                self.go(slot, None);
+                return;
+            }
+        };
+        let (last, seen) = answer.map(|it| (it.last, it.seen)).unzip();
+        let (seen, line) = (seen.unwrap_or(slot.seen), slot.line());
+        match slot.typing.answer(now_ms(), on, last, seen, line) {
+            Step::Lost(why, part) => self.lost(slot, why, part),
+            // What it says to send is still the next step.
+            _ => {
+                self.go(slot, None);
+            }
+        }
+    }
+
+    /// Looks again when what is kept is too old.
+    fn look(&self, slot: &mut Slot) {
+        let Some((since, None)) = slot.away else {
+            return;
+        };
+        if slot.looks {
+            return;
+        }
+        let (weak, id) = (Arc::downgrade(&self.inner), slot.id);
+        let wait = (since + KEPT_MS + 20).saturating_sub(now_ms());
+        let looks = std::thread::Builder::new()
+            .name("ottiri-ffi-typing".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let lives = Lives { inner };
+                let mut st = lk(&lives.inner.st);
+                if let Some(slot) = st.slot.as_mut().filter(|s| s.id == id) {
+                    slot.looks = false;
+                    lives.go(slot, None);
+                }
+            });
+        slot.looks = looks.is_ok();
     }
 
     #[cfg(test)]
     fn input_for_test(&self, id: u64, data: String) -> bool {
-        let st = lk(&self.inner.st);
-        st.slot
-            .as_ref()
-            .filter(|s| s.id == id && !s.exited)
-            .is_some_and(|s| send_input(s, data, None))
+        let mut st = lk(&self.inner.st);
+        let slot = st.slot.as_mut().filter(|s| s.id == id && !s.exited);
+        slot.is_some_and(|s| {
+            self.types(
+                s,
+                data,
+                None,
+                Seen {
+                    run: Some(1),
+                    asks: None,
+                },
+            )
+        })
     }
 
     /// The phone's fit for slot `id` (clamped); sent now when attached, and after every
@@ -385,6 +649,11 @@ impl Lives {
             self.set_state(slot, LiveState::Gone);
             return;
         }
+        slot.counts = t.counts;
+        if t.channel.is_some() {
+            slot.first_epoch.get_or_insert(t.epoch);
+        }
+        Self::note(slot, &t);
         let Some(ch) = t.channel else {
             self.set_state(slot, LiveState::Waiting);
             return;
@@ -396,6 +665,14 @@ impl Lives {
         let seq = st.next_seq;
         st.next_seq += 1;
         self.attach(st.slot.as_mut().expect("the slot"), ch, seq);
+    }
+
+    /// What a new list says to somebody who types.
+    fn note(slot: &mut Slot, t: &LiveTarget) {
+        if t.listed {
+            slot.seen = t.seen;
+            slot.seen_on = t.channel.as_ref().map(Channel::token);
+        }
     }
 
     /// Sends `term.attach` (and the phone's size right behind it) on `ch`.
@@ -471,6 +748,10 @@ impl Lives {
                     self.push(slot.id, Some(token), Ev::Size(cols, rows));
                 }
                 self.set_state_from(slot, LiveState::Live, token);
+                if let Some((_, back @ None)) = &mut slot.away {
+                    *back = Some(now_ms());
+                }
+                self.go(slot, None);
             }
             Ok(Err(reason)) => {
                 let state = if reason.starts_with("unknown terminal") {
@@ -545,6 +826,10 @@ impl Lives {
         {
             ticket.cancel();
         }
+        if slot.state == Some(LiveState::Live) {
+            slot.away = Some((now_ms(), None));
+        }
+        slot.asking = None;
         // Nothing of the ended session reaches the app any more: the next one replays.
         if slot.session == Some(token) {
             slot.session = None;
@@ -580,6 +865,7 @@ impl Lives {
         else {
             return;
         };
+        Self::note(slot, &t);
         if !t.has_terminal && slot.state != Some(LiveState::Gone) {
             if let Remote::Attaching { ticket, .. } =
                 std::mem::replace(&mut slot.remote, Remote::Idle)
@@ -587,6 +873,10 @@ impl Lives {
                 ticket.cancel();
             }
             self.set_state(slot, LiveState::Gone);
+            if slot.typing.holds() {
+                slot.typing.forget();
+                self.lost(slot, Why::TooLong, false);
+            }
         } else if t.has_terminal && slot.state == Some(LiveState::Gone) {
             self.start(&mut st, t);
         } else if t.has_terminal
@@ -605,6 +895,8 @@ impl Lives {
                 }
                 _ => self.start(&mut st, t),
             }
+        } else if slot.typing.holds() {
+            self.go(slot, None);
         }
     }
 
@@ -779,19 +1071,6 @@ fn size_of(v: &Value) -> Option<(u16, u16)> {
     Some((n("cols")?, n("rows")?))
 }
 
-fn send_input(slot: &Slot, data: String, handled_completion_id: Option<Uuid>) -> bool {
-    match &slot.remote {
-        Remote::Attached { ch } => ch
-            .send(&ClientMsg::TermInput {
-                terminal: slot.terminal,
-                data,
-                handled_completion_id,
-            })
-            .is_ok(),
-        _ => false,
-    }
-}
-
 fn target(core: &Core, host: &SignKey, terminal: &Uuid) -> LiveTarget {
     let st = core.st();
     match st.hosts.get(host) {
@@ -805,6 +1084,9 @@ fn target(core: &Core, host: &SignKey, terminal: &Uuid) -> LiveTarget {
                 running: h
                     .current_terminal(&terminal.to_string())
                     .is_some_and(|v| v.exit_code.is_none()),
+                counts: h.counts_typing(),
+                seen: h.seen(terminal),
+                epoch: h.epoch(),
             }
         }
         None => LiveTarget::none(),
@@ -863,6 +1145,7 @@ fn dispatch(inner: Weak<Inner>) {
                 b64: base64::engine::general_purpose::STANDARD.encode(b),
             },
             Ev::Exit(code) => LiveEvent::Exit { code },
+            Ev::Typing(state) => LiveEvent::Typing { state },
         };
         if l.on_event(event).is_err() {
             if let Some(i) = inner.upgrade() {
@@ -997,6 +1280,7 @@ mod tests {
             listed: true,
             has_terminal: true,
             running: true,
+            ..LiveTarget::none()
         }
     }
 
@@ -1266,6 +1550,146 @@ mod tests {
         lives.listed_with(key(), Uuid::nil(), ready(&ch, true));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(attaches(), 2);
+    }
+
+    /// What is typed while the connection is away for a moment goes out after the Daemon said
+    /// what it has, and into the same run only.
+    #[test]
+    fn typing_survives_a_short_time_without_a_connection() {
+        let seen = |run| Seen {
+            run: Some(run),
+            asks: None,
+        };
+        let attached = |w: &Wire, ch: &Channel, id| {
+            wait("attach", || w.types().contains(&"term.attach".into()));
+            answer(w, ch, id, json!({"exitCode": null, "cols": 80, "rows": 24}));
+        };
+        let types = |lives: &Lives, text: &str| {
+            let mut st = lk(&lives.inner.st);
+            let slot = st.slot.as_mut().unwrap();
+            lives.types(slot, text.into(), None, seen(1))
+        };
+        let said = |rec: &Rec| {
+            let events = lk(&rec.events);
+            let last = events.iter().rev().find_map(|e| match e {
+                LiveEvent::Typing { state } => Some(*state),
+                _ => None,
+            });
+            last
+        };
+        for (run, arrives) in [(1, true), (2, false)] {
+            let lives = Lives::new(Weak::new());
+            let rec = Arc::new(Rec::default());
+            let (ch, w) = chan();
+            open(&lives, &rec, &ch, true);
+            lk(&lives.inner.st).slot.as_mut().unwrap().counts = true;
+            attached(&w, &ch, 1);
+            // The second one never got there.
+            assert!(types(&lives, "a") && types(&lives, "b"));
+            lives.session_ended(key(), ch.token());
+            assert!(types(&lives, "c") && types(&lives, "d"));
+            wait("kept", || said(&rec) == Some(TypingState::Kept));
+            let (ch, w) = chan();
+            {
+                let mut st = lk(&lives.inner.st);
+                let target = LiveTarget {
+                    counts: true,
+                    ..ready(&ch, true)
+                };
+                lives.start(&mut st, target);
+            }
+            attached(&w, &ch, 1);
+            wait("the question", || w.types().contains(&"term.typed".into()));
+            assert!(
+                !w.types().contains(&"term.input".into()),
+                "before the answer"
+            );
+            let arrived = Arrived {
+                last: 1,
+                seen: seen(run),
+            };
+            answer(&w, &ch, 2, serde_json::to_value(arrived).unwrap());
+            let end = match arrives {
+                true => TypingState::Sent,
+                false => TypingState::Lost {
+                    why: TypingLost::Restarted,
+                    part: false,
+                },
+            };
+            wait("its end", || said(&rec) == Some(end));
+            let typed = || {
+                let frames = w.frames().into_iter().filter(|f| f["t"] == "term.input");
+                frames.map(|f| f["data"].clone()).collect::<Vec<_>>()
+            };
+            if arrives {
+                wait("what was typed", || typed().len() == 3);
+                assert_eq!(typed(), ["b", "c", "d"]);
+            }
+            // The next key is typed on the new screen.
+            assert!(lives.input_for_test(1, "e".into()));
+            if !arrives {
+                // It was told of a loss: what is there now is asked before anything goes out.
+                let asks = || w.types().iter().filter(|t| *t == "term.typed").count();
+                wait("the next question", || asks() == 2);
+                let now = Arrived {
+                    last: 1,
+                    seen: seen(1),
+                };
+                answer(&w, &ch, 3, serde_json::to_value(now).unwrap());
+            }
+            wait("the next key", || typed().last() == Some(&json!("e")));
+            assert_eq!(typed().len(), if arrives { 4 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn typing_in_a_long_time_without_a_connection_is_never_sent() {
+        let lives = Lives::new(Weak::new());
+        let rec = Arc::new(Rec::default());
+        let (ch, w) = chan();
+        let id = open(&lives, &rec, &ch, true);
+        wait("attach", || w.types().contains(&"term.attach".into()));
+        answer(
+            &w,
+            &ch,
+            1,
+            json!({"exitCode": null, "cols": 80, "rows": 24}),
+        );
+        lives.session_ended(key(), ch.token());
+        assert!(lives.input_for_test(id, "late".into()));
+        // As if that was long ago.
+        let long = now_ms() - KEPT_MS - 1;
+        {
+            let mut st = lk(&lives.inner.st);
+            let slot = st.slot.as_mut().unwrap();
+            slot.away = Some((long, None));
+            lives.go(slot, None);
+        }
+        let lost = LiveEvent::Typing {
+            state: TypingState::Lost {
+                why: TypingLost::TooLong,
+                part: false,
+            },
+        };
+        wait("told", || lk(&rec.events).contains(&lost));
+        assert!(!lives.input_for_test(id, "later".into()), "not kept either");
+        let (ch, w) = chan();
+        lives.start(&mut lk(&lives.inner.st), ready(&ch, true));
+        wait("attach", || w.types().contains(&"term.attach".into()));
+        answer(
+            &w,
+            &ch,
+            1,
+            json!({"exitCode": null, "cols": 80, "rows": 24}),
+        );
+        wait("back", || rec.states().last() == Some(&LiveState::Live));
+        assert!(lives.input_for_test(id, "now".into()));
+        wait("the next key", || w.types().contains(&"term.input".into()));
+        let frames = w.frames().into_iter().filter(|f| f["t"] == "term.input");
+        assert_eq!(
+            frames.map(|f| f["data"].clone()).collect::<Vec<_>>(),
+            ["now"]
+        );
     }
 
     #[test]

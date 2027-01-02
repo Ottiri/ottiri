@@ -4,7 +4,8 @@ import { AppState } from 'react-native';
 import { useRing } from '../ring/context';
 import { useAppLock } from '../security/AppLockProvider';
 
-/** Capture the rendered observation, then validate its route/session at the actual action. */
+/** Capture the rendered observation, then validate its route/session at the actual action. Typing
+ *  also waits for a computer that is away (`typing`), or that is just back (`keeping`). */
 export function useTerminalAction(hostKey: string, id: string) {
   const { client, snapshot } = useRing();
   const { isLocked } = useAppLock();
@@ -19,14 +20,15 @@ export function useTerminalAction(hostKey: string, id: string) {
   currentIdentity.current = identity;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  return () => {
-    if (currentIdentity.current !== identity || !mounted.current || isLocked() || AppState.currentState !== 'active' || !navigation.isFocused()) return undefined;
+  return (when?: 'typing' | 'keeping') => {
+    if ((!when && currentIdentity.current !== identity) || !mounted.current || isLocked() || AppState.currentState !== 'active' || !navigation.isFocused()) return undefined;
     const now = client.snapshot();
     if (now.ringId !== ringId) return undefined;
     const current = now.hosts.find((h) => h.member.signKey === hostKey);
     const t = current?.terminals.find((t) => t.id === id);
-    if (!current || current.member.role !== 'daemon' || current.session.kind !== 'ready' || current.stale
-      || epoch === undefined || current.sessionEpoch !== epoch || !t || t.exitCode !== undefined) return undefined;
+    if (!current || current.member.role !== 'daemon' || epoch === undefined || !t || t.exitCode !== undefined) return undefined;
+    if (when === 'keeping' || (when && current.session.kind !== 'ready')) return { sessionEpoch: epoch, handledCompletionId: undefined };
+    if (currentIdentity.current !== identity || current.session.kind !== 'ready' || current.stale || current.sessionEpoch !== epoch) return undefined;
     return { sessionEpoch: epoch, handledCompletionId: current.features?.completionAttention ? completionId : undefined };
   };
 }

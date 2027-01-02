@@ -149,7 +149,8 @@ fn pairing_open_over_the_relays_limit_is_rate_limited() {
 #[test]
 fn expired_offer_is_refused() {
     let relay = Workerd::start();
-    let a = Computer::with(&relay, |c| c.pair_ttl = Duration::from_secs(4));
+    // The same time limits the creation of the Ring.
+    let a = Computer::with(&relay, |c| c.pair_ttl = Duration::from_secs(8));
     a.create();
     let (offer, ev) = a.offer();
     wait_until("the desktop gave up", T, || {

@@ -26,6 +26,8 @@ import {
   Link_Tags,
   LiveEvent_Tags,
   LiveState_Tags,
+  TypingLost,
+  TypingState_Tags,
   PresenceView_Tags,
   PushHostState_Tags,
   PutOutcome_Tags,
@@ -69,6 +71,7 @@ import {
   type Link as FfiLink,
   type LiveEvent as FfiLiveEvent,
   type LiveState as FfiLiveState,
+  type TypingState as FfiTypingState,
   type MemberView,
   type PastSessionsPageView,
   type PresenceView,
@@ -117,6 +120,7 @@ import {
   type Link,
   type LiveEvent,
   type LiveState,
+  type TypingState,
   type LiveTerminal,
   type Member,
   type NameCheck,
@@ -776,6 +780,19 @@ function liveState(s: FfiLiveState): LiveState {
   }
 }
 
+function typingState(s: FfiTypingState): TypingState {
+  switch (s.tag) {
+    case TypingState_Tags.Kept:
+      return { kind: 'kept' };
+    case TypingState_Tags.Sent:
+      return { kind: 'sent' };
+    default: {
+      const { why, part } = s.inner;
+      return { kind: 'lost', why: why === TypingLost.Asks ? 'asks' : why === TypingLost.Restarted ? 'restarted' : 'too-long', part };
+    }
+  }
+}
+
 export function liveEvent(e: FfiLiveEvent): LiveEvent {
   switch (e.tag) {
     case LiveEvent_Tags.Size:
@@ -784,6 +801,8 @@ export function liveEvent(e: FfiLiveEvent): LiveEvent {
       return { kind: 'output', b64: e.inner.b64 };
     case LiveEvent_Tags.Exit:
       return { kind: 'exit', code: e.inner.code };
+    case LiveEvent_Tags.Typing:
+      return { kind: 'typing', state: typingState(e.inner.state) };
     default:
       return { kind: 'state', state: liveState(e.inner.state) };
   }

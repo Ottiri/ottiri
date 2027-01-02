@@ -891,6 +891,7 @@ impl Conn {
                 terminal,
                 data,
                 handled_completion_id,
+                typed,
             } => {
                 self.touched.insert(terminal);
                 // Not under the registry lock: input is the hot path. Input that reaches a
@@ -910,13 +911,25 @@ impl Conn {
                     let observed = offered(&d.cfg, ottiri_protocol::cap::TERM_COMPLETION_ATTENTION)
                         .then_some(handled_completion_id)
                         .flatten();
-                    let written = t.write_input(&d, self.id, data, mobile, may_answer, observed);
+                    let typed = typed.filter(|_| offered(&d.cfg, ottiri_protocol::cap::TYPED));
+                    let written =
+                        t.write_input(&d, self.id, data, mobile, may_answer, observed, typed);
                     // Typing can hand the size to this connection; persist it like a resize.
                     if written? {
                         t.schedule_persist(&d);
                     }
                     Ok(Value::Null)
                 });
+                reply(&self.ob, id, r);
+            }
+            ClientMsg::TermTyped { terminal, writer } => {
+                let r = if offered(&d.cfg, ottiri_protocol::cap::TYPED) {
+                    self.terminal(&terminal).and_then(|t| {
+                        serde_json::to_value(t.arrived(writer, self.id)).map_err(|e| e.to_string())
+                    })
+                } else {
+                    Err("term.typed unsupported".into())
+                };
                 reply(&self.ob, id, r);
             }
             ClientMsg::TermInputHandled {

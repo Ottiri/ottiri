@@ -12,7 +12,7 @@ import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { LiveEvent } from '../ring/types';
 import * as appLock from '../security/AppLockProvider';
 import type { HostMsg } from '../terminal/bridge';
-import { useLiveTerminal, type LiveView } from '../terminal/useLiveTerminal';
+import { KEPT_MS, useLiveTerminal, type LiveView } from '../terminal/useLiveTerminal';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
 
 /** The page as the phone sees it: its size, what it got, and what it has said but nobody read. */
@@ -31,6 +31,8 @@ class World {
   shown = true;
   state = 'waiting';
   exited = false;
+  /** The connection is away, and not for long yet: typing and measurements still count. */
+  brief = false;
   /** Counts whatever makes an older measurement worthless. */
   gate = 0;
   measured = new Map<number, number>();
@@ -120,7 +122,7 @@ class World {
 
 const step = fc.oneof(
   { weight: 3, arbitrary: fc.constantFrom('ready', 'read', 'read', 'type') },
-  { weight: 3, arbitrary: fc.constantFrom('live', 'waiting', 'output', 'exit', 'refused') },
+  { weight: 3, arbitrary: fc.constantFrom('live', 'waiting', 'too long', 'output', 'exit', 'refused') },
   { weight: 2, arbitrary: fc.constantFrom('bigger', 'smaller', 'keep', 'type old') },
   { weight: 2, arbitrary: fc.constantFrom('lock', 'unlock', 'reload', 'leave', 'back', 'old page', 'old connection') },
 );
@@ -153,19 +155,30 @@ function run(w: World, s: string, early: boolean) {
       if (!w.shown) return;
       w.state = 'live';
       w.exited = false;
+      w.brief = false;
       event({ kind: 'state', state: { kind: 'live' } });
       break;
     case 'waiting':
     case 'refused':
       if (!w.shown) return;
       // A connection that never came up takes no input by itself: the phone's core refuses it.
-      if (w.state !== 'waiting' || s === 'refused') w.callOff(w.state === 'live' && !w.exited);
+      if (s === 'waiting' && w.state === 'live' && !w.exited) w.brief = true;
+      else if (w.state !== 'waiting' || s === 'refused') {
+        w.callOff(w.brief || (w.state === 'live' && !w.exited));
+        w.brief = false;
+      }
       w.state = s;
       event({ kind: 'state', state: s === 'waiting' ? { kind: 'waiting' } : { kind: 'refused', reason: 'no' } });
+      break;
+    case 'too long':
+      jest.advanceTimersByTime(KEPT_MS);
+      if (w.brief) w.callOff();
+      w.brief = false;
       break;
     case 'exit':
       if (!w.shown) return;
       w.callOff();
+      w.brief = false;
       w.exited = true;
       event({ kind: 'exit', code: 0 });
       break;
@@ -197,6 +210,7 @@ function run(w: World, s: string, early: boolean) {
     case 'leave':
       if (!w.shown) return;
       w.callOff();
+      w.brief = false;
       w.shown = false;
       router.push('/other');
       break;
@@ -237,8 +251,9 @@ function check(w: World, s: string, resizes: number) {
 /** Orders that chance alone seldom makes. */
 const story = fc.constantFrom(
   ['ready', 'read', 'live', 'lock', 'unlock', 'type'],
-  ['ready', 'read', 'live', 'waiting', 'live', 'type'],
-  ['live', 'keep', 'waiting', 'live', 'read', 'read', 'type old'],
+  ['ready', 'read', 'live', 'waiting', 'too long', 'live', 'type'],
+  ['ready', 'read', 'live', 'keep', 'waiting', 'type old', 'bigger', 'read', 'live', 'type old'],
+  ['live', 'keep', 'waiting', 'too long', 'live', 'read', 'read', 'type old'],
 );
 const orders = fc.array(fc.oneof({ weight: 12, arbitrary: step.map((s) => [s]) }, { weight: 1, arbitrary: story }), { size: 'max', maxLength: 24 }).map((all) => all.flat());
 
@@ -250,6 +265,7 @@ const orders = fc.array(fc.oneof({ weight: 12, arbitrary: step.map((s) => [s]) }
 const settles = (lists: fc.Arbitrary<string[]>, early: boolean) =>
   fc.assert(
     fc.asyncProperty(lists, async (list) => {
+      jest.useFakeTimers();
       const w = new World();
       try {
         const type = (view: LiveView, may: boolean | null) => {
@@ -260,6 +276,7 @@ const settles = (lists: fc.Arbitrary<string[]>, early: boolean) =>
             ok = view.send('x');
           });
           expect(w.calls('input').length - n).toBe(ok ? 1 : 0);
+          if (w.brief && view === w.view && !measuring && !w.locked) expect(ok).toBe(true);
           if (may === false || measuring || !w.shown || w.locked || w.exited) expect(ok).toBe(false);
           return ok;
         };
@@ -290,6 +307,7 @@ const settles = (lists: fc.Arbitrary<string[]>, early: boolean) =>
         expect(w.page.got.slice(from + 1).filter((m) => m.t === 'size' || m.t === 'out')).toEqual(w.sent);
       } finally {
         screen.unmount();
+        jest.useRealTimers();
         jest.restoreAllMocks();
       }
     }),

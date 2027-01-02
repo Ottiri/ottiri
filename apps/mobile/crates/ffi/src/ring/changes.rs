@@ -887,12 +887,29 @@ impl Core {
                 let kick = core.removal_loop(gen);
                 // Released before the Connector dials again: its next refusal checks anew.
                 core.checking_removal.store(false, Ordering::Release);
-                if let Some(c) = kick {
-                    c.kick();
+                match kick {
+                    Some(c) => c.kick(),
+                    // The Relay can have said it while this check ended.
+                    None => core.check_if_removed(gen),
                 }
             });
         if spawned.is_err() {
             self.checking_removal.store(false, Ordering::Release);
+        }
+    }
+
+    /// [`Self::check_removal`], if the Relay closed the connection `gen` as removed and that is
+    /// still to be decided.
+    pub(super) fn check_if_removed(self: &Arc<Self>, gen: u64) {
+        let open = {
+            let st = self.st();
+            st.live.as_ref().is_some_and(|l| l.gen == gen)
+                && matches!(st.link, Link::Removed { .. })
+                && st.device.is_some()
+                && st.chain.is_some()
+        };
+        if open {
+            self.check_removal(gen);
         }
     }
 

@@ -99,6 +99,21 @@ impl Host {
         }
     }
 
+    /// What a person who types in `terminal` has before them, as the newest list says.
+    pub(crate) fn seen(&self, terminal: &uuid::Uuid) -> ottiri_protocol::typing::Seen {
+        self.said.typing.get(terminal).copied().unwrap_or_default()
+    }
+
+    /// The Daemon of the current (or last) session counts what is typed.
+    pub(crate) fn counts_typing(&self) -> bool {
+        let it = self.daemon.as_ref();
+        it.is_some_and(|d| {
+            d.capabilities
+                .iter()
+                .any(|c| c == ottiri_protocol::cap::TYPED)
+        })
+    }
+
     /// The push registration's state ([`crate::push::register_host`]).
     pub(crate) fn set_push(&mut self, s: PushHostState) {
         self.push = s;

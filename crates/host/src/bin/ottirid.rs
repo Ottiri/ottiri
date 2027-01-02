@@ -428,6 +428,12 @@ fn start(root: PathBuf, user: bool, original: OriginalEnvironment) -> i32 {
     let setting = local_feed.as_ref().and_then(|value| value.to_str());
     ottiri_pair::feed::restrict(setting.map(str::to_owned), local_relay.is_some());
     ottiri_platform::process::many_files();
+    let home = original
+        .iter()
+        .find(|(name, _)| name == ottiri_platform::HOME);
+    if let Some((_, Some(home))) = home {
+        ottiri_pair::app::of_user(home.into());
+    }
     let prepared = match ottiri_profile::prepare(&root) {
         Ok(profile) => profile,
         Err(error) => {

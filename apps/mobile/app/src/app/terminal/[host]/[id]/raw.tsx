@@ -115,7 +115,7 @@ function TerminalView({ hostKey, id }: { hostKey: string; id: string }) {
   };
   const acknowledge = useAcknowledgeInsertion(hostKey, id);
   const onNativeChange = useNativeInsertion(draft, compose, setDraft, () => { if (live.state.kind === 'live' && live.exitCode === null) acknowledge(); });
-  const off = live.state.kind !== 'live' || live.measuring || live.exitCode !== null || appLock.locked;
+  const off = (live.state.kind !== 'live' && !live.keeping) || live.measuring || live.exitCode !== null || appLock.locked;
   // Under the App lock's cover nothing is typed: the field lets go of the keyboard.
   useEffect(() => {
     if (appLock.locked) {
@@ -220,7 +220,11 @@ function TerminalView({ hostKey, id }: { hostKey: string; id: string }) {
             ) : null}
             <TerminalDisplayPanel />
           </View>
-          {live.notConnected ? (
+          {live.typed?.kind === 'lost' ? (
+            <Text testID="terminal-typing-lost" style={styles.notice} accessibilityLiveRegion="polite">
+              {strings.terminalView.typingLost(live.typed.why, live.typed.part)}
+            </Text>
+          ) : live.notConnected ? (
             <Text testID="terminal-not-connected" style={styles.notice}>
               {strings.terminalView.notConnected}
             </Text>
@@ -270,10 +274,10 @@ function TerminalView({ hostKey, id }: { hostKey: string; id: string }) {
             </Pressable>
             </> : (
               <DirectKeyboard
-                key={`${snapshot.ringId}/${host?.sessionEpoch}/${live.inputEpoch}/${live.pageKey}`}
+                key={`${snapshot.ringId}/${live.inputEpoch}/${live.pageKey}`}
                 live={live} handle={direct} onFocusChange={setResponder}
                 completion={host?.features?.completionAttention ? t?.completionAttention?.completionId : undefined}
-                enabled={!off && !!found && !host?.stale && host?.session.kind === 'ready' && t?.exitCode === undefined}
+                enabled={!off && !!found && t?.exitCode === undefined}
               />
             )}
             <Pressable testID="terminal-compose-mode" accessibilityRole="button" style={styles.mode}
@@ -308,7 +312,7 @@ function bannerText(live: LiveView): string | null {
   }
   switch (live.state.kind) {
     case 'waiting':
-      return strings.terminalView.waiting;
+      return live.typed?.kind === 'kept' ? strings.terminalView.typingKept : strings.terminalView.waiting;
     case 'unsupported':
       return strings.terminalView.unsupported;
     case 'refused':

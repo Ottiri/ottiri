@@ -113,8 +113,11 @@
   "receiptsAnswer": {
     "receipts": [
       {
+        "back": "not-ready",
+        "held": true,
         "letter": "00000000-0000-0000-0000-00000000000a",
         "needsYou": true,
+        "pending": true,
         "sent": [
           {
             "letter": "00000000-0000-0000-0000-00000000000b"

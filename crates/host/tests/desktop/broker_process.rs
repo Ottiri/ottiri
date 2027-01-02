@@ -229,7 +229,7 @@ fn broker_process() {
                 h.term_input(
                     terminal.unwrap(),
                     command["data"].as_str().unwrap().into(),
-                    None,
+                    None, None,
                     command
                         .get("target")
                         .map(|target| serde_json::from_value(target.clone()).unwrap()),

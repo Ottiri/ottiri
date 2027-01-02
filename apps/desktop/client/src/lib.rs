@@ -406,6 +406,7 @@ impl Writer {
                 terminal: self.terminal,
                 data: data.into(),
                 handled_completion_id: None,
+                typed: None,
             },
             "term.input",
         )

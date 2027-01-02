@@ -114,6 +114,10 @@ struct View {
     fit: Option<u16>,
     want: Vec<LiveEvent>,
     state: Option<LiveState>,
+    /// It was attached, and that connection ended.
+    away: bool,
+    /// Keys that wait for the next one.
+    kept: usize,
 }
 
 impl View {
@@ -147,6 +151,8 @@ proptest! {
             listed: true,
             has_terminal: list.is_none_or(|l| l.is_some()),
             running: list.is_none_or(|l| l == Some(true)),
+            seen: ottiri_protocol::typing::Seen { run: Some(1), asks: None },
+            ..LiveTarget::none()
         };
         // What a new attach must send: the request, and the phone's size right behind it.
         let attaches = |c: &Conn, fit: Option<u16>, before: usize| {
@@ -172,7 +178,7 @@ proptest! {
                 Step::Open => {
                     let seen = Arc::new(Seen::default());
                     let id = lives.open(key(), terminal, seen.clone());
-                    let mut v = View { id, seen, on: None, exited: false, fit: None, want: vec![], state: None };
+                    let mut v = View { id, seen, on: None, exited: false, fit: None, want: vec![], state: None, away: false, kept: 0 };
                     v.state(LiveState::Waiting);
                     if let Some(i) = last {
                         // The detach of the view before goes first.
@@ -196,6 +202,7 @@ proptest! {
                         lives.session_ended(key(), conns[i].ch.token());
                         if let Some(v) = view.as_mut().filter(|v| v.on.is_none_or(|(on, _)| on == i)) {
                             v.on = None;
+                            v.away |= v.state == Some(LiveState::Live);
                             if v.state != Some(LiveState::Gone) { v.state(LiveState::Waiting); }
                         }
                     }
@@ -211,11 +218,19 @@ proptest! {
                 }
                 Step::Attached => if let Some((v, (i, false))) = view.as_mut().and_then(|v| v.on.map(|on| (v, on))) {
                     let id = lk(&conns[i].line.0).iter().filter(|m| m["t"] == json!("term.attach")).filter_map(|m| m["id"].as_u64()).max().unwrap();
+                    let keys = || lk(&conns[i].line.0).iter().filter(|m| m["data"] == json!("kept")).count();
+                    let before = keys();
                     conns[i].ch.complete(id, Outcome::Ok { ok: json!({"exitCode": null, "cols": 100, "rows": 30}) });
                     v.on = Some((i, true));
-                    v.exited = false;
+                    (v.exited, v.away) = (false, false);
                     v.want.push(LiveEvent::Size { cols: 100, rows: 30 });
                     v.state(LiveState::Live);
+                    let kept = std::mem::take(&mut v.kept);
+                    if kept > 0 {
+                        v.want.push(LiveEvent::Typing { state: TypingState::Sent });
+                    }
+                    wait("the keys that waited", || keys() >= before + kept);
+                    prop_assert_eq!(keys(), before + kept);
                 },
                 Step::Output { old } | Step::Exit { old } => {
                     let Some(i) = conns.len().checked_sub(1 + usize::from(old)) else { continue };
@@ -243,6 +258,10 @@ proptest! {
                             // Attached or not: nothing of it is drawn any more.
                             v.on = None;
                             v.state(LiveState::Gone);
+                            if std::mem::take(&mut v.kept) > 0 {
+                                let state = TypingState::Lost { why: TypingLost::TooLong, part: false };
+                                v.want.push(LiveEvent::Typing { state });
+                            }
                         } else if v.state == Some(LiveState::Gone) {
                             attaches(&conns[i], fit, before);
                             v.on = Some((i, false));
@@ -257,7 +276,13 @@ proptest! {
                     lives.resize(v.id, cols, 20);
                     v.fit = Some(cols);
                 },
-                Step::Type => if let Some(v) = view.as_ref() {
+                Step::Type => if let Some(v) = view.as_mut().filter(|v| v.away && !v.exited && v.state == Some(LiveState::Waiting)) {
+                    prop_assert!(lives.input_for_test(v.id, "kept".into()));
+                    if v.kept == 0 {
+                        v.want.push(LiveEvent::Typing { state: TypingState::Kept });
+                    }
+                    v.kept += 1;
+                } else if let Some(v) = view.as_ref() {
                     let ok = matches!(v.on, Some((_, true))) && !v.exited;
                     let before = v.on.map(|(i, _)| quiet(&conns[i]));
                     prop_assert_eq!(lives.input_for_test(v.id, "x".into()), ok);

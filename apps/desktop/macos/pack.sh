@@ -12,7 +12,8 @@ cp "$from/ottiri" "$from/ottirid" "$app/Contents/MacOS/"
 cp "$here/ottiri.icns" "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/" "$here/Info.plist" >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
-sign=(--force --sign "${OTTIRI_SIGN:--}")
+# macOS asks the user for what a program in a terminal wants, but only if the app may ask for it.
+sign=(--force --sign "${OTTIRI_SIGN:--}" --entitlements "$here/ottiri.entitlements")
 [[ -z ${OTTIRI_SIGN:-} ]] || sign+=(--options runtime --timestamp)
 codesign "${sign[@]}" --identifier com.ottiri.desktop.host "$app/Contents/MacOS/ottirid"
 codesign "${sign[@]}" "$app"

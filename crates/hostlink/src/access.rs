@@ -5,6 +5,7 @@ use crate::RightsError;
 use crate::{HostConfig, HostError, HostHandle, HostSnapshot, HostStatus, TermSink, Waiter};
 use ottiri_protocol::agent_control::{RightsChange, TerminalRights};
 use ottiri_protocol::msg::{OpenReply, OpenSpec, TerminalInfo};
+use ottiri_protocol::typing::Stroke;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -78,13 +79,36 @@ impl HostAccess {
         terminal: Uuid,
         data: String,
         observed: Option<Uuid>,
+        typed: Option<Stroke>,
         target: Option<InputTarget>,
     ) -> Result<(), HostError> {
         match self {
             Self::Direct(h) => h
-                .access_term_input(h.direct_viewer(), terminal, data, observed, target)
+                .access_term_input(h.direct_viewer(), terminal, data, observed, typed, target)
                 .map(|_| ()),
-            Self::Broker(h) => h.term_input(terminal, data, observed, target),
+            Self::Broker(h) => h.term_input(terminal, data, observed, typed, target),
+        }
+    }
+    /// [`Self::term_input`] for what a person typed. `refused` hears it also when the window that
+    /// holds the connection refuses it later.
+    pub fn term_typing(
+        &self,
+        terminal: Uuid,
+        data: String,
+        typed: Stroke,
+        target: InputTarget,
+        refused: impl FnOnce(HostError) + Send + 'static,
+    ) {
+        match self {
+            Self::Direct(h) => {
+                let viewer = h.direct_viewer();
+                let sent =
+                    h.access_term_input(viewer, terminal, data, None, Some(typed), Some(target));
+                if let Err(error) = sent {
+                    refused(error);
+                }
+            }
+            Self::Broker(h) => h.term_typing(terminal, data, typed, target, refused),
         }
     }
     pub fn term_resize(&self, terminal: Uuid, cols: u16, rows: u16) -> Result<(), HostError> {
@@ -120,6 +144,18 @@ impl HostAccess {
     /// What the agent offers to call ([`HostHandle::term_commands`]).
     pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
         delegate!(self, term_commands, terminal, w)
+    }
+    /// Counts the connections to the window that owns the connection to this Host. Each owner names
+    /// its own from the start, so an [`InputTarget`] alone can look the same after a change.
+    pub fn owner(&self) -> u64 {
+        match self {
+            Self::Direct(_) => 0,
+            Self::Broker(h) => h.owner(),
+        }
+    }
+    /// How much of it has arrived ([`HostHandle::term_typed`]).
+    pub fn term_typed(&self, terminal: Uuid, writer: Uuid, w: Waiter) {
+        delegate!(self, term_typed, terminal, writer, w)
     }
     /// Choose `option` of the Permission Prompt `prompt` ([`HostHandle::term_answer`]).
     pub fn term_answer(&self, terminal: Uuid, prompt: u64, option: u32, w: Waiter) {

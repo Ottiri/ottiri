@@ -474,6 +474,37 @@ fn a_killed_session_delivers_nothing_queued() {
 }
 
 #[test]
+fn a_reader_that_stood_still_gets_everything_or_the_writer_hears_it() {
+    let r = relay();
+    let ring = TestRing::new(&r.url());
+    let daemon = side_with(&r, &ring, &ring.daemon, Accept::Hold);
+    let mobile = side(&r, &ring, &ring.mobile, false);
+    let mut s = mobile.sessions.open(&ring.daemon.sign_key()).unwrap();
+    // As many keys as somebody types, or an arrow repeats, in some seconds.
+    let keys: Vec<u8> = (0..1_000u32).map(|n| n as u8).collect();
+    for key in &keys {
+        s.write_all(&[*key]).unwrap();
+    }
+    wait_until("the session is there", || {
+        !daemon.accepted.lock().unwrap().is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let mut acc = daemon.accepted.lock().unwrap()[0].try_clone();
+    let mut got = vec![0; keys.len()];
+    acc.read_exact(&mut got).unwrap();
+    assert!(got == keys, "what was typed is not what arrived");
+    // More than it may hold.
+    let much = vec![7; 64 * 1024];
+    for _ in 0..SessionsConfig::new(ring.daemon.clone()).queue_bytes / much.len() + 1 {
+        if s.write_all(&much).is_err() {
+            break;
+        }
+    }
+    assert!(s.wait_closed(WAIT), "the writer writes to nobody");
+    assert!(acc.wait_closed(WAIT));
+}
+
+#[test]
 fn close_is_the_last_message_in_nonce_order() {
     // Writes race a close: the peer sees every message in order and then the close, never
     // a message out of order (which would kill the session instead).
@@ -484,13 +515,7 @@ fn close_is_the_last_message_in_nonce_order() {
         let mobile = side(&r, &ring, &ring.mobile, false);
         let s = mobile.sessions.open(&ring.daemon.sign_key()).unwrap();
         let mut w = s.try_clone();
-        let writer = std::thread::spawn(move || {
-            // Paced: the receiver's queue is bounded (64 messages), and overflowing it kills
-            // the session, which is not what this test is about.
-            while w.write_all(b"spam spam spam").is_ok() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
+        let writer = std::thread::spawn(move || while w.write_all(b"spam spam spam").is_ok() {});
         std::thread::sleep(Duration::from_millis(20));
         s.close("done");
         writer.join().unwrap();

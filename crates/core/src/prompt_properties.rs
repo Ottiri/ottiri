@@ -1150,13 +1150,15 @@ proptest! {
     }
 
     /// Bug: Claude Code's caret on the first letter of its own suggestion made that letter look
-    /// typed, so the input was not empty and a message waited.
+    /// typed, so the input was not empty and a message waited. The same without a caret, in a terminal
+    /// that has no focus.
     #[test]
     fn a_suggestion_is_nobodys_text(
         f in any_framed(HookAgent::Claude),
         words in "[A-Za-z][a-z]{0,8}( [a-z]{1,8}){1,3}",
         typed in 0usize..4,
-        drawn in any::<bool>(),
+        // The terminal's, or its own. Without focus it has none.
+        drawn in prop::option::of(any::<bool>()),
     ) {
         let mut m = f.from.screen();
         let words = start(&words, usize::from(f.from.cols) - 6);
@@ -1165,7 +1167,10 @@ proptest! {
         let (own, rest) = words.split_at(typed);
         draw(&mut m, f.head, &format!("❯\u{a0}{own}\x1b[2m{rest}"));
         caret(&mut m, f.head, 2 + typed);
-        if drawn {
+        if drawn.is_none() {
+            m.feed(b"\x1b[?25l");
+        }
+        if drawn == Some(true) {
             let first = start(rest, 1);
             m.feed(format!("\x1b[?25l\x1b[7m{first}\x1b[0m").as_bytes());
             m.feed(format!("\x1b[{};{}H", f.head + 1, 3 + typed).as_bytes());

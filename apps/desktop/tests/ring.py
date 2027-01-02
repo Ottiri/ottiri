@@ -29,7 +29,7 @@ from endpoint import WINDOWS
 from settings import build, go_back, offer, runs, update
 from window import menu
 from workspace import (fake_ssh, cell, ACCESS, ARTIFACTS, HERE, MAC, SSH, Desk, add_ssh, device_menu, folders, gone, is_picture, links, picture,
-                       repositories, second_host, silent)
+                       keeps, repositories, second_host, silent)
 
 
 WORDS = set((Path(__file__).parents[3]/'crates/protocol/src/ring/device_code/words-v1.txt').read_text().split())
@@ -329,11 +329,13 @@ def hosts(tmp, viewer, daemon, shots):
 
         silent(one, relay.front.pid, work)
         silent(one, two.host_pid(), work, typing=True)
+        keeps(one, relay.front.pid, work)
 
         relay.stop()
         time.sleep(2)
         one.xd('type', '--delay', 8, '--', 'touch must-not-arrive')
         one.xd('key', 'Return')
+        time.sleep(6)
         one.shot('h3-relay-gone')
         relay.start()
         two.submit('echo while-you-were-away')
@@ -1620,6 +1622,7 @@ def day(tmp, viewer, daemon, shots):
         assert one.shell() == shell
         go('riverbank')
         one.submit('typed without a network')
+        time.sleep(6)
         one.shot('d7-no-network')
         relay.start()
         (one.tmp/'cut-tower').unlink()

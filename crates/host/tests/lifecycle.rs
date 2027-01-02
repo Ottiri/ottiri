@@ -302,6 +302,7 @@ fn unresolved_cleanup_does_not_relaunch() {
             handled_completion_id: None,
             terminal: t,
             data: "x".into(),
+            typed: None,
         })
         .unwrap_err();
     assert_eq!(err, "terminal has exited");

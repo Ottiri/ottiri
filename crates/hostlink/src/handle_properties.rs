@@ -640,7 +640,7 @@ proptest! {
             assert!(sh.wait_first_list(gen, T5));
             let try_all = |seen: &[InputTarget]| {
                 for (i, target) in seen.iter().enumerate() {
-                    let sent = h.term_input(t, format!("{i}"), None, Some(*target)).is_ok();
+                    let sent = h.term_input(t, format!("{i}"), None, None, Some(*target)).is_ok();
                     prop_assert_eq!(sent, target.link_generation == gen, "{:?} on {}", target, gen);
                 }
                 Ok(())
@@ -705,7 +705,7 @@ proptest! {
             for (k, of, view) in &views {
                 let same_route = *of == config;
                 let may = up && same_route && proven == Some(*k);
-                prop_assert_eq!(view.term_input(t, "x".into(), None, None).is_ok(), may);
+                prop_assert_eq!(view.term_input(t, "x".into(), None, None, None).is_ok(), may);
                 prop_assert_eq!(view.term_resize(t, 80, 24).is_ok(), may);
                 prop_assert_eq!(view.status().usable(), may);
                 let kick = same_route && proven.is_none_or(|p| p == *k);
@@ -745,7 +745,7 @@ proptest! {
         std::thread::spawn(move || {
             for op in ops {
                 match op {
-                    Quick::Input => h.term_input(t, "x".into(), None, None).unwrap(),
+                    Quick::Input => h.term_input(t, "x".into(), None, None, None).unwrap(),
                     Quick::Resize => h.term_resize(t, 80, 24).unwrap(),
                     Quick::Snapshot => assert!(h.snapshot().status.usable()),
                     Quick::Kick => h.kick(),

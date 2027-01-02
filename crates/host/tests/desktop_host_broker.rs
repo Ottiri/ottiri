@@ -770,6 +770,7 @@ fn direct_and_alias_overlap_with_targets(
                 terminal,
                 "owner-target\n".into(),
                 None,
+                None,
                 Some(target_from(&status)),
             )
             .unwrap();
@@ -781,6 +782,7 @@ fn direct_and_alias_overlap_with_targets(
             .term_input(
                 terminal,
                 "direct-target\n".into(),
+                None,
                 None,
                 Some(target_from(&status)),
             )
@@ -800,6 +802,7 @@ fn direct_and_alias_overlap_with_targets(
             .term_input(
                 terminal,
                 "owner-observer\n".into(),
+                None,
                 None,
                 Some(target_from(&observed)),
             )
@@ -826,14 +829,14 @@ fn direct_and_alias_overlap_with_targets(
     follower.ok(json!({"op":"input","host":alias,"terminal":terminal,"data":"size\n"}));
     follower.text(terminal, "31 91");
     direct
-        .term_input(terminal, "both\n".into(), None, None)
+        .term_input(terminal, "both\n".into(), None, None, None)
         .unwrap();
     follower.text(terminal, "REPLY:both");
     wait("Direct not stolen", || {
         String::from_utf8_lossy(&direct_sink.bytes.lock().unwrap()).contains("REPLY:both")
     });
     direct
-        .term_input(terminal, "size\n".into(), None, None)
+        .term_input(terminal, "size\n".into(), None, None, None)
         .unwrap();
     wait("Direct input restores its actual size", || {
         String::from_utf8_lossy(&direct_sink.bytes.lock().unwrap())
@@ -857,7 +860,7 @@ fn direct_and_alias_overlap_with_targets(
         follower.ok(json!({"op":"detach","host":alias,"terminal":terminal}));
     }
     direct
-        .term_input(terminal, "surviving-direct\n".into(), None, None)
+        .term_input(terminal, "surviving-direct\n".into(), None, None, None)
         .unwrap();
     wait("Direct survives alias detach", || {
         String::from_utf8_lossy(&direct_sink.bytes.lock().unwrap())
@@ -886,6 +889,7 @@ fn direct_and_alias_overlap_with_targets(
                 terminal,
                 "stale-owner-target\n".into(),
                 None,
+                None,
                 Some(old_target)
             )
             .is_err());
@@ -900,6 +904,7 @@ fn direct_and_alias_overlap_with_targets(
             .term_input(
                 terminal,
                 "independent-after-withdrawal\n".into(),
+                None,
                 None,
                 Some(ottiri_hostlink::handle::InputTarget {
                     config_generation: fresh.config_generation,
@@ -1174,10 +1179,10 @@ fn retargeted_configured_representative_attaches_new_canonical_uuid_without_cach
         link_generation: status.link_generation,
     };
     assert!(old_alias
-        .term_input(terminal, "wrong-key\n".into(), None, Some(target))
+        .term_input(terminal, "wrong-key\n".into(), None, None, Some(target))
         .is_err());
     direct2
-        .term_input(terminal, "direct-live\n".into(), None, Some(target))
+        .term_input(terminal, "direct-live\n".into(), None, None, Some(target))
         .unwrap();
     wait("K2 Direct continuity", || {
         String::from_utf8_lossy(&current.bytes.lock().unwrap()).contains("K2:direct-live")
@@ -1185,7 +1190,7 @@ fn retargeted_configured_representative_attaches_new_canonical_uuid_without_cach
     assert!(!String::from_utf8_lossy(&retained.bytes.lock().unwrap()).contains("K2"));
     old_alias.term_detach(terminal).unwrap();
     direct2
-        .term_input(terminal, "after-old-detach\n".into(), None, None)
+        .term_input(terminal, "after-old-detach\n".into(), None, None, None)
         .unwrap();
     follower.text(terminal, "K2:after-old-detach");
     wait(
@@ -1740,14 +1745,14 @@ fn failed_shared_attach_retries_on_live_link(
     let surviving = Arc::new(Output::default());
     reply(|w| other.term_attach(terminal, surviving.clone(), w)).unwrap();
     joiner
-        .term_input(terminal, "both\n".into(), None, None)
+        .term_input(terminal, "both\n".into(), None, None, None)
         .unwrap();
     wait("successful joined viewer output", || {
         String::from_utf8_lossy(&surviving.bytes.lock().unwrap()).contains("RETRY:both")
     });
     joiner.term_detach(terminal).unwrap();
     other
-        .term_input(terminal, "survives\n".into(), None, None)
+        .term_input(terminal, "survives\n".into(), None, None, None)
         .unwrap();
     wait("successful independent viewer survives detach", || {
         String::from_utf8_lossy(&surviving.bytes.lock().unwrap()).contains("RETRY:survives")

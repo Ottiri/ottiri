@@ -167,6 +167,22 @@ impl Computer {
             home,
         }
     }
+    /// Starts this machine's Desktop again on the same home, adjusted by `ring_config`.
+    #[allow(dead_code)]
+    pub(super) fn restart_desktop(
+        &mut self,
+        relay: &Relay,
+        ring_config: impl FnOnce(&mut DesktopRingConfig),
+    ) {
+        self.ring.quit();
+        let mut cfg = DesktopRingConfig::new(self.home.desktop(), "same name".into());
+        cfg.default_relay_url = relay.url();
+        cfg.owner_retry = Duration::from_millis(20);
+        cfg.backoff_unit = Duration::from_millis(10);
+        ring_config(&mut cfg);
+        self.ring = DesktopRing::open(cfg, Arc::new(Quiet));
+        self.ring.attach_manager(&self.manager).unwrap();
+    }
     pub(super) fn companion(&self) -> CompanionClient {
         CompanionClient::for_store(
             self.daemon

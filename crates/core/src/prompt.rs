@@ -2289,7 +2289,8 @@ pub fn composer_images_on(agent: HookAgent, m: &ScreenModel) -> Option<usize> {
 /// - or, Claude Code only, one row of faint text with the visible caret on the input's
 ///   first cell: its prompt suggestion, drawn after the caret (`say only the word four`
 ///   after a turn, live at 60×40); a paste replaces it. A chip or a draft has the caret
-///   after it.
+///   after it. In a terminal without focus there is no caret: then it is any such row
+///   without a chip. What somebody typed or pasted is not faint there either.
 ///
 /// Anything else, faint or not (a faint `[Image #1]` with the caret after it), is something
 /// in it. A reply is typed only into an empty composer. The residual risk: a faint chip
@@ -2305,10 +2306,11 @@ pub fn composer_empty_on(agent: HookAgent, m: &ScreenModel) -> bool {
     if shown.is_empty() || is_composer_placeholder(agent, shown) {
         return true;
     }
-    agent == HookAgent::Claude
-        && !shown.contains('\n')
-        && g.drawn.is_some()
-        && g.drawn == composer_head(agent, &rows, g)
+    let before = match g.drawn {
+        Some(_) => g.drawn == composer_head(agent, &rows, g),
+        None => !CHIPS.iter().any(|chip| shown.contains(chip)),
+    };
+    agent == HookAgent::Claude && !shown.contains('\n') && before
 }
 
 /// What Claude Code prints last when a turn was interrupted: Esc, or the "No" of a permission
@@ -2605,6 +2607,9 @@ fn composer_text_as_is(
 /// The attachment chip both agents put in their composer for an attached image:
 /// `[Image #n]`.
 pub const IMAGE_CHIP: &str = "[Image #";
+
+/// The chips that stand for what somebody put in the input.
+const CHIPS: [&str; 2] = [IMAGE_CHIP, "[Pasted text #"];
 
 /// How many images are attached in `agent`'s chat composer: the [`IMAGE_CHIP`]s in its
 /// input rows. `None` when the screen does not end with the composer, such as while Claude
@@ -3945,6 +3950,10 @@ $ ";
             "two rows"
         );
         assert!(!at_start("commit this"), "typed");
+        // Without focus it draws no caret.
+        let away = |input: &str| claude(&format!("{input}\x1b[?25l"));
+        assert!(away(&dim("commit this")), "a suggestion");
+        assert!(!away(&dim("[Image #1]")) && !away("commit this"));
         assert!(
             !claude("Try \"how does <filepath> work?\""),
             "typed, not faint"

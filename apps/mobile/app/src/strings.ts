@@ -559,6 +559,12 @@ export const strings = {
     gone: 'This Terminal no longer exists.',
     ended: (code: number) => `The agent exited with code ${code}. You can’t send input.`,
     notConnected: 'Not connected to the computer.',
+    typingKept: 'Reconnecting… your typing is kept',
+    typingLost: (why: 'too-long' | 'restarted' | 'asks', part: boolean) => {
+      const what = part ? 'Only a part of what you typed was sent' : 'What you typed was not sent';
+      if (why === 'restarted') return `${what}: the session was started again.`;
+      return why === 'asks' ? `${what}: there is a question now.` : `${what}.`;
+    },
     a11y: 'Agent terminal',
     composePlaceholder: 'Type a message or command',
     send: 'Send',

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { WebViewMessageEvent } from 'react-native-webview';
 import { useRing } from '../ring/context';
 import { useAppLock } from '../security/AppLockProvider';
-import type { LiveEvent, LiveState, LiveTerminal } from '../ring/types';
+import type { LiveEvent, LiveState, LiveTerminal, TypingState } from '../ring/types';
 import { chunk, decodePageMsg, injection, type DisplayOptions, type HistoryAction, type HostMsg, type TerminalHistory } from './bridge';
 
 const noHistory: TerminalHistory = { older: false, newer: false, alternate: false };
@@ -22,6 +22,11 @@ export interface Size {
 
 /** How long the "not connected" notice stays after a key that went nowhere. */
 export const NOTICE_MS = 2000;
+
+/** How long typing is kept while the connection is away (the core decides; `KEPT_MS` there). */
+export const KEPT_MS = 5000;
+/** The list of the computer comes a little after its Terminal. */
+const SETTLE_MS = 1000;
 
 /** What the WebView needs: its ref target. */
 export interface PageRef {
@@ -40,6 +45,10 @@ export interface LiveView {
   history: TerminalHistory;
   display(value: DisplayOptions): void;
   browse(action: HistoryAction): void;
+  /** The connection is away for so short that the keyboard stays and typing is kept. */
+  keeping: boolean;
+  /** What became of typing that could not be sent at once. */
+  typed: Exclude<TypingState, { kind: 'sent' }> | null;
   /** Something was sent while not attached. */
   notConnected: boolean;
   page: React.RefObject<PageRef | null>;
@@ -66,6 +75,8 @@ interface Attachment {
   pendingFit: Size | null;
   sentFit: Size | null;
   exited: boolean;
+  /** Typing is kept now, or was until a moment ago. */
+  keeping: boolean;
 }
 
 /**
@@ -93,6 +104,9 @@ export function useLiveTerminal(
   const [fit, setFit] = useState<Size | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [notConnected, setNotConnected] = useState(false);
+  const [keeping, setKeeping] = useState(false);
+  const [typed, setTyped] = useState<LiveView['typed']>(null);
+  const keepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const page = useRef<PageRef | null>(null);
   const [pageKey, setPageKey] = useState(0);
@@ -185,13 +199,26 @@ export function useLiveTerminal(
     }
   }, [clearFit, isLocked]);
 
+  const keep = useCallback((a: Attachment, ms: number, then: () => void) => {
+    a.keeping = true;
+    setKeeping(true);
+    if (keepTimer.current) clearTimeout(keepTimer.current);
+    keepTimer.current = setTimeout(then, ms);
+  }, []);
+  const keepNoMore = useCallback((a: Attachment | null) => {
+    if (keepTimer.current) clearTimeout(keepTimer.current);
+    keepTimer.current = null;
+    if (a) a.keeping = false;
+    setKeeping(false);
+  }, []);
+
   const open = useCallback(() => {
     // A fresh handle replays the screen: reset before its size and output.
     setExitCode(null);
     setState({ kind: 'waiting' });
     setSize(null);
     post({ t: 'reset' });
-    const a: Attachment = { handle: null, fitPhase: 'initial', pendingFit: null, sentFit: null, exited: false };
+    const a: Attachment = { handle: null, fitPhase: 'initial', pendingFit: null, sentFit: null, exited: false, keeping: false };
     attachment.current = a;
     const h = client.openLive(hostKey, id, (e: LiveEvent) => {
       if (attachment.current !== a) return;
@@ -208,10 +235,21 @@ export function useLiveTerminal(
             // while disconnected. Re-read the current page, not a saved fit.
             const recovered = a.fitPhase === 'blocked';
             a.fitPhase = 'live';
+            if (a.keeping) keep(a, SETTLE_MS, () => keepNoMore(a));
             if (recovered) requestFit();
             else sendFit(a);
+          } else if (e.state.kind === 'waiting' && a.fitPhase === 'live') {
+            // Back in a moment, most of the time: the keyboard stays, and a new fit waits.
+            a.fitPhase = 'initial';
+            keep(a, KEPT_MS, () => {
+              keepNoMore(a);
+              invalidateInput();
+              a.fitPhase = 'blocked';
+              clearFit();
+            });
           } else if (e.state.kind !== 'waiting' || a.fitPhase !== 'initial') {
-            if (a.fitPhase === 'live') invalidateInput();
+            if (a.fitPhase === 'live' || a.keeping) invalidateInput();
+            keepNoMore(a);
             a.fitPhase = 'blocked';
             clearFit();
           }
@@ -224,8 +262,12 @@ export function useLiveTerminal(
         case 'output':
           chunk(e.b64).forEach((b64) => post({ t: 'out', b64 }));
           break;
+        case 'typing':
+          setTyped(e.state.kind === 'sent' ? null : e.state);
+          break;
         case 'exit':
           invalidateInput();
+          keepNoMore(a);
           a.exited = true;
           a.fitPhase = 'blocked';
           clearFit();
@@ -239,7 +281,7 @@ export function useLiveTerminal(
     } else {
       h.close();
     }
-  }, [client, hostKey, id, post, clearFit, sendFit, requestFit, invalidateInput]);
+  }, [client, hostKey, id, post, clearFit, sendFit, requestFit, invalidateInput, keep, keepNoMore]);
 
   const detach = useCallback(() => {
     const a = attachment.current;
@@ -249,9 +291,11 @@ export function useLiveTerminal(
     needsFit.current = undefined;
     setMeasuring(false);
     pending.current = [];
+    keepNoMore(a);
+    setTyped(null);
     clearFit();
     a?.handle?.close();
-  }, [clearFit, invalidateInput]);
+  }, [clearFit, invalidateInput, keepNoMore]);
 
   const replacePage = useCallback(() => {
     const key = document.current.key + 1;
@@ -305,14 +349,15 @@ export function useLiveTerminal(
       if (noticeTimer.current) {
         clearTimeout(noticeTimer.current);
       }
+      if (keepTimer.current) clearTimeout(keepTimer.current);
     },
     [],
   );
 
   const input = useCallback((s: string): boolean => {
     // Nothing is typed under the App lock's cover (not even a handler that started before).
-    const observation = action();
     const a = attachment.current;
+    const observation = action() ?? (a?.keeping ? action('keeping') : a?.fitPhase === 'live' ? action('typing') : undefined);
     if (inputEpoch !== currentEpoch.current || needsFit.current || a?.exited || isLocked() || !observation) {
       return false;
     }
@@ -324,11 +369,13 @@ export function useLiveTerminal(
       }
       noticeTimer.current = setTimeout(() => setNotConnected(false), NOTICE_MS);
     }
+    else setTyped((now) => (now?.kind === 'lost' ? null : now));
     return ok;
   }, [isLocked, action, inputEpoch]);
 
   const direct = useCallback((data: string) => {
-    if (!document.current.ready || attachment.current?.fitPhase !== 'live') return false;
+    const a = attachment.current;
+    if (!document.current.ready || (a?.fitPhase !== 'live' && !a?.keeping)) return false;
     return input(data);
   }, [input]);
 
@@ -404,5 +451,5 @@ export function useLiveTerminal(
 
   const send = useCallback((text: string) => input(`${text}\r`), [input]);
 
-  return { state, size, fit, exitCode, measuring, history, display, browse, notConnected, page, pageKey, pageReady, onPageLoadStart, onPageProcessLost, onMessage, pressKey, send, direct, inputEpoch, typing };
+  return { state, size, fit, exitCode, measuring, history, display, browse, keeping, typed, notConnected, page, pageKey, pageReady, onPageLoadStart, onPageProcessLost, onMessage, pressKey, send, direct, inputEpoch, typing };
 }

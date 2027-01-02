@@ -175,6 +175,9 @@ fn examples() -> Value {
         session: None,
         why: None,
         silent_ms: None,
+        back: None,
+        held: false,
+        pending: false,
         needs_you: false,
     };
     let receipts = Receipts {
@@ -195,6 +198,9 @@ fn examples() -> Value {
                 session: Some(session(8, "Programmer")),
                 why: Some(NoticeWhy::Closed),
                 silent_ms: Some(1_000),
+                back: Some(crate::msg::ReturnReason::NotReady),
+                held: true,
+                pending: true,
                 needs_you: true,
                 ..empty.clone()
             },

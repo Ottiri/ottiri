@@ -177,6 +177,7 @@ fn what(msg: &ClientMsg) -> &'static str {
         ClientMsg::TermDetach { .. } => "term.detach",
         ClientMsg::TermInput { .. } => "term.input",
         ClientMsg::TermInputHandled { .. } => "term.input-handled",
+        ClientMsg::TermTyped { .. } => "term.typed",
         ClientMsg::TermAttended { .. } => "term.attended",
         ClientMsg::TermResize { .. } => "term.resize",
         ClientMsg::TermClose { .. } => "term.close",
@@ -404,6 +405,8 @@ impl Link {
         }
         let deadline = Instant::now() + timeout;
         let label = what(&msg);
+        // A person waits for this answer: silence after it counts like silence after a key.
+        let typed = matches!(msg, ClientMsg::TermTyped { .. });
         let id = {
             let mut p = self.pending.lock().unwrap();
             if p.closed {
@@ -430,6 +433,9 @@ impl Link {
                 p.deadlines.remove(&(deadline, id));
             }
             return Err(e);
+        }
+        if typed {
+            self.traffic.lock().unwrap().typed(Instant::now());
         }
         self.p_cv.notify_one();
         Ok(id)
@@ -1454,6 +1460,7 @@ mod tests {
             handled_completion_id: None,
             terminal: t,
             data: "x".into(),
+            typed: None,
         })
         .unwrap();
         let v = peer.expect("term.input");
@@ -1501,6 +1508,7 @@ mod tests {
             handled_completion_id: None,
             terminal: Uuid::nil(),
             data: data(n),
+            typed: None,
         };
         let frame_len = encode_msg(&input(0), None).unwrap().len();
         let limits = LinkLimits {

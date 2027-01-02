@@ -827,6 +827,7 @@ pub(crate) fn mobile_sends(m: &ClientMsg) -> bool {
         | ClientMsg::TermAttach { .. }
         | ClientMsg::TermDetach { .. }
         | ClientMsg::TermInput { .. }
+        | ClientMsg::TermTyped { .. }
         | ClientMsg::TermInputHandled { .. }
         | ClientMsg::TermResize { .. }
         | ClientMsg::TermClose { .. }
@@ -1385,6 +1386,7 @@ mod tests {
             handled_completion_id: None,
             terminal: uuid::Uuid::nil(),
             data: "x".repeat(1024 * 1024),
+            typed: None,
         };
         let mut n = 0;
         while ch.send(&big).is_ok() {

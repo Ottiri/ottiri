@@ -914,6 +914,7 @@ impl Viewer {
                 handled_completion_id: None,
                 terminal,
                 data: data.into(),
+                typed: None,
             },
             None,
         );

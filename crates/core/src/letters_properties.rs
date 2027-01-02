@@ -6,6 +6,8 @@ use proptest::prelude::*;
 use std::collections::VecDeque;
 
 const HOSTS: [&str; 3] = ["a", "b", "c"];
+/// The text of what Ottiri says itself.
+const NOTE: u32 = 9;
 /// In turn on each Host. The first one is the project manager of the others.
 const AGENTS: usize = 5;
 
@@ -28,6 +30,8 @@ enum Outcome {
     AnswerLost,
     Never,
     Refused,
+    /// It waits there for a free input, and is not typed.
+    Back,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +90,11 @@ enum Step {
         host: usize,
         lost: bool,
     },
+    /// That Host tells its agents what came back. `waited`: they found it out themselves.
+    TellsBack {
+        host: usize,
+        waited: bool,
+    },
     Time(u64),
 }
 
@@ -96,6 +105,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Outcome::AnswerLost),
         1 => Just(Outcome::Never),
         1 => Just(Outcome::Refused),
+        2 => Just(Outcome::Back),
     ];
     let broke = prop_oneof![
         8 => Just(None),
@@ -122,6 +132,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => who().prop_map(Step::Closes),
         1 => (0..HOSTS.len()).prop_map(Step::Restarts),
         3 => (0..HOSTS.len(), prop::bool::weighted(0.2)).prop_map(|(host, lost)| Step::Asks { host, lost }),
+        2 => (0..HOSTS.len(), prop::bool::weighted(0.3))
+            .prop_map(|(host, waited)| Step::TellsBack { host, waited }),
         5 => prop::sample::select(vec![50u64, 1_600, 6_000, 20_000, 120_000]).prop_map(Step::Time),
     ]
 }
@@ -148,6 +160,37 @@ fn chain() -> impl Strategy<Value = Vec<Step>> {
                 Step::Starts(who[1]),
                 sends(who[1], who[2]),
                 lands,
+            ]
+        })
+}
+
+/// The message of one comes back, when it has ended its turn.
+fn back() -> impl Strategy<Value = Vec<Step>> {
+    Just((0..AGENTS).collect::<Vec<_>>())
+        .prop_shuffle()
+        .prop_map(|who| {
+            vec![
+                Step::User {
+                    to: who[0],
+                    text: 0,
+                    typed: false,
+                },
+                Step::Starts(who[0]),
+                Step::Sends {
+                    from: who[0],
+                    to: who[1],
+                    text: 0,
+                },
+                Step::Lands {
+                    which: 0,
+                    how: Outcome::Back,
+                },
+                Step::Ends {
+                    who: who[0],
+                    broke: None,
+                    works: false,
+                    seen: false,
+                },
             ]
         })
 }
@@ -239,10 +282,14 @@ struct World {
     books: [Book; 3],
     /// That Host keeps no receipts, and nobody sees what its agents pass on.
     old: Option<usize>,
+    /// That one keeps receipts, and does not say in them what waits and what came back.
+    silent: Option<usize>,
     /// The letters that it got and that no turn there ended after.
     plain: BTreeMap<Uuid, usize>,
     agents: Vec<Agent>,
     flying: Vec<(usize, usize, Message)>,
+    /// What came back, and its sender does not know that.
+    back: Vec<Message>,
     requests: Vec<Request>,
     by_id: BTreeMap<Uuid, usize>,
     finished: BTreeSet<Uuid>,
@@ -279,14 +326,19 @@ impl World {
             settled: false,
             asked: None,
         };
+        // Here every Host answers in the end.
+        let mut books: [Book; 3] = Default::default();
+        books.iter_mut().for_each(|it| it.limits.gone = u64::MAX);
         World {
             now: 1_000_000_000,
             ids: 1,
-            books: Default::default(),
+            books,
             old,
+            silent: None,
             plain: BTreeMap::new(),
             agents: kinds.iter().enumerate().map(agent).collect(),
             flying: Vec::new(),
+            back: Vec::new(),
             requests: Vec::new(),
             by_id: BTreeMap::new(),
             finished: BTreeSet::new(),
@@ -319,6 +371,7 @@ impl World {
         self.flying
             .iter()
             .for_each(|(_, _, m)| all.extend(&m.roots));
+        self.back.iter().for_each(|m| all.extend(&m.roots));
         all
     }
 
@@ -487,25 +540,31 @@ impl World {
         let (from, to, message) = self.flying.remove(which % self.flying.len());
         let (id, now, terminal) = (message.id, self.now, self.agents[to].id);
         let away = host(from) != host(to);
+        let waits = matches!(how, Outcome::Back) && !self.is_old(from) && !self.is_old(to);
         match how {
             Outcome::Refused if !away => self.book(to).returned(id),
-            Outcome::Never if !away => self.book(to).dropped(id, now),
-            Outcome::Never | Outcome::Refused => {}
+            Outcome::Never | Outcome::Back if !away => {
+                self.book(to).dropped(id, ReturnReason::NotReady, now);
+                self.comes_back(message);
+            }
+            Outcome::Back if waits => {
+                let print = Some(message.print.clone());
+                let new = self.book(to).arrives(id, None, terminal, print, now);
+                assert!(new);
+                self.book(to).dropped(id, ReturnReason::NotReady, now);
+                if self.silent != Some(host(to)) {
+                    self.comes_back(message);
+                }
+            }
+            Outcome::Never | Outcome::Refused | Outcome::Back => {}
             _ => {
                 if away {
-                    let new = self
-                        .book(to)
-                        .arrives(id, terminal, Some(message.print.clone()), now);
+                    let new =
+                        self.book(to)
+                            .arrives(id, None, terminal, Some(message.print.clone()), now);
                     assert!(new);
                 }
-                self.book(to).handed(id, now);
-                let print = message.print.clone();
-                self.agents[to].queue.push_back(message);
-                if self.agents[to].turn.is_some() && self.agents[to].kind == Kind::Claude {
-                    self.agents[to].queue.back_mut().unwrap().hooked = true;
-                    let id = self.id();
-                    self.hook(to, Some(print), false, id);
-                }
+                self.gets(to, message);
             }
         }
         if away && self.is_old(to) && matches!(how, Outcome::Arrives) {
@@ -519,7 +578,54 @@ impl World {
             self.plain.insert(id, to);
         } else if away {
             self.book(from).landed(id, matches!(how, Outcome::Refused));
+            if waits {
+                self.book(from).waits_there(id, id);
+            }
         }
+    }
+
+    fn gets(&mut self, to: usize, message: Message) {
+        let now = self.now;
+        self.book(to).handed(message.id, now);
+        let print = message.print.clone();
+        self.agents[to].queue.push_back(message);
+        if self.agents[to].turn.is_some() && self.agents[to].kind == Kind::Claude {
+            self.agents[to].queue.back_mut().unwrap().hooked = true;
+            let id = self.id();
+            self.hook(to, Some(print), false, id);
+        }
+    }
+
+    /// Of its own notes Ottiri tells nobody.
+    fn comes_back(&mut self, message: Message) {
+        if message.print.0 != NOTE {
+            self.back.push(message);
+        }
+    }
+
+    fn tells_back(&mut self, n: usize, waited: bool) {
+        let now = self.now;
+        for it in self.books[n].backs() {
+            let at = self.back.iter().position(|m| m.id == it.letter);
+            let mut message = self.back.remove(at.expect("told twice, or of a note"));
+            let Some(who) = self.agents.iter().position(|a| a.id == it.by) else {
+                self.books[n].back_unheard(it.letter);
+                continue;
+            };
+            assert_eq!(host(who), n, "only the Host of the sender tells it");
+            if waited {
+                self.books[n].returned_there(it.reply);
+                self.books[n].returned(it.letter);
+                continue;
+            }
+            (message.id, message.print) = (self.id(), (NOTE, "from ottiri".to_string()));
+            (message.fresh, message.hooked) = (true, false);
+            let print = Some(message.print.clone());
+            self.books[n].tells_back(it.by, &[it.letter], message.id, print, now);
+            self.gets(who, message);
+            self.books[n].returned(it.letter);
+        }
+        assert_eq!(self.books[n].backs(), [], "told once");
     }
 
     fn reads(&mut self, who: usize, all: bool) {
@@ -1021,7 +1127,7 @@ impl World {
                     let settled = a.settled || book.is_asked(&terminal);
                     assert_eq!(book.is_settled(&terminal), settled, "one end for a turn");
                 }
-                self.sends(who, 0, 9, roots, true);
+                self.sends(who, 0, NOTE, roots, true);
                 self.book(who).manager_told(terminal, now);
             }
             Step::Exits(who) => {
@@ -1037,7 +1143,7 @@ impl World {
                 let name = Some(format!("agent {who}"));
                 self.book(who).closes(terminal, name, note.is_some(), now);
                 if let Some(roots) = note {
-                    self.sends(who, 0, 9, roots, true);
+                    self.sends(who, 0, NOTE, roots, true);
                     self.book(who).manager_told(terminal, now);
                 }
                 while let Some(n) = self.flying.iter().position(|(_, to, _)| *to == who) {
@@ -1053,9 +1159,17 @@ impl World {
             Step::Restarts(n) => {
                 // What was on its way from here or to here may have got there before.
                 let text = serde_json::to_string(&self.books[n]).unwrap();
+                let limits = self.books[n].limits;
                 self.books[n] = serde_json::from_str(&text).unwrap();
-                self.flying
-                    .retain(|(from, to, _)| host(*from) != n && host(*to) != n);
+                self.books[n].limits = limits;
+                let all = std::mem::take(&mut self.flying);
+                for (from, to, message) in all {
+                    match (host(from) == n, host(to) == n) {
+                        (false, false) => self.flying.push((from, to, message)),
+                        (true, true) => self.comes_back(message),
+                        _ => {}
+                    }
+                }
                 for who in (0..AGENTS).filter(|who| host(*who) == n) {
                     self.cut(who, false);
                 }
@@ -1075,13 +1189,19 @@ impl World {
                     return;
                 }
                 let (now, me) = (self.now, HOSTS[host]);
-                for (key, letters) in self.books[host].questions() {
+                for (key, letters) in self.books[host].questions(now) {
                     let other = HOSTS.iter().position(|it| **it == key).unwrap();
                     assert_ne!(other, host);
                     if self.old == Some(other) {
                         self.books[host].refuses(&key, &letters, now);
                     } else {
-                        let answer = self.books[other].answers_for(&letters, now);
+                        let mut answer = self.books[other].answers_for(&letters, now);
+                        if self.silent == Some(other) {
+                            let all = answer.iter_mut();
+                            all.for_each(|it| {
+                                (it.back, it.held, it.pending) = (None, false, false)
+                            });
+                        }
                         self.books[host].learns(&key, me, answer, now);
                     }
                 }
@@ -1091,6 +1211,11 @@ impl World {
                         (seen.state, seen.why) = (ReceiptState::Lost, Some(NoticeWhy::Unchecked));
                     }
                     self.books[host].learns(&key, me, vec![seen], now);
+                }
+            }
+            Step::TellsBack { host, waited } => {
+                if self.old != Some(host) {
+                    self.tells_back(host, waited);
                 }
             }
             Step::Time(ms) => {
@@ -1245,11 +1370,11 @@ fn plays(
     kinds: &[Kind],
     steps: &[Step],
     hangs: Option<usize>,
-    old: Option<usize>,
+    (old, silent): (Option<usize>, Option<usize>),
     exact: bool,
 ) -> Result<(), TestCaseError> {
     let mut w = World::new(kinds, old);
-    w.exact = exact;
+    (w.exact, w.silent) = (exact, silent);
     for step in steps {
         w.run(step);
         w.hears()?;
@@ -1277,6 +1402,8 @@ fn plays(
         }
         for host in 0..HOSTS.len() {
             w.run(&Step::Asks { host, lost: false });
+            let waited = false;
+            w.run(&Step::TellsBack { host, waited });
         }
         w.run(&Step::Time(1_000));
         w.hears()?;
@@ -1288,6 +1415,11 @@ fn plays(
         }
         w.hears()?;
     }
+    let untold = |m: &&Message| !m.roots.is_empty();
+    prop_assert!(
+        w.back.iter().find(untold).is_none(),
+        "a sender waits for what came back"
+    );
     // Where an agent needs the user, they know why it does not go on: as long as the notice stands.
     let stands = w.agents.iter().enumerate().any(|(who, a)| {
         a.needs
@@ -1325,17 +1457,19 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 600, ..Default::default() })]
     /// The user hears of the end of a request never while something of it goes on, once, and always in
     /// the end: that it is over, that the session stopped, or that there is no news. They hear of no
-    /// end that they did not ask for.
+    /// end that they did not ask for. Each sender of a message that came back after it had waited is told
+    /// once, unless it found that out, and nobody is told of a note.
     #[test]
     fn a_request_ends_once_when_all_that_came_out_of_it_is_over(
         kinds in prop::collection::vec(kind(), AGENTS),
-        first in prop::option::of(chain()),
+        first in prop::option::of(prop_oneof![chain(), back()]),
         steps in prop::collection::vec(step(), 1..90),
         hangs in prop::option::weighted(0.2, 0..AGENTS),
         old in prop::option::weighted(0.3, 1..HOSTS.len()),
+        silent in prop::option::weighted(0.2, 0..HOSTS.len()),
     ) {
         let steps: Vec<Step> = first.into_iter().flatten().chain(steps).collect();
-        plays(&kinds, &steps, hangs, old, false)?;
+        plays(&kinds, &steps, hangs, (old, silent), false)?;
     }
 }
 
@@ -1378,7 +1512,7 @@ fn words_for_the_next_request_leave_those_of_the_first() {
         user(0, true),
         Step::Restarts(1),
     ];
-    plays(&[Kind::Claude; AGENTS], &steps, None, None, true).unwrap();
+    plays(&[Kind::Claude; AGENTS], &steps, None, (None, None), true).unwrap();
 }
 
 /// The user heard that there is no news, and wrote again. Also when one turn reads both, they hear of what
@@ -1469,7 +1603,7 @@ fn an_answer_read_with_a_letter_belongs_to_its_request() {
     let mut kinds = [Kind::Claude; AGENTS];
     kinds[0] = Kind::Codex;
     // The late report of a Codex shows that it had read the answer together with a letter of that.
-    plays(&kinds, &steps, None, None, false).unwrap();
+    plays(&kinds, &steps, None, (None, None), false).unwrap();
     let ends = |who| Step::Ends {
         who,
         broke: None,
@@ -1502,7 +1636,14 @@ fn an_answer_read_with_a_letter_belongs_to_its_request() {
         },
         Step::Starts(0),
     ];
-    plays(&[Kind::Claude; AGENTS], &steps, Some(0), None, false).unwrap();
+    plays(
+        &[Kind::Claude; AGENTS],
+        &steps,
+        Some(0),
+        (None, None),
+        false,
+    )
+    .unwrap();
 }
 
 /// A session that is asked without end keeps its newest requests, and the user is told of each that

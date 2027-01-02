@@ -1478,6 +1478,8 @@ impl Core {
                 });
                 drop(st);
                 drop(_g);
+                // The Relay can have closed it already. That is decided only with the keys above.
+                self.check_if_removed(gen);
                 hosts::reconcile(self);
                 self.on_entitlement(gen);
                 self.changed();

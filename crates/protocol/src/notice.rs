@@ -13,6 +13,7 @@
 #![doc = include_str!("../NOTICES.md")]
 
 use crate::agent_control::TerminalRef;
+use crate::msg::ReturnReason;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -258,6 +259,20 @@ pub struct Receipt {
         deserialize_with = "lenient"
     )]
     pub silent_ms: Option<u64>,
+    /// It had to wait, and was not typed for this reason.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub back: Option<ReturnReason>,
+    /// It waits for a free input: it can still come back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// One of `sent` can still come back, or its sender is still to be told that it did: what it
+    /// belongs to is not over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
     /// The session asks the user something: its silence says nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_you: bool,
@@ -273,6 +288,9 @@ impl Receipt {
             session: None,
             why: None,
             silent_ms: None,
+            back: None,
+            held: false,
+            pending: false,
             needs_you: false,
         }
     }

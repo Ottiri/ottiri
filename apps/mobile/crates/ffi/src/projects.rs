@@ -23,6 +23,7 @@ use ottiri_protocol::projects::{
 };
 use ottiri_protocol::ring::SignKey;
 use ottiri_protocol::roles::{self, Roles};
+use ottiri_protocol::typing::Seen;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -33,12 +34,14 @@ pub(crate) const PROJECTS: &str = ottiri_protocol::cap::PROJECTS;
 /// The Host saves its list, or asks Git about a few folders.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What a Host's newest Terminal list says about Projects.
+/// What a Host's newest Terminal list says that only this app's core needs.
 #[derive(Default)]
 pub(crate) struct Said {
     /// The Host's list, by its digest.
     digest: Option<String>,
     terminals: HashMap<String, Own>,
+    /// The run and the question of each Terminal, for what is typed there.
+    pub(crate) typing: HashMap<uuid::Uuid, Seen>,
 }
 
 /// One Terminal's choices, what its Host keeps about its project manager, and the repository of its folder.
@@ -61,6 +64,7 @@ impl Said {
             }
         };
         Said {
+            typing: list.iter().map(|t| (t.terminal, Seen::of(t))).collect(),
             digest: list.iter().find_map(|t| t.projects.clone()),
             terminals: list
                 .iter()

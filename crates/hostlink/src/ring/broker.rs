@@ -7,6 +7,7 @@ use base64::Engine;
 use ottiri_core::terminal::replay::ReplayBuffer;
 use ottiri_protocol::msg::{OpenReply, OpenSpec};
 use ottiri_protocol::ring::SignKey;
+use ottiri_protocol::typing::Stroke;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, VecDeque};
@@ -47,6 +48,9 @@ const FEATURE_STOP: &str = "stop";
 /// its Hosts do not list [`ottiri_protocol::cap::NOTICE`] here: an older owner leaves the notices out
 /// of what it passes on.
 const FEATURE_NOTICE: &str = "notice";
+/// A welcome feature: the owner passes on the numbers of what is typed and takes
+/// [`BrokerOperation::Typed`]. Without it its Hosts do not list [`ottiri_protocol::cap::TYPED`] here.
+const FEATURE_TYPED: &str = "typed";
 /// A welcome feature: the owner takes [`BrokerOperation::Commands`].
 const FEATURE_COMMANDS: &str = "commands";
 /// A welcome feature: the owner lets this client follow conversations and reply to agents
@@ -128,6 +132,9 @@ pub(crate) enum BrokerOperation {
         terminal: Uuid,
         data: String,
         handled_completion_id: Option<Uuid>,
+        /// An owner without [`FEATURE_TYPED`] drops it.
+        #[serde(default)]
+        typed: Option<Stroke>,
     },
     Resize {
         terminal: Uuid,
@@ -216,6 +223,11 @@ pub(crate) enum BrokerOperation {
         notice: Uuid,
         done: bool,
     },
+    /// `term.typed`. Sent only to an owner whose welcome lists [`FEATURE_TYPED`].
+    Typed {
+        terminal: Uuid,
+        writer: Uuid,
+    },
     /// `term.commands`. Sent only to an owner whose welcome lists [`FEATURE_COMMANDS`].
     Commands {
         terminal: Uuid,
@@ -293,6 +305,7 @@ impl BrokerOperation {
                 | Self::Unfollow { .. }
                 | Self::Page { .. }
                 | Self::Commands { .. }
+                | Self::Typed { .. }
                 | Self::NoticeSeen { .. }
                 | Self::SubmitStatus { .. }
         )
@@ -1109,6 +1122,7 @@ impl Session {
                             FEATURE_STOP.into(),
                             FEATURE_COMMANDS.into(),
                             FEATURE_NOTICE.into(),
+                            FEATURE_TYPED.into(),
                             FEATURE_CONVERSATION.into(),
                             FEATURE_PERSISTENT.into(),
                         ],
@@ -1396,6 +1410,7 @@ impl Session {
                 terminal,
                 data,
                 handled_completion_id,
+                typed,
             } => {
                 let sink = broker
                     .terminals
@@ -1418,6 +1433,7 @@ impl Session {
                         terminal,
                         data,
                         handled_completion_id,
+                        typed,
                         Some(request.expected),
                     );
                     if let Ok(sequence) = result {
@@ -1430,6 +1446,7 @@ impl Session {
                             terminal,
                             data,
                             handled_completion_id,
+                            typed,
                             Some(request.expected),
                         )
                         .map(|_| Value::Null),
@@ -1492,6 +1509,7 @@ impl Session {
                 self.person_gate(broker, id, true, Box::new(forward));
             }
             BrokerOperation::Commands { terminal } => h.term_commands(terminal, done),
+            BrokerOperation::Typed { terminal, writer } => h.term_typed(terminal, writer, done),
             BrokerOperation::Unfollow { .. } => unreachable!("handled above"),
             BrokerOperation::Follow { terminal, follower } => {
                 {
@@ -1839,6 +1857,8 @@ struct ClientState {
     commands: bool,
     /// The current owner takes [`BrokerOperation::NoticeSeen`].
     notice: bool,
+    /// The current owner takes [`BrokerOperation::Typed`].
+    typed: bool,
     persistent: bool,
     /// The current owner takes [`BrokerOperation::Follow`] and what belongs to it.
     conversation: bool,
@@ -1884,6 +1904,7 @@ impl BrokerClient {
                 stop: false,
                 commands: false,
                 notice: false,
+                typed: false,
                 persistent: false,
                 conversation: false,
                 follows: HashMap::new(),
@@ -2030,6 +2051,11 @@ impl BrokerClient {
                 ));
             }
             if matches!(operation, BrokerOperation::Commands { .. }) && !st.commands {
+                return Err(HostError::invalid(
+                    "the window that holds this Host's connection is older",
+                ));
+            }
+            if matches!(operation, BrokerOperation::Typed { .. }) && !st.typed {
                 return Err(HostError::invalid(
                     "the window that holds this Host's connection is older",
                 ));
@@ -2269,6 +2295,7 @@ impl BrokerClient {
             st.stop = false;
             st.commands = false;
             st.notice = false;
+            st.typed = false;
             st.persistent = false;
             st.conversation = false;
             for desired in st.desired.values_mut() {
@@ -2279,6 +2306,7 @@ impl BrokerClient {
             }
             for snapshot in &mut st.snapshots {
                 snapshot.status.set_kind(crate::StatusKind::Reconnecting);
+                snapshot.status.note_away(crate::status::now_ms());
             }
             (
                 std::mem::take(&mut st.pending),
@@ -2331,6 +2359,7 @@ impl BrokerClient {
                 st.stop = features.iter().any(|f| f == FEATURE_STOP);
                 st.commands = features.iter().any(|f| f == FEATURE_COMMANDS);
                 st.notice = features.iter().any(|f| f == FEATURE_NOTICE);
+                st.typed = features.iter().any(|f| f == FEATURE_TYPED);
                 st.persistent = features.iter().any(|f| f == FEATURE_PERSISTENT);
                 st.conversation = features.iter().any(|f| f == FEATURE_CONVERSATION);
                 st.client = Some(client_id);
@@ -2347,10 +2376,14 @@ impl BrokerClient {
                         return Err(HostError::invalid("broker snapshot barrier"));
                     }
                     st.sequence = sequence;
-                    if !st.notice {
+                    let hidden = [
+                        (!st.notice, ottiri_protocol::cap::NOTICE),
+                        (!st.typed, ottiri_protocol::cap::TYPED),
+                    ];
+                    for (_, cap) in hidden.iter().filter(|it| it.0) {
                         for snapshot in &mut snapshots {
                             let offered = &mut snapshot.status.daemon_capabilities;
-                            offered.retain(|c| c != ottiri_protocol::cap::NOTICE);
+                            offered.retain(|c| c != cap);
                         }
                     }
                     st.hosts = hosts;
@@ -2587,6 +2620,9 @@ impl BrokerHostProxy {
     pub fn terminals(&self) -> Option<Vec<ottiri_protocol::msg::TerminalInfo>> {
         self.snapshot().terminals
     }
+    pub fn owner(&self) -> u64 {
+        self.connection_generation
+    }
     pub fn link_generation(&self) -> u64 {
         self.status().link_generation
     }
@@ -2738,6 +2774,7 @@ impl BrokerHostProxy {
         terminal: Uuid,
         data: String,
         observed: Option<Uuid>,
+        typed: Option<Stroke>,
         target: Option<InputTarget>,
     ) -> Result<(), HostError> {
         self.enqueue(
@@ -2745,9 +2782,31 @@ impl BrokerHostProxy {
                 terminal,
                 data,
                 handled_completion_id: observed,
+                typed,
             },
             target,
         )
+    }
+    pub fn term_typing(
+        &self,
+        terminal: Uuid,
+        data: String,
+        typed: Stroke,
+        target: InputTarget,
+        refused: impl FnOnce(HostError) + Send + 'static,
+    ) {
+        let operation = BrokerOperation::Input {
+            terminal,
+            data,
+            handled_completion_id: None,
+            typed: Some(typed),
+        };
+        let done = Box::new(move |reply: Result<Value, HostError>| {
+            if let Err(error) = reply {
+                refused(error);
+            }
+        });
+        self.client.request(self, operation, Some(target), done);
     }
     pub fn term_resize(&self, terminal: Uuid, cols: u16, rows: u16) -> Result<(), HostError> {
         self.enqueue(
@@ -2834,6 +2893,10 @@ impl BrokerHostProxy {
     pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
         self.client
             .request(self, BrokerOperation::Commands { terminal }, None, w);
+    }
+    pub fn term_typed(&self, terminal: Uuid, writer: Uuid, w: Waiter) {
+        self.client
+            .request(self, BrokerOperation::Typed { terminal, writer }, None, w);
     }
     /// Whether the window that owns the connection lists what an agent offers.
     pub fn lists_commands(&self) -> bool {
@@ -4807,17 +4870,23 @@ mod rights_tests {
         new.stop();
     }
 
-    /// An older owner leaves notices out of what it passes on. Its Hosts are older ones for this
-    /// window too: otherwise it would show nothing at all.
+    /// An older owner leaves out of what it passes on what it does not know: notices, and the
+    /// numbers of what is typed. Its Hosts are older ones for this window too: otherwise it would
+    /// show nothing at all, or wait for an answer that never comes.
     #[test]
-    fn notices_need_an_owner_that_passes_them_on() {
-        for (feature, offered) in [(FEATURE_STOP, false), (FEATURE_NOTICE, true)] {
+    fn what_an_owner_does_not_pass_on_is_not_offered() {
+        use ottiri_protocol::cap::{NOTICE, TYPED};
+        for (feature, offered) in [
+            (FEATURE_STOP, None),
+            (FEATURE_NOTICE, Some(NOTICE)),
+            (FEATURE_TYPED, Some(TYPED)),
+        ] {
             let (client, _) = client_with_host(vec![feature.into()]);
             let (hosts, mut snapshots) = {
                 let st = client.state.lock().unwrap();
                 (st.hosts.clone(), st.snapshots.clone())
             };
-            snapshots[0].status.daemon_capabilities = vec![ottiri_protocol::cap::NOTICE.into()];
+            snapshots[0].status.daemon_capabilities = vec![NOTICE.into(), TYPED.into()];
             client
                 .receive(Event::Snapshot {
                     sequence: 1,
@@ -4826,7 +4895,11 @@ mod rights_tests {
                 })
                 .unwrap();
             let listed = client.state.lock().unwrap().snapshots[0].status.clone();
-            assert_eq!(!listed.daemon_capabilities.is_empty(), offered);
+            let all = listed.daemon_capabilities.iter().map(String::as_str);
+            assert_eq!(
+                all.collect::<Vec<_>>(),
+                offered.into_iter().collect::<Vec<_>>()
+            );
             client.stop();
         }
     }

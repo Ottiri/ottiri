@@ -10,6 +10,7 @@ mod computers;
 use common::*;
 use ottiri_ffi::{
     FfiError, HostSession, LiveEvent, LiveListener, LiveState, LiveTerminal, RingSnapshot,
+    TypingState,
 };
 use ottiri_protocol::LaunchSpec;
 use std::path::{Path, PathBuf};
@@ -269,13 +270,13 @@ fn live_handoff_survives_relay_interruption() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn live_handoff_does_not_retry_in_flight_input() {
+fn live_handoff_sends_lost_input_again() {
     handoff(Interruption::InFlight);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn live_handoff_does_not_retry_input_read_without_feedback() {
+fn live_handoff_does_not_repeat_input_read_without_feedback() {
     handoff(Interruption::ReadWithoutFeedback);
 }
 
@@ -295,6 +296,7 @@ fn handoff(interruption: Interruption) {
     use ottiri_protocol::{
         msg::{encode_msg, ClientMsg},
         ring::noise,
+        typing::Stroke,
     };
 
     let relay = Workerd::start();
@@ -388,6 +390,11 @@ fn handoff(interruption: Interruption) {
             terminal: id.parse().unwrap(),
             data: data.clone(),
             handled_completion_id: None,
+            // Only its length counts here; "mobile" was the first.
+            typed: Some(Stroke {
+                writer: Default::default(),
+                n: 2,
+            }),
         };
         let frame = encode_msg(&msg, None).unwrap();
         assert!(frame.len() <= noise::MAX_STREAM_CHUNK);
@@ -416,7 +423,7 @@ fn handoff(interruption: Interruption) {
     proxy.set_fault(None);
     let waiting = view.wait_from(cut, "link lost", is_state(LiveState::Waiting));
     assert!(!view.text_from(cut).contains("uncertain-"));
-    assert!(!live.input("offline\n".into(), None, epoch));
+    assert!(live.input("offline\n".into(), None, epoch));
     proxy.set_down(false);
     let next = ready(epoch).hosts[0].session_epoch;
     view.wait_from(waiting, "disconnect released size", desktop_size);
@@ -425,7 +432,8 @@ fn handoff(interruption: Interruption) {
     if matches!(interruption, Interruption::ReadWithoutFeedback) {
         view.wait_text(back, &format!("{pid} 20 40 uncertain-"), T);
     }
-    assert!(!live.input("stale\n".into(), None, epoch));
+    view.wait_text(back, &format!("{pid} 20 40 offline"), T);
+    assert!(!live.input("too new\n".into(), None, next + 1));
     assert!(live.input("resumed\n".into(), None, next));
     view.wait_text(back, &format!("{pid} 20 40 resumed"), T);
 
@@ -433,9 +441,15 @@ fn handoff(interruption: Interruption) {
     desk.input(&id, "desktop\n");
     view.wait_from(returning, "Desktop size restored", desktop_size);
     view.wait_text(returning, &format!("{pid} 30 100 desktop"), T);
-    // Both fresh writes have now reached the same reader. Neither a retry nor
-    // replayed output may add a receipt, even if the uncertain write was lost.
-    expected.push_str(&format!("{pid} 20 40 resumed\n{pid} 30 100 desktop\n"));
+    // Everything was read once and in order: what was certain, what was lost on the way, and
+    // what was typed while there was no connection.
+    let in_flight = matches!(interruption, Interruption::InFlight);
+    if in_flight {
+        expected.push_str(&format!("{pid} 20 40 uncertain-{}\n", "x".repeat(1024)));
+    }
+    expected.push_str(&format!(
+        "{pid} 20 40 offline\n{pid} 20 40 resumed\n{pid} 30 100 desktop\n"
+    ));
     assert_eq!(receipts(), expected);
     if let Some(envelope) = uncertain {
         assert_eq!(
@@ -444,8 +458,8 @@ fn handoff(interruption: Interruption) {
                 .iter()
                 .filter(|s| s.envelope.as_ref() == Some(&envelope))
                 .count(),
-            1,
-            "the phone must not resend the uncertain input after reattach"
+            1 + usize::from(in_flight),
+            "the phone sends again only what did not arrive"
         );
     }
     assert_eq!(computer.home.launches(&cwd, &id).len(), 1);
@@ -514,6 +528,8 @@ fn live_reattaches_after_background_and_foreground() {
     wait_until("attached again", T, || attached(&w) == 2);
     let epoch = phone.h.snapshot().hosts[0].session_epoch;
     assert!(epoch > 1);
+    // The app shows the new view by then.
+    std::thread::sleep(Duration::from_millis(1_600));
     assert!(!h.input("obsolete action".into(), None, 1));
     assert!(h.input("y".into(), None, epoch));
 }
@@ -530,11 +546,17 @@ fn live_waits_while_the_daemon_is_away() {
     drop(d);
     w.stop_daemon();
     view.wait_from(live, "waiting", is_state(LiveState::Waiting));
-    assert!(!h.input("x".into(), None, 1), "no input while waiting");
+    assert!(h.input("x".into(), None, 1), "kept for a moment");
     w.start_daemon();
     // The restored Terminal is attached again.
-    let n = view.count();
-    view.wait_from(n, "live again", is_state(LiveState::Live));
+    view.wait_from(live + 1, "live again", is_state(LiveState::Live));
+    // The Terminal was started again with the Daemon: the key was meant for the one before.
+    view.wait("what was typed is dropped", |e| {
+        let LiveEvent::Typing { state } = e else {
+            return false;
+        };
+        matches!(state, TypingState::Lost { part: false, .. })
+    });
 }
 
 #[test]

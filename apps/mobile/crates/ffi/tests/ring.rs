@@ -94,27 +94,50 @@ fn daemon_shutdown_shows_closed_then_reconnects() {
 
 #[test]
 fn removed_phone_reports_removed() {
-    let w = World::new();
-    let phone = paired(&w);
-    phone.connect();
-    let me = phone
-        .rec
-        .wait("connected", |s| matches!(s.link, Link::Connected { .. }))
-        .me
-        .unwrap();
-    let key = SignKey::parse(&me.sign_key).unwrap();
-    w.desktop.remove(&key);
-    // The signed history proves the removal, so the phone then sets its membership aside.
-    phone.rec.wait("set aside", |s| s.me.is_none());
-    assert!(matches!(
-        phone.h.status(),
-        ottiri_ffi::DeviceStatus::Unpaired {
-            notice: Some(_),
-            ..
+    // While it is connected, and before its first connection is installed.
+    for installed in [true, false] {
+        let w = World::new();
+        type Removal = Box<dyn Fn() + Send>;
+        let removal: Arc<std::sync::Mutex<Option<Removal>>> = Arc::default();
+        let r2 = removal.clone();
+        let phone = paired_with(&w, move |c| {
+            c.hook = Some(Arc::new(move |p| {
+                if p == Phase::ConnectStarted {
+                    if let Some(f) = r2.lock().unwrap().take() {
+                        f();
+                    }
+                }
+            }))
+        });
+        let key = SignKey::parse(&phone.h.snapshot().me.unwrap().sign_key).unwrap();
+        if installed {
+            phone.connect();
+            phone
+                .rec
+                .wait("connected", |s| matches!(s.link, Link::Connected { .. }));
+            w.desktop.remove(&key);
+        } else {
+            let (desktop, relay, ring) = (w.desktop.clone(), w.relay.clone(), w.ring_id());
+            let rec = phone.rec.clone();
+            *removal.lock().unwrap() = Some(Box::new(move || {
+                wait_until("online before install", T, || online(&relay, &ring, &key));
+                desktop.remove(&key);
+                rec.wait("closed", |s| matches!(s.link, Link::Removed { .. }));
+            }));
+            phone.connect();
         }
-    ));
-    let store = Store::new(phone.dir.path().to_path_buf());
-    assert!(store.load_chain().unwrap().is_none());
+        // The signed history proves the removal, so the phone then sets its membership aside.
+        phone.rec.wait("set aside", |s| s.me.is_none());
+        assert!(matches!(
+            phone.h.status(),
+            ottiri_ffi::DeviceStatus::Unpaired {
+                notice: Some(_),
+                ..
+            }
+        ));
+        let store = Store::new(phone.dir.path().to_path_buf());
+        assert!(store.load_chain().unwrap().is_none());
+    }
 }
 
 #[test]

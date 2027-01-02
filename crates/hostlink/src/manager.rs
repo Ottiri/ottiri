@@ -1278,7 +1278,7 @@ pub(crate) mod tests {
         let from = Instant::now();
         rec.wait_status(|s| s.usable() && s.interrupted);
         assert!(from.elapsed() < Duration::from_secs(4));
-        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None);
+        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None, None);
         assert_eq!(typed.unwrap_err().code, crate::HostErrorCode::Offline);
         assert_eq!(peer.accepts.load(Ordering::SeqCst), 1);
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -1335,7 +1335,7 @@ pub(crate) mod tests {
         rec.wait_status(|s| s.usable());
         let host = m.host("h_aaaaaaaa").unwrap();
         host.watch(Duration::from_secs(60));
-        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None);
+        let typed = host.term_input(uuid::Uuid::new_v4(), "x".into(), None, None, None);
         assert_eq!(typed, Ok(()));
         let until = Instant::now() + crate::pulse::ASK_AFTER + crate::pulse::INTERRUPTED;
         while Instant::now() < until + Duration::from_secs(1) {

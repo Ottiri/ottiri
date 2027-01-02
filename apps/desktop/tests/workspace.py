@@ -17,6 +17,7 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -473,7 +474,8 @@ def daily(desk):
     print(f'PASS: hidden output, switching both ways, {cols}x{rows} cells')
 
     desk.submit('clear; echo copied-from-pane')
-    time.sleep(.4)
+    # Typed by a machine, its Enter may wait for a moment.
+    time.sleep(.8)
     # First cell of the pane: right of the sidebar, below its bar.
     desk.xd('mousemove', 350, 127, 'mousedown', 1, 'mousemove', 420, 127, 'mousemove', 492, 127, 'mouseup', 1)
     desk.xd('key', 'ctrl+c')
@@ -1012,6 +1014,34 @@ def daemons_of(home):
 FIRST_LINE = 360, 115, 200, 14
 
 
+def types_on(desk, work, name, begin, end, seconds):
+    """Type without a pause while the connection is gone for `seconds`. Every letter arrives, once and in order."""
+    got = work/f'typed-{name}'
+    desk.ready()
+    desk.submit(f'cat > {got.name}')
+    wait_for(got.exists, got.name, desk.window)
+    words = ' '.join(f'{number:03}' for number in range(55))
+    typist = threading.Thread(target=desk.xd, args=('type', '--delay', 25, '--', words))
+    typist.start()
+    try:
+        time.sleep(.8)
+        begin()
+        time.sleep(seconds)
+    finally:
+        end()
+        typist.join()
+    desk.xd('key', 'Return')
+    wait_for(lambda: got.read_text().endswith('\n'), f'what was typed: {name}', desk.window, seconds=20)
+    desk.xd('key', 'control+d')
+    assert got.read_text() == words + '\n', (name, got.read_text())
+
+
+def keeps(desk, still, work):
+    for seconds in (1, 2, 3, 4):
+        types_on(desk, work, f'{seconds}-s', lambda: pause(still), lambda: pause(still, False), seconds)
+    print('PASS: typing goes on while the connection stops for 1 to 4 seconds; every letter arrives once and in order')
+
+
 def silent(desk, still, work, links=None, typing=False):
     """The connection to the Host in view stays open, but nothing comes any more, because the process
     `still` stands still. `typing`: it is noticed once a person types. `links`: a file that grows with each connection."""
@@ -1039,7 +1069,7 @@ def silent(desk, still, work, links=None, typing=False):
         try:
             wait_for(dark, 'the terminal says that the connection is lost', desk.window, seconds=8)
             shown = time.monotonic() - start
-            desk.submit('touch late')
+            desk.submit(f'touch typed-in-{seconds}')
             time.sleep(max(0, seconds - shown))
             desk.shot(f'silent-{seconds}')
         finally:
@@ -1052,12 +1082,13 @@ def silent(desk, still, work, links=None, typing=False):
 
     stand_still(5)
     assert count() == connected, 'a short gap costs a new connection'
+    wait_for((work/'typed-in-5').exists, 'what was typed in a short gap', desk.window)
     stand_still(12)
     assert not links or count() != connected, 'the dead connection was kept'
     desk.shot('silent-back')
     assert size('after') == before, 'the terminal changed its size'
-    assert not (work/'late').exists(), 'typed into a lost connection, and it came later'
-    print('PASS: a connection that goes silent shows in the terminal, comes back by itself, and nothing typed arrives late')
+    assert not (work/'typed-in-12').exists(), 'typed into a lost connection, and it came later'
+    print('PASS: a connection that goes silent shows in the terminal, comes back by itself, and only what was typed in a short gap arrives')
 
 
 def remote(desk):
@@ -1087,14 +1118,17 @@ def remote(desk):
         desk.shot(f'hosts-{target}')
         desk.xd('key', 'Escape')
 
-    def cut(name):
-        """Lose the network: the link dies and new ones fail."""
-        (desk.tmp/f'cut-{name}').touch()
+    def link_of(name):
         link = (desk.tmp/f'links-{name}').read_text().split()[-1]
         # The remote command can be a child of that shell. It holds the same pipes.
         children = win.below(int(link)) if WINDOWS else sp.run(['pgrep', '-P', link], capture_output=True, text=True).stdout.split()
-        for pid in (link, *children):
-            os.kill(int(pid), signal.SIGKILL)
+        return [int(pid) for pid in (link, *children)]
+
+    def cut(name):
+        """Lose the network: the link dies and new ones fail."""
+        (desk.tmp/f'cut-{name}').touch()
+        for pid in link_of(name):
+            os.kill(pid, signal.SIGKILL)
 
     try:
         start('tower')
@@ -1143,10 +1177,11 @@ def remote(desk):
             cut(name)
             time.sleep(1)
             desk.submit('echo lost >> writes')
+            time.sleep(1)
             desk.shot(f'cut-{name}')
             # The start of the last output is still there: its letters are on the screen. Git Bash begins with an empty line.
             assert desk.ink(*FIRST_LINE[:3], 50) > 40, f'the last output of {name} is gone'
-            time.sleep(4)
+            time.sleep(5)
             (desk.tmp/f'cut-{name}').unlink()
             links = (desk.tmp/f'links-{name}').read_text()
             until = time.monotonic() + 40
@@ -1160,6 +1195,17 @@ def remote(desk):
         print('PASS: both links lost during output; same shells back, nothing typed twice or late')
 
         silent(desk, hosts['barn'].pid, desk.tmp/'barn/work', desk.tmp/'links-barn')
+        keeps(desk, hosts['barn'].pid, desk.tmp/'barn/work')
+
+        # The link stops and then dies, with keys in it that the Host never got.
+        def stops_and_dies():
+            for pid in link_of('barn'):
+                pause(pid)
+            time.sleep(1)
+            cut('barn')
+        for seconds in (0, 1):
+            types_on(desk, desk.tmp/'barn/work', f'cut-{seconds}', stops_and_dies, (desk.tmp/'cut-barn').unlink, seconds)
+        print('PASS: the same when the link dies with keys in it and a new one is made')
 
         stop(hosts['barn'])
         before = len((desk.tmp/'links-barn').read_text().split())

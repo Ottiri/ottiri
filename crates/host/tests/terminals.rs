@@ -182,6 +182,77 @@ fn two_connections_same_terminal() {
     a.output_until(t, "m2x");
 }
 
+/// A view that is not sure what arrived before its connection ended asks on the next one. What it
+/// sends again all the same is written once.
+#[test]
+fn numbered_typing_is_written_once_over_two_connections() {
+    use ottiri_host::server::{TestHook, TestPoint};
+    use ottiri_protocol::typing::{Arrived, Stroke};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    let h = TestHome::new();
+    // While `race` is on, a piece goes on only when it came over both connections.
+    let (race, both) = (Arc::new(AtomicBool::new(false)), Arc::new(Barrier::new(2)));
+    let hook = {
+        let (race, both) = (race.clone(), both.clone());
+        move |_, point| {
+            if point == TestPoint::InputIsNew && race.load(Ordering::SeqCst) {
+                both.wait();
+            }
+            false
+        }
+    };
+    let srv = start(&h, |c| c.test_hook = Some(TestHook(Arc::new(hook))));
+    let (mut a, mut b) = (client(&srv), client(&srv));
+    let (t, writer) = (Uuid::new_v4(), Uuid::new_v4());
+    a.open(t, sh_spec(&h.project("p")));
+    a.attach(t);
+    b.attach(t);
+    let key = |n, data: &str| ClientMsg::TermInput {
+        handled_completion_id: None,
+        terminal: t,
+        data: data.into(),
+        typed: Some(Stroke { writer, n }),
+    };
+    let asked = |c: &mut Client, writer| {
+        let answer = c.request(&ClientMsg::TermTyped {
+            terminal: t,
+            writer,
+        });
+        serde_json::from_value::<Arrived>(answer.unwrap()).unwrap()
+    };
+    a.request(&key(1, "echo o")).unwrap();
+    a.request(&key(2, "nce-$((40")).unwrap();
+    let known = asked(&mut b, writer);
+    assert_eq!(known.last, 2);
+    assert!(known.seen.run.is_some() && known.seen.asks.is_none());
+    assert_eq!(asked(&mut b, Uuid::new_v4()).last, 0, "another view");
+    b.request(&key(2, "nce-$((40")).unwrap();
+    b.request(&key(3, "+2))-\r")).unwrap();
+    // The connection before still had it in its queue.
+    a.request(&key(3, "+2))-\r")).unwrap();
+    b.output_until(t, "once-42-");
+    assert_eq!(asked(&mut a, writer).last, 3);
+
+    // Both bring it at the same moment.
+    let writer = Uuid::new_v4();
+    let key = |n, data: &str| ClientMsg::TermInput {
+        handled_completion_id: None,
+        terminal: t,
+        data: data.into(),
+        typed: Some(Stroke { writer, n }),
+    };
+    race.store(true, Ordering::SeqCst);
+    let piece = key(1, "n=${n}1;");
+    std::thread::scope(|s| {
+        s.spawn(|| a.request(&piece).unwrap());
+        s.spawn(|| b.request(&piece).unwrap());
+    });
+    race.store(false, Ordering::SeqCst);
+    b.request(&key(2, "echo got-$n-\r")).unwrap();
+    b.output_until(t, "got-1-");
+}
+
 #[test]
 fn resize_follows_last_input() {
     let h = TestHome::new();
@@ -362,6 +433,7 @@ fn process_exit_broadcasts_and_stays_listed() {
             handled_completion_id: None,
             terminal: t,
             data: "x".into(),
+            typed: None,
         })
         .unwrap_err();
     assert_eq!(err, "terminal has exited");

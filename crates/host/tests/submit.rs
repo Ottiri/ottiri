@@ -1125,6 +1125,7 @@ fn text_left_in_the_input_is_listed_until_it_is_gone() {
             terminal: t.id,
             data: "x".into(),
             handled_completion_id: None,
+            typed: None,
         },
         None,
     );
@@ -1217,6 +1218,7 @@ fn a_screen_of_the_agents_own_is_listed_until_it_is_closed() {
             terminal: t.id,
             data: "x".into(),
             handled_completion_id: None,
+            typed: None,
         };
         e.desk.send(&input, None);
         t.wait_input(b"x");
@@ -1250,6 +1252,7 @@ fn a_screen_of_the_agents_own_is_listed_until_it_is_closed() {
                 terminal: t.id,
                 data: "\r".into(),
                 handled_completion_id: None,
+                typed: None,
             },
             None,
         );
@@ -1274,6 +1277,7 @@ fn a_suggestion_is_not_text_left_in_the_input() {
         terminal: t.id,
         data: "x".into(),
         handled_completion_id: None,
+        typed: None,
     };
     e.desk.send(&input, None);
     t.show("claude-2.1.358-suggestion-drawn-caret-100x30", true);
@@ -2086,6 +2090,7 @@ fn an_unclosable_paste_makes_replies_stuck() {
             handled_completion_id: None,
             terminal: t.id,
             data: "k".into(),
+            typed: None,
         }),
         Ok(Value::Null)
     );
@@ -2884,6 +2889,7 @@ fn a_removed_chip_does_not_stall_a_later_photo() {
             handled_completion_id: None,
             terminal: t.id,
             data: String::from_utf8(pasted(&canonical(&a))).unwrap(),
+            typed: None,
         })
         .unwrap();
     fake.wait_drawn("[Image #1] ");
@@ -2895,6 +2901,7 @@ fn a_removed_chip_does_not_stall_a_later_photo() {
             handled_completion_id: None,
             terminal: t.id,
             data: "\u{15}".into(),
+            typed: None,
         })
         .unwrap();
     let id = send_files(&mut m, &t, "this one", &[&b]);
@@ -3685,7 +3692,8 @@ fn replies_after_a_seen_unconfirmed_paste_follow_once_it_is_gone() {
 /// `unconfirmed`, never typed again.
 #[test]
 fn a_menu_drawn_after_the_paste_gets_no_enter() {
-    let mut e = env();
+    // As it ships: what the recording shows before its menu is not the end of it.
+    let mut e = env_with(|c| c.submit_settle = true);
     let mut m = e.mobile();
     // A menu that opens although a final word got its space, and one for a word inside.
     for (text, pasted, menu) in [
@@ -4477,6 +4485,7 @@ fn a_redraw_or_input_before_the_first_paste_defers_the_reply() {
             handled_completion_id: None,
             terminal: t.id,
             data: "x".into(),
+            typed: None,
         })
         .unwrap();
     let deadline = Instant::now() + T;

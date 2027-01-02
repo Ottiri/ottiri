@@ -27,6 +27,7 @@ mod steps;
 mod talks;
 mod tools;
 mod transport;
+mod typed;
 mod updates;
 mod workspace;
 

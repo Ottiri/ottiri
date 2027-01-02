@@ -9,9 +9,10 @@ import subprocess as sp
 import tempfile
 import time
 
+from host_client import ProtocolClient
 from mac import Handle
 from pair import wait_for
-from settings import build, host_program, offer, update, window_program
+from settings import STAMP, build, host_program, offer, update, window_program
 import updates
 from updates import ANSWER, Server, accepted, version
 from workspace import Desk
@@ -109,6 +110,27 @@ def main():
             assert window_program(desk) == newer/INSIDE/'ottiri'
             assert plistlib.loads(entry.read_bytes()) == asked, 'the entry for the login moved'
             print('PASS: the installed app opens the build that it was updated to')
+
+            # Another device of the user asks the Host for the next one, and no window is open there.
+            other = build(app, tmp/'third', b'3333333333aa', 20000)
+            sp.run([HERE.parent/'macos/pack.sh', other, tmp], check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            server.publish(tmp/INSIDE)
+            desk.window.terminate()
+            desk.window.wait(10)
+            client = ProtocolClient(desk.profile/'xdg/runtime/ottirid.sock')
+            about = {'commit': '3333333333aa', 'time': int(STAMP.search((tmp/INSIDE/'ottirid').read_bytes())[3])}
+            call = lambda id, method, **params: client.request(id, {'t': 'call', 'method': f'host_update_{method}', 'params': params})
+            call(1, 'fetch', build=about)
+            number = iter(range(2, 1000))
+            wait_for(lambda: call(next(number), 'info')['state']['is'] == 'ready', 'the download of the Host', seconds=60)
+            call(1000, 'apply', build=about)
+            newer = newer.with_name('3333333333aa')
+            wait_for(lambda: host_program(desk) == newer/INSIDE/'ottirid', 'the third Host', seconds=60)
+            desk.daemon = newer/INSIDE/'ottirid'
+            desk.open()
+            assert window_program(desk) == newer/INSIDE/'ottiri'
+            accepted(desk, 'the third build')
+            print('PASS: the installed app opens the build that the Host took for another device')
 
             # What the system does at the next login, under another name and with this home.
             end()

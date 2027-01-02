@@ -31,6 +31,7 @@ use ottiri_protocol::msg::{
     SUBMIT_NO_NONBLOCK, SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
 use ottiri_protocol::projects::{manager_key, started_by, Manager, Started, STARTED};
+use ottiri_protocol::typing::{Arrived, Seen, Stroke, Writers};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -418,11 +419,46 @@ pub(crate) fn fence_exclusive<T>(f: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 pub(crate) enum Input {
     /// Bytes written as they are.
     Bytes(Vec<u8>),
+    /// What a view numbers, and when it came ([`Flood`]).
+    Typed(Vec<u8>, Instant),
     /// A prompt answer of the agent surface: written only while its sender still holds the
     /// right, checked under the rights fence right before each write.
     Keys(Box<Keys>),
     /// A reply from the Chat View (`term.submit`).
     Submit(Box<Submit>),
+}
+
+/// Keys that were on the way while a connection stood still come all at once. An agent takes that
+/// for a paste, and an Enter soon after it for a new line in it (Codex: for more than
+/// 150 ms, less than 300 ms). So that Enter waits until the paste is over for the agent.
+#[derive(Default)]
+struct Flood {
+    last: Option<Instant>,
+    /// So many in a row came together with the one before.
+    row: u32,
+    on: bool,
+}
+
+impl Flood {
+    /// Nobody types [`Self::ROW`] keys this fast, one after the other.
+    const TOGETHER: Duration = Duration::from_millis(4);
+    const ROW: u32 = 3;
+    const QUIET: Duration = Duration::from_millis(400);
+
+    /// How long `data`, which came at `at`, waits after what was written before it.
+    fn wait(&mut self, data: &[u8], at: Instant) -> Duration {
+        let gap = self.last.map(|it| at.saturating_duration_since(it));
+        let together = gap.is_some_and(|it| it < Self::TOGETHER);
+        self.row = if together { self.row + 1 } else { 0 };
+        let on = self.row >= Self::ROW || (self.on && gap.is_some_and(|it| it < Self::QUIET));
+        // Nothing is pasted any more after an Enter, so the next one does not wait.
+        let enter = data == b"\r";
+        (self.on, self.last) = (on && !enter, (!enter).then_some(at));
+        match on && enter {
+            true => Self::QUIET,
+            false => Duration::ZERO,
+        }
+    }
 }
 
 /// Whether typed text holds an Enter, also as the key code that agents ask for.
@@ -954,7 +990,7 @@ pub(crate) fn write_item(
     sleep: &dyn Fn(Duration),
 ) -> std::io::Result<bool> {
     let mut s = match item {
-        Input::Bytes(data) => {
+        Input::Bytes(data) | Input::Typed(data, _) => {
             w.write_all(&data)?;
             w.flush()?;
             return Ok(enters(&data));
@@ -1197,6 +1233,8 @@ pub(crate) struct Terminal {
     held: AtomicBool,
     /// Input was refused because the program does not read, and what waits is not read yet.
     input_refused: AtomicBool,
+    /// Which input it has of each view that numbers it.
+    typed: Mutex<Writers>,
 }
 
 /// How long text must stay in the agent's input before it is listed: a reply is there too
@@ -1674,6 +1712,7 @@ pub(crate) fn spawn_with(
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
         input_refused: AtomicBool::new(false),
+        typed: Mutex::default(),
     });
     let tag = short(&id);
 
@@ -1731,9 +1770,13 @@ pub(crate) fn spawn_with(
                 let (tq, dq) = (Arc::downgrade(&t), d.clone());
                 move || {
                     let mut writer = writer;
+                    let mut flood = Flood::default();
                     for item in rx {
+                        if let Input::Typed(data, at) = &item {
+                            std::thread::sleep(flood.wait(data, *at));
+                        }
                         // Keys such as arrows, and what a terminal reports, begin with Escape.
-                        let types = matches!(&item, Input::Bytes(it) if it.first() != Some(&0x1b));
+                        let types = matches!(&item, Input::Bytes(it) | Input::Typed(it, _) if it.first() != Some(&0x1b));
                         let Ok(entered) = write_item(&mut writer, item, &std::thread::sleep) else {
                             break;
                         };
@@ -4009,6 +4052,7 @@ impl Terminal {
     /// `conn` (a Mobile when `mobile`) typed: it takes over the size. Input that
     /// `may_answer` the listed prompt makes it stale, atomically with queueing it, so an
     /// answer racing it either goes first or is refused. Returns whether the PTY size changed.
+    #[allow(clippy::too_many_arguments)]
     pub fn write_input(
         &self,
         d: &Daemon,
@@ -4017,8 +4061,13 @@ impl Terminal {
         mobile: bool,
         may_answer: bool,
         handled_completion_id: Option<Uuid>,
+        typed: Option<Stroke>,
     ) -> Result<bool, String> {
         self.reply_life()?;
+        if typed.is_some_and(|it| !self.typed.lock().unwrap().is_new(it, conn)) {
+            return Ok(false);
+        }
+        d.test_point(self.id, TestPoint::InputIsNew);
         let bytes = data.as_bytes().to_vec();
         let (changed, reply_stage) = {
             let mut io = self.io.lock().unwrap();
@@ -4044,11 +4093,21 @@ impl Terminal {
             let g = self.input.lock().unwrap();
             let tx = g.as_ref().ok_or("terminal has exited")?;
             d.test_point(self.id, TestPoint::InputLocked);
-            match tx.try_send(Input::Bytes(data.into_bytes())) {
-                Ok(()) => {}
+            // The same piece can come over the old connection and the new one at once.
+            let mut writers = self.typed.lock().unwrap();
+            if typed.is_some_and(|it| !writers.is_new(it, conn)) {
+                return Ok(changed);
+            }
+            let item = match typed {
+                Some(_) => Input::Typed(data.into_bytes(), Instant::now()),
+                None => Input::Bytes(data.into_bytes()),
+            };
+            match tx.try_send(item) {
+                Ok(()) => typed.into_iter().for_each(|it| writers.wrote(it, conn)),
                 Err(TrySendError::Full(_)) => {
                     // Typed input has no answer on the wire, so the list says that it was lost.
                     let first = !self.input_refused.swap(true, Ordering::SeqCst);
+                    drop(writers);
                     drop(g);
                     drop(p);
                     if first {
@@ -4075,6 +4134,20 @@ impl Terminal {
             }
         }
         Ok(changed)
+    }
+
+    /// The same session goes on in `next`, with the numbers of what was typed.
+    pub fn hand_typed(&self, next: &Terminal) {
+        *next.typed.lock().unwrap() = self.typed.lock().unwrap().clone();
+    }
+
+    /// What has arrived of the view `writer`, and what its keys would reach now. Older connections
+    /// than `conn` bring nothing of it any more.
+    pub fn arrived(&self, writer: Uuid, conn: ConnId) -> Arrived {
+        // What is on the screen is read after the number: a question that came between is seen.
+        let last = self.typed.lock().unwrap().asks(writer, conn);
+        let seen = Seen::of(&self.info());
+        Arrived { last, seen }
     }
 
     /// Persist the size after it settles, at most once per `delay`.
@@ -4653,6 +4726,7 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         unfed: AtomicU64::new(0),
         held: AtomicBool::new(false),
         input_refused: AtomicBool::new(false),
+        typed: Mutex::default(),
     };
     Arc::new(t)
 }
@@ -4987,8 +5061,17 @@ mod status_tests {
         let (tx, rx) = sync_channel(1);
         tx.try_send(Input::Bytes(vec![])).unwrap();
         *t.input.lock().unwrap() = Some(tx);
-        let input =
-            |data: &str| t.write_input(&d, 1, data.into(), false, false, Some(f.completion_id));
+        let input = |data: &str| {
+            t.write_input(
+                &d,
+                1,
+                data.into(),
+                false,
+                false,
+                Some(f.completion_id),
+                None,
+            )
+        };
         assert_eq!(input("ö"), Err("input backlog full".into()));
         assert!(!t.info().completion_attention.unwrap().input_handled);
         // The list says that input is lost, until the program has read what waits.
@@ -5594,6 +5677,39 @@ mod status_tests {
         ops.lock().unwrap().clear();
         write_item(&mut w, Input::Bytes(b"ab".to_vec()), &sleeper(&ops)).unwrap();
         assert_eq!(*ops.lock().unwrap(), ["write \"ab\"", "flush"]);
+    }
+
+    /// Keys that come all at once are a paste for an agent: the Enter behind them waits, also when
+    /// more was typed at a normal speed in between. Nobody else's Enter does.
+    #[test]
+    fn an_enter_after_many_keys_at_once_waits() {
+        let start = Instant::now();
+        let waits = |keys: &[(u64, &str)]| {
+            let mut flood = Flood::default();
+            let waited = keys.iter().map(|(ms, key)| {
+                let at = start + Duration::from_millis(*ms);
+                u64::from(!flood.wait(key.as_bytes(), at).is_zero())
+            });
+            waited.collect::<Vec<_>>()
+        };
+        let yes = [(0, "y"), (1, "e"), (2, "s")];
+        let then = |more: &[(u64, &str)]| waits(&[&yes[..], &[(3, "!")], more].concat());
+        assert_eq!(
+            waits(&[&yes[..], &[(3, "\r"), (4, "c")]].concat()),
+            [0, 0, 0, 1, 0]
+        );
+        assert_eq!(then(&[(90, "c"), (180, "\r")]), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(then(&[(600, "c"), (650, "\r")]), [0; 6]);
+        assert_eq!(
+            then(&[(4, "\r"), (5, "\r"), (6, "\r")]),
+            [0, 0, 0, 0, 1, 0, 0]
+        );
+        // Two that come together by chance are no flood.
+        assert_eq!(waits(&[(0, "a"), (1, "b"), (60, "c"), (90, "\r")]), [0; 4]);
+        assert_eq!(
+            waits(&[(0, "\r"), (1, "\r"), (2, "\r"), (3, "\r"), (4, "\r")]),
+            [0; 5]
+        );
     }
 
     /// A long paste goes in pieces, a PTY that takes part of a piece gets the rest next, and

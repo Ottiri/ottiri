@@ -94,9 +94,7 @@ pub struct SessionsConfig {
     pub candidate_timeout: Duration,
     /// [`Sessions::open`] gives up after this long.
     pub open_timeout: Duration,
-    /// Received messages a stream may hold unread; more kills the session.
-    pub queue_messages: usize,
-    /// … and bytes.
+    /// Received bytes a stream may hold unread; more kills the session, and the peer hears it.
     pub queue_bytes: usize,
     /// A write waits this long for the Relay connection's queue to drain before it kills
     /// the session.
@@ -110,7 +108,6 @@ impl SessionsConfig {
             hs_timeout: Duration::from_secs(5),
             candidate_timeout: Duration::from_secs(30),
             open_timeout: Duration::from_secs(15),
-            queue_messages: 64,
             queue_bytes: 4 * 1024 * 1024,
             write_stall: Duration::from_secs(60),
         }
@@ -191,6 +188,10 @@ enum End {
     /// Killed: reads and writes fail.
     Killed(String),
 }
+
+const FELL_BEHIND: &str = "the reader fell behind";
+/// Received messages are joined up to this many bytes.
+const JOINED: usize = 64 * 1024;
 
 struct Rx {
     queue: VecDeque<Vec<u8>>,
@@ -629,11 +630,11 @@ impl Inner {
         }
     }
 
-    /// Sends `s` an authenticated close, without waiting: tells an initiator that installed
-    /// a candidate which expired that its session is gone. Best effort.
-    fn send_close(&self, s: &Shared) {
+    /// Sends `s` an authenticated close, without waiting for room: tells the peer that its session
+    /// is gone. Best effort.
+    fn send_close(&self, s: &Shared, why: &str) {
         s.closing.store(true, std::sync::atomic::Ordering::Release);
-        let Ok(env) = lk(&s.sealer).seal_close(EXPIRED) else {
+        let Ok(env) = lk(&s.sealer).seal_close(why) else {
             return;
         };
         if let Some(c) = self.connector() {
@@ -660,7 +661,7 @@ impl Inner {
             }
         }
         if authorized {
-            self.send_close(s);
+            self.send_close(s, EXPIRED);
         }
     }
 
@@ -1024,15 +1025,24 @@ impl Inner {
                 if rx.end.is_some() {
                     return;
                 }
-                if rx.queue.len() >= self.cfg.queue_messages
-                    || rx.bytes + body.len() > self.cfg.queue_bytes
-                {
+                if rx.bytes + body.len() > self.cfg.queue_bytes {
                     drop(rx);
-                    self.kill(&s, "the reader fell behind");
+                    self.kill(&s, FELL_BEHIND);
+                    // Else the peer goes on writing to nobody. Not on this thread: a writer that
+                    // waits for room in the connection holds the sealer.
+                    let hub = self.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("session-close".into())
+                        .spawn(move || hub.send_close(&s, FELL_BEHIND));
                     return;
                 }
                 rx.bytes += body.len();
-                rx.queue.push_back(body);
+                // Each key that a person types is a message, and many come at once after a stall:
+                // joined, they take no more room than their bytes.
+                match rx.queue.back_mut() {
+                    Some(last) if last.len() + body.len() <= JOINED => last.extend(body),
+                    _ => rx.queue.push_back(body),
+                }
                 s.cv.notify_all();
             }
             Ok((inner::CLOSE, reason)) => {
@@ -2125,12 +2135,8 @@ mod tests {
     }
 
     /// What `s` received and nobody read yet.
-    fn queued(s: &SessionStream) -> Vec<Vec<u8>> {
-        lk(&s.s.rx).queue.iter().cloned().collect()
-    }
-
-    fn v(b: &[u8]) -> Vec<u8> {
-        b.to_vec()
+    fn queued(s: &SessionStream) -> Vec<u8> {
+        lk(&s.s.rx).queue.iter().flatten().copied().collect()
     }
 
     #[test]
@@ -2148,13 +2154,13 @@ mod tests {
             "a session handed out before it was confirmed"
         );
         rig.feed(&data(&mut a, b"a1"));
-        assert_eq!(queued(&old), vec![v(b"a0"), v(b"a1")]);
+        assert_eq!(queued(&old), b"a0a1");
         assert!(old.is_open());
         // The first message on the new session confirms it and ends the old one.
         rig.feed(&data(&mut b, b"b0"));
         assert_eq!(rig.count(), 2);
         let new = rig.accepted(1);
-        assert_eq!(queued(&new), vec![v(b"b0")]);
+        assert_eq!(queued(&new), b"b0");
         assert!(old.is_killed());
         assert_eq!(old.ended().as_deref(), Some("replaced by a newer session"));
         // The old session's next message, valid and in order, is dropped.
@@ -2165,7 +2171,7 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(rig.count(), 2);
         assert!(new.is_open());
-        assert_eq!(queued(&new), vec![v(b"b0")]);
+        assert_eq!(queued(&new), b"b0");
         assert_eq!(rig.sessions.peers(), vec![rig.mobile()]);
     }
 
@@ -2201,13 +2207,13 @@ mod tests {
         assert_eq!(slot(&rig), (true, true));
         assert_eq!(rig.count(), 1);
         rig.feed(&data(&mut a, b"a2"));
-        assert_eq!(queued(&old), vec![v(b"a0"), v(b"a1"), v(b"a2")]);
+        assert_eq!(queued(&old), b"a0a1a2");
         // The genuine one confirms; the new stream gets it first, then what follows.
         rig.feed(&right);
         rig.feed(&data(&mut b, b"b1"));
         assert_eq!(slot(&rig), (true, false));
         let new = rig.accepted(1);
-        assert_eq!(queued(&new), vec![v(b"b0"), v(b"b1")]);
+        assert_eq!(queued(&new), b"b0b1");
         assert!(old.is_killed());
     }
 
@@ -2225,7 +2231,7 @@ mod tests {
         rig.feed(&data(&mut a, b"a1"));
         assert_eq!(rig.count(), 1);
         assert!(rig.accepted(0).is_open());
-        assert_eq!(queued(&rig.accepted(0)), vec![v(b"a0"), v(b"a1")]);
+        assert_eq!(queued(&rig.accepted(0)), b"a0a1");
     }
 
     #[test]
@@ -2252,7 +2258,7 @@ mod tests {
         assert_eq!(slot(&rig), (false, true));
         rig.feed(&data(&mut b, b"b0"));
         assert_eq!(rig.count(), 2);
-        assert_eq!(queued(&rig.accepted(1)), vec![v(b"b0")]);
+        assert_eq!(queued(&rig.accepted(1)), b"b0");
 
         // A forged candidate message kills the candidate, not the old session.
         let (rig, mut a, mut b) = overlap(Duration::from_secs(5));
@@ -2263,7 +2269,7 @@ mod tests {
         assert_eq!(slot(&rig), (true, false));
         assert_eq!(rig.count(), 1);
         rig.feed(&data(&mut a, b"a1"));
-        assert_eq!(queued(&rig.accepted(0)), vec![v(b"a0"), v(b"a1")]);
+        assert_eq!(queued(&rig.accepted(0)), b"a0a1");
         // The genuine message after the forgery is too late: that session is gone.
         rig.feed(&data(&mut b, b"b1"));
         assert_eq!(rig.count(), 1);
@@ -2350,7 +2356,7 @@ mod tests {
         );
         // The old session never noticed.
         rig.feed(&data(&mut a, b"a1"));
-        assert_eq!(queued(&rig.accepted(0)), vec![v(b"a0"), v(b"a1")]);
+        assert_eq!(queued(&rig.accepted(0)), b"a0a1");
         // The genuine late message gets one more close and confirms nothing; the next one
         // and a forged one get nothing.
         rig.feed(&data(&mut b, b"b0"));
@@ -2391,7 +2397,7 @@ mod tests {
         assert_eq!(rig.count(), 1, "the replaced candidate was confirmed");
         rig.feed(&data(&mut c, b"c0"));
         assert_eq!(rig.count(), 2);
-        assert_eq!(queued(&rig.accepted(1)), vec![v(b"c0")]);
+        assert_eq!(queued(&rig.accepted(1)), b"c0");
         assert!(rig.accepted(0).is_killed());
     }
 
@@ -2606,7 +2612,7 @@ mod tests {
         assert_eq!(slot(&rig), (true, false), "a candidate under the live id");
         // The old session's DATA still reaches it.
         rig.feed(&data(&mut a, b"a1"));
-        assert_eq!(queued(&rig.accepted(0)), vec![v(b"a0"), v(b"a1")]);
+        assert_eq!(queued(&rig.accepted(0)), b"a0a1");
         // And a candidate's id is not reused either.
         let (b_init, hs1) = rig.hs1(None);
         rig.feed(&hs1);
@@ -2705,7 +2711,7 @@ mod tests {
         let (mut sealer, _) = init.finish(&answer).unwrap().split();
         pair.envelope(mkey, &sealer.seal(inner::STREAM, b"d0").unwrap());
         assert_eq!(accepted.lock().unwrap().len(), 1);
-        assert_eq!(queued(&accepted.lock().unwrap()[0]), vec![v(b"d0")]);
+        assert_eq!(queued(&accepted.lock().unwrap()[0]), b"d0");
         // The outbound side never saw it: its open is as it was.
         let st = lk(&pair.outbound.inner.st);
         assert!(st.live.is_empty());

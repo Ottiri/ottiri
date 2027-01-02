@@ -169,6 +169,8 @@ Build and sign with Xcode or your own scripts. `OTTIRI_BUILD_NUMBER` sets the bu
 
 **Photos.** The app sends a JPEG of at most 2048 pixels and 2 MiB, without metadata. The Host keeps it in a private folder outside the project.
 
+**Typing without a connection.** What is typed in the Terminal View while the connection is away is kept for 5 seconds and sent once, in order, when it is back (`crates/protocol/src/typing.rs`, the same rules as on the Desktop). After that, or when the session was started again or asks something new, it is dropped and the screen says so.
+
 **The terminal page.** `src/terminal/html.generated.ts` holds the whole page: xterm.js, its styles and `src/terminal/page/page.js`. It may not load anything from the network, and it can never send input itself. After a change to `page.js` or `@xterm/*`, run `node scripts/build-terminal-html.mjs` and commit the result.
 
 ## Push notifications

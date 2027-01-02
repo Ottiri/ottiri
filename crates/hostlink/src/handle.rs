@@ -19,6 +19,7 @@ use crate::manager::ManagerConfig;
 use crate::status::{HostSnapshot, HostStatus, StatusKind};
 use ottiri_core::transfer::UPLOAD_OUTCOME_UNKNOWN;
 use ottiri_protocol::msg::{ClientMsg, OpenReply, OpenSpec, TerminalInfo};
+use ottiri_protocol::typing::Stroke;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -410,6 +411,7 @@ impl Shared {
 
     /// Emit the status if it changed since the last emit.
     pub(crate) fn publish(&self, st: &mut State) {
+        st.status.note_away(crate::status::now_ms());
         if st.published.as_ref() != Some(&st.status) {
             st.published = Some(st.status.clone());
             self.snap.lock().unwrap().status = st.status.clone();
@@ -1658,6 +1660,7 @@ impl HostHandle {
         terminal: Uuid,
         data: String,
         observed: Option<Uuid>,
+        typed: Option<Stroke>,
         target: Option<InputTarget>,
     ) -> Result<u64, HostError> {
         let hub = self.sh.hubs.lock().unwrap().get(&terminal).cloned();
@@ -1693,6 +1696,7 @@ impl HostHandle {
                 terminal,
                 data,
                 handled_completion_id: observed.filter(|_| ep.completion_attention),
+                typed,
             })
         };
         if let Some(hub) = hub {
@@ -1926,6 +1930,7 @@ impl HostHandle {
         t: Uuid,
         data: String,
         observed: Option<Uuid>,
+        typed: Option<Stroke>,
         target: Option<InputTarget>,
     ) -> Result<(), HostError> {
         let ep = quick(&self.sh.ep)?;
@@ -1936,6 +1941,7 @@ impl HostHandle {
             terminal: t,
             data,
             handled_completion_id: observed.filter(|_| ep.completion_attention),
+            typed,
         })
     }
 
@@ -2052,6 +2058,18 @@ impl HostHandle {
             ClientMsg::TermCommands { terminal },
             &[ottiri_protocol::cap::TERM_COMMANDS],
             "this Daemon does not list the skills of an agent",
+            None,
+            w,
+        );
+    }
+
+    /// How much of what the view `writer` typed has arrived, as
+    /// [`ottiri_protocol::typing::Arrived`].
+    pub fn term_typed(&self, terminal: Uuid, writer: Uuid, w: Waiter) {
+        self.gated(
+            ClientMsg::TermTyped { terminal, writer },
+            &[ottiri_protocol::cap::TYPED],
+            "this Daemon does not count what is typed",
             None,
             w,
         );
@@ -2997,7 +3015,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             access
-                .term_input(terminal, "must not send".into(), None, None)
+                .term_input(terminal, "must not send".into(), None, None, None)
                 .unwrap_err()
                 .code,
             HostErrorCode::Offline
@@ -3037,7 +3055,7 @@ pub(crate) mod tests {
         assert_identity_access_refused(&access, terminal);
         assert!(!access.status().usable());
         owner
-            .term_input(terminal, "direct unknown".into(), None, None)
+            .term_input(terminal, "direct unknown".into(), None, None, None)
             .unwrap();
         assert_eq!(
             first.read_json()["data"],
@@ -3058,7 +3076,7 @@ pub(crate) mod tests {
             let _blocked_delivery = sh.lock();
             let bounded_view = HostHandle::for_identity(owner.clone(), original);
             bounded_view
-                .term_input(terminal, "identity proven".into(), None, None)
+                .term_input(terminal, "identity proven".into(), None, None, None)
                 .unwrap();
             bounded_view.term_resize(terminal, 100, 40).unwrap();
         }
@@ -3079,7 +3097,13 @@ pub(crate) mod tests {
         assert!(sh.observe_identity(replacement_gen, changed));
         assert_identity_access_refused(&access, terminal);
         owner
-            .term_input(terminal, "independent changed identity".into(), None, None)
+            .term_input(
+                terminal,
+                "independent changed identity".into(),
+                None,
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(
             replacement.read_json()["data"],
@@ -3093,7 +3117,7 @@ pub(crate) mod tests {
         assert!(sh.observe_identity(retargeted_gen, original));
         assert_identity_access_refused(&access, terminal);
         owner
-            .term_input(terminal, "independent retarget".into(), None, None)
+            .term_input(terminal, "independent retarget".into(), None, None, None)
             .unwrap();
         assert_eq!(retargeted.read_json()["data"], "independent retarget");
     }
@@ -3148,7 +3172,7 @@ pub(crate) mod tests {
         );
         let (mut returning, _returning_link, returning_gen) = connect(&sh, vec![info(terminal)]);
         owner
-            .term_input(terminal, "unknown again".into(), None, None)
+            .term_input(terminal, "unknown again".into(), None, None, None)
             .unwrap();
         assert_eq!(returning.read_json()["t"], "term.input");
         assert!(sh.observe_identity(returning_gen, original));
@@ -3259,14 +3283,14 @@ pub(crate) mod tests {
                 completion_id: Uuid::new_v4(),
                 input_handled: false,
             });
-        h.term_input(t, "ö".into(), Some(f), Some(original))
+        h.term_input(t, "ö".into(), Some(f), None, Some(original))
             .unwrap();
         let raw = p.expect("term.input");
         assert_eq!(raw["handledCompletionId"], f.to_string());
         assert_eq!(raw["data"], "ö");
         let mut old = connect_capable(&sh, vec![info(t)], &[]);
         assert!(h
-            .term_input(t, "old link".into(), Some(f), Some(original))
+            .term_input(t, "old link".into(), Some(f), None, Some(original))
             .is_err());
         let current = sh.ep.lock().unwrap().input_target;
         assert!(h
@@ -3274,27 +3298,28 @@ pub(crate) mod tests {
                 t,
                 "old config".into(),
                 Some(f),
+                None,
                 Some(InputTarget {
                     config_generation: current.config_generation + 1,
                     ..current
                 })
             )
             .is_err());
-        h.term_input(t, "x".into(), Some(f), None).unwrap();
+        h.term_input(t, "x".into(), Some(f), None, None).unwrap();
         assert!(old
             .expect("term.input")
             .get("handledCompletionId")
             .is_none());
         sh.set_link(&mut sh.lock(), None);
         assert!(h
-            .term_input(t, "not replayed".into(), Some(f), None)
+            .term_input(t, "not replayed".into(), Some(f), None, None)
             .is_err());
         let mut back = connect_capable(
             &sh,
             vec![info(t)],
             &[ottiri_protocol::cap::TERM_COMPLETION_ATTENTION],
         );
-        h.term_input(t, "next action".into(), Some(f), None)
+        h.term_input(t, "next action".into(), Some(f), None, None)
             .unwrap();
         assert_eq!(back.expect("term.input")["data"], "next action");
     }
@@ -3530,7 +3555,7 @@ pub(crate) mod tests {
         entered_rx.recv_timeout(T5).unwrap();
         assert!(sh.st.try_lock().is_err());
         assert_eq!(h.status().link_generation, predecessor.link_generation);
-        let during = h.term_input(t, "obsolete action".into(), None, Some(predecessor));
+        let during = h.term_input(t, "obsolete action".into(), None, None, Some(predecessor));
         release_tx.send(()).unwrap();
         assert_eq!(adoption.join().unwrap(), Some(0));
         assert_eq!(during.unwrap_err().code, HostErrorCode::Offline);
@@ -3538,7 +3563,7 @@ pub(crate) mod tests {
             config_generation: h.status().config_generation,
             link_generation: gen,
         };
-        h.term_input(t, "current action".into(), None, Some(current))
+        h.term_input(t, "current action".into(), None, None, Some(current))
             .unwrap();
         // No predecessor bytes may have reached the successor ahead of this action.
         let next = successor.read_json();
@@ -3684,7 +3709,7 @@ pub(crate) mod tests {
             sh.publish(&mut st);
         };
         interrupt(true);
-        let typed = h.term_input(t, "typed late".into(), None, None);
+        let typed = h.term_input(t, "typed late".into(), None, None, None);
         assert_eq!(typed.unwrap_err().code, HostErrorCode::Offline);
         let (tx, rx) = std::sync::mpsc::channel();
         h.reply_submit(
@@ -3695,7 +3720,7 @@ pub(crate) mod tests {
             Box::new(move |r| tx.send(r).unwrap()),
         );
         interrupt(false);
-        h.term_input(t, "now".into(), None, None).unwrap();
+        h.term_input(t, "now".into(), None, None, None).unwrap();
         // The first that comes is what was typed after the Host answered.
         assert_eq!(peer.read_json()["data"], "now");
         let sent = rx.try_recv().expect("told at once");
@@ -3794,7 +3819,7 @@ pub(crate) mod tests {
         p3.expect("hello");
         p3.expect("term.attach");
         // No second attach was sent: the next message is our probe.
-        h.term_input(t, "probe".into(), None, None).unwrap();
+        h.term_input(t, "probe".into(), None, None, None).unwrap();
         assert_eq!(p3.read_json()["t"], "term.input");
     }
 
@@ -3926,7 +3951,7 @@ pub(crate) mod tests {
             HostErrorCode::Offline
         );
         assert_eq!(
-            h.term_input(Uuid::nil(), "x".into(), None, None)
+            h.term_input(Uuid::nil(), "x".into(), None, None, None)
                 .unwrap_err()
                 .code,
             HostErrorCode::Offline
@@ -4208,7 +4233,7 @@ pub(crate) mod tests {
         assert_eq!(b.wait_text("REPLAY"), "\x1bcREPLAY");
         assert!(sh.lock().atts.contains_key(&t));
         // No detach went out: the next message is our probe.
-        h.term_input(t, "probe".into(), None, None).unwrap();
+        h.term_input(t, "probe".into(), None, None, None).unwrap();
         assert_eq!(peer.read_json()["t"], "term.input");
     }
 

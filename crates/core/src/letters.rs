@@ -9,7 +9,7 @@
 //! be reached from it is open. What is not certain counts as open: at worst an end comes late.
 
 use ottiri_protocol::agent_control::TerminalRef;
-use ottiri_protocol::msg::TurnBroke;
+use ottiri_protocol::msg::{ReturnReason, TurnBroke};
 use ottiri_protocol::notice::{
     LetterRef, NoticeSession, NoticeWhy, Receipt, ReceiptState, Told as Hears, RECEIPT_SENT_MAX,
 };
@@ -29,6 +29,9 @@ pub const PAUSE_TEAM: u64 = 5_000;
 pub const SILENT: u64 = 30 * 60_000;
 /// Likewise for a Host that does not answer.
 pub const OFFLINE: u64 = 10 * 60_000;
+/// The sender of what came back is told by its own Host. While that one does not answer for this long,
+/// nobody waits for it.
+pub const GONE: u64 = 60_000;
 /// After this long the user is told that it still goes on.
 pub const LONG: u64 = 2 * 60 * 60_000;
 /// A Host that has a request asks for its letters more often than this.
@@ -48,6 +51,7 @@ const LISTED_MAX: usize = 64;
 pub struct Limits {
     pub silent: u64,
     pub offline: u64,
+    pub gone: u64,
     pub long: u64,
 }
 
@@ -56,6 +60,7 @@ impl Default for Limits {
         Limits {
             silent: SILENT,
             offline: OFFLINE,
+            gone: GONE,
             long: LONG,
         }
     }
@@ -204,6 +209,15 @@ struct Item {
     /// When another Host last asked for it.
     #[serde(default)]
     asked: u64,
+    /// The session of this Host that sent it. Not for what Ottiri says itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<Uuid>,
+    /// The session of another Host that sent it, under the key that this Host has for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<Uuid>,
+    /// It had to wait and came back, and its sender does not know that yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<ReturnReason>,
 }
 
 /// The user's request that an [`Item`] began.
@@ -257,6 +271,30 @@ struct Away {
     older: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow: Option<Follow>,
+    /// The session of this Host that sent it. Not for what Ottiri says itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<Uuid>,
+    /// It waits there for a free input, under this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<Uuid>,
+    /// It came back from there, and its sender does not know that yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<ReturnReason>,
+    /// Its sender knows that it came back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    known: bool,
+}
+
+/// A message of `by` that came back after it had waited.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Back {
+    pub letter: Uuid,
+    pub by: Uuid,
+    /// The id that its sender has of it.
+    pub reply: Uuid,
+    /// Whom it was for.
+    pub who: NoticeSession,
+    pub why: ReturnReason,
 }
 
 /// How this Host sees what becomes of a letter that it sent to an older one: by waiting for the turn
@@ -334,6 +372,9 @@ pub enum What {
 struct Walk {
     seen: BTreeSet<Uuid>,
     open: Vec<NoticeSession>,
+    /// Those whose sender is still to be told that a letter came back, or may have to be. In `open` when
+    /// nothing else is.
+    pending: Vec<NoticeSession>,
     lost: Vec<(NoticeSession, NoticeWhy)>,
     worked: BTreeSet<Uuid>,
     /// Letters on other Hosts, by Host.
@@ -389,25 +430,37 @@ impl Book {
                 }
             }
         }
+        let by = (!note).then_some(from);
         match to {
             To::Here(session) => {
-                let it = Item::new(session, print, State::Reserved, now);
+                let mut it = Item::new(session, print, State::Reserved, now);
+                it.by = by;
                 self.items.entry(letter).or_insert(it);
             }
             To::Host(host) => {
                 self.hosts.entry(host.clone()).or_insert(now);
                 let away = self.away.entry(letter);
-                away.or_insert(Away::new(host, now)).flying = true;
+                let it = away.or_insert(Away::new(host, now));
+                (it.flying, it.by) = (true, by);
             }
         }
     }
 
-    /// A letter of another Host came for `session`. `false`: this Host had it already.
-    pub fn arrives(&mut self, letter: Uuid, session: Uuid, print: Option<Print>, now: u64) -> bool {
+    /// A letter of another Host came for `session`, from its session `from`. `false`: this Host had it
+    /// already.
+    pub fn arrives(
+        &mut self,
+        letter: Uuid,
+        from: Option<Uuid>,
+        session: Uuid,
+        print: Option<Print>,
+        now: u64,
+    ) -> bool {
         if self.items.contains_key(&letter) {
             return false;
         }
-        let it = Item::new(session, print, State::Reserved, now);
+        let mut it = Item::new(session, print, State::Reserved, now);
+        it.from = from;
         self.items.insert(letter, it);
         self.coming.remove(&letter);
         true
@@ -428,19 +481,122 @@ impl Book {
     pub fn returned(&mut self, letter: Uuid) {
         if let Some(it) = self.items.get_mut(&letter) {
             let dropped = it.state == State::Lost && it.broke == Some(NoticeWhy::Unchecked);
-            if dropped || matches!(it.state, State::Reserved | State::Waiting) {
+            let told = it.back.take().is_some();
+            if told || dropped || matches!(it.state, State::Reserved | State::Waiting) {
                 (it.state, it.broke) = (State::Returned, None);
+            }
+        } else if let Some(it) = self.away.get_mut(&letter) {
+            (it.back, it.queued, it.known) = (None, None, true);
+            it.is_known();
+        }
+    }
+
+    /// The same of the one that another Host calls `reply`.
+    pub fn returned_there(&mut self, reply: Uuid) {
+        let mut all = self.away.iter();
+        if let Some((letter, _)) = all.find(|(_, it)| it.queued == Some(reply)) {
+            let letter = *letter;
+            self.returned(letter);
+        }
+    }
+
+    /// `letter` had to wait, and now it is not typed any more. Its sender still thinks that it is, until
+    /// it is told ([`Self::backs`]).
+    pub fn dropped(&mut self, letter: Uuid, why: ReturnReason, now: u64) {
+        if let Some(it) = self.items.get_mut(&letter) {
+            if matches!(it.state, State::Reserved | State::Waiting) {
+                (it.state, it.broke) = (State::Lost, Some(NoticeWhy::Unchecked));
+                (it.broke_at, it.back) = (now, Some(why));
             }
         }
     }
 
-    /// `letter` had to wait, and now it is not typed any more. Its sender still thinks that it is.
-    pub fn dropped(&mut self, letter: Uuid, now: u64) {
-        if let Some(it) = self.items.get_mut(&letter) {
-            if matches!(it.state, State::Reserved | State::Waiting) {
-                (it.state, it.broke) = (State::Lost, Some(NoticeWhy::Unchecked));
-                it.broke_at = now;
+    /// `letter` waits on its Host for a free input. `reply`: its id there.
+    pub fn waits_there(&mut self, letter: Uuid, reply: Uuid) {
+        if let Some(it) = self.away.get_mut(&letter) {
+            it.queued = it.by.map(|_| reply);
+        }
+    }
+
+    /// The letters that wait here for a free input, with the session of each.
+    pub fn held_back(&self) -> Vec<(Uuid, Uuid)> {
+        let held = self.items.iter();
+        held.filter(|(_, it)| it.state == State::Reserved)
+            .map(|(id, it)| (it.session, *id))
+            .collect()
+    }
+
+    /// What came back and whose sender, a session of this Host, is still to be told.
+    pub fn backs(&self) -> Vec<Back> {
+        let here = self.items.iter().filter_map(|(id, it)| {
+            let (letter, reply, who) = (*id, *id, it.who());
+            let (by, why) = (it.by?, it.back?);
+            Some(Back {
+                letter,
+                by,
+                reply,
+                who,
+                why,
+            })
+        });
+        let away = self.away.iter().filter_map(|(id, it)| {
+            Some(Back {
+                letter: *id,
+                by: it.by?,
+                reply: it.queued?,
+                who: it.who(&it.host),
+                why: it.back?,
+            })
+        });
+        here.chain(away).collect()
+    }
+
+    /// Ottiri tells `by` with `note` that `letters` came back. What they belonged to goes on with that.
+    pub fn tells_back(
+        &mut self,
+        by: Uuid,
+        letters: &[Uuid],
+        note: Uuid,
+        print: Option<Print>,
+        now: u64,
+    ) {
+        let to = LetterRef {
+            letter: note,
+            host: None,
+        };
+        let sent = Sent {
+            to,
+            at: now,
+            print: None,
+        };
+        let of = |it: &Sent| letters.contains(&it.to.letter);
+        for it in self.items.values_mut().filter(|it| it.sent.iter().any(of)) {
+            it.add(sent.clone());
+        }
+        for s in self.sessions.values_mut() {
+            if s.sent.iter().any(of) {
+                s.sent.push(sent.clone());
             }
+        }
+        let it = Item::new(by, print, State::Reserved, now);
+        self.items.insert(note, it);
+    }
+
+    /// The sender of `letter` cannot be told that it came back.
+    pub fn back_unheard(&mut self, letter: Uuid) {
+        if let Some(it) = self.items.get_mut(&letter) {
+            it.back = None;
+        } else if let Some(it) = self.away.get_mut(&letter) {
+            (it.back, it.queued) = (None, None);
+        }
+    }
+
+    /// The session `by`, of this Host or under its key of another, closes `session`: it knows what
+    /// comes of its messages that wait there.
+    pub fn closed_by(&mut self, session: Uuid, by: Uuid) {
+        let waits = |it: &Item| it.state == State::Reserved && [it.by, it.from].contains(&Some(by));
+        for letter in self.of(session, waits) {
+            self.returned(letter);
         }
     }
 
@@ -1016,7 +1172,7 @@ impl Book {
         for it in self.items.values_mut().filter(|it| it.session == session) {
             it.name = name.clone();
             if it.state == State::Reserved {
-                it.state = State::Returned;
+                (it.state, it.back) = (State::Returned, Some(ReturnReason::Ended));
             }
         }
     }
@@ -1034,7 +1190,7 @@ impl Book {
         for it in self.items.values_mut() {
             if it.state == State::Reserved {
                 (it.state, it.broke) = (State::Lost, Some(NoticeWhy::Restarted));
-                it.broke_at = now;
+                (it.broke_at, it.back) = (now, Some(ReturnReason::Stopping));
             }
         }
         let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
@@ -1071,12 +1227,15 @@ impl Book {
     // What the Hosts say to each other.
 
     /// The letters to ask each other Host for. [`Self::learns`] takes the answers.
-    pub fn questions(&self) -> BTreeMap<String, Vec<Uuid>> {
+    pub fn questions(&self, now: u64) -> BTreeMap<String, Vec<Uuid>> {
         let mut all: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
         for id in self.asks() {
             for (host, letters) in self.walk(id).away {
                 all.entry(host).or_default().extend(letters);
             }
+        }
+        for (id, it) in self.away.iter().filter(|(_, it)| it.is_watched(now)) {
+            all.entry(it.host.clone()).or_default().insert(*id);
         }
         let order = |letters: BTreeSet<Uuid>| {
             let mut letters: Vec<Uuid> = letters.into_iter().collect();
@@ -1135,6 +1294,7 @@ impl Book {
     }
 
     fn receipt(&mut self, letter: Uuid, now: u64) -> Receipt {
+        let backs: Vec<Uuid> = self.backs().into_iter().map(|it| it.letter).collect();
         let mut receipt = Receipt::new(letter, ReceiptState::Unknown);
         let Some(it) = self.items.get_mut(&letter).filter(|it| it.ask.is_none()) else {
             if let Some(it) = self.away.get(&letter).filter(|it| it.follow.is_some()) {
@@ -1162,6 +1322,11 @@ impl Book {
         if matches!(it.state, State::Ended | State::Lost) && it.sent.iter().any(flies) {
             receipt.state = ReceiptState::Reading;
         }
+        let comes_back = |sent: &Sent| {
+            let id = &sent.to.letter;
+            backs.contains(id) || away.get(id).is_some_and(|it| it.is_watched(now))
+        };
+        receipt.pending = it.sent.iter().any(comes_back);
         let sent = it.sent.iter().map(|sent| {
             let mut to = sent.to.clone();
             let follows = |it: &Away| it.follow.is_some();
@@ -1173,6 +1338,7 @@ impl Book {
         receipt.sent = sent.collect();
         receipt.cut = it.cut;
         receipt.why = it.broke.filter(|_| receipt.state == ReceiptState::Lost);
+        (receipt.back, receipt.held) = (it.back, it.state == State::Reserved);
         receipt.session = Some(it.who());
         if let Some(s) = self.sessions.get(&it.session) {
             receipt.silent_ms = Some(now.saturating_sub(s.alive));
@@ -1224,6 +1390,11 @@ impl Book {
             if receipt.needs_you {
                 it.needed = now;
             }
+            if it.queued.is_some() && it.back.is_none() {
+                it.back = receipt.back;
+                // Typed by now, or its Host is an older one that does not say.
+                it.queued = it.queued.filter(|_| receipt.held || it.back.is_some());
+            }
             let was = it.receipt.as_ref().map(|had| had.state);
             if receipt.state == ReceiptState::Lost && was != Some(ReceiptState::Lost) {
                 it.lost = now;
@@ -1234,6 +1405,7 @@ impl Book {
             receipt.sent.truncate(RECEIPT_SENT_MAX);
             let sent = receipt.sent.clone();
             (it.older, it.receipt) = (it.follow.is_some(), Some(receipt));
+            it.is_known();
             for to in sent {
                 if let Some(host) = to.host {
                     self.hosts.entry(host.clone()).or_insert(now);
@@ -1487,6 +1659,12 @@ impl Book {
         {
             *at = 0;
         }
+        for it in self.away.values_mut() {
+            let heard = self.hosts.get(&it.host).copied().unwrap_or(0);
+            if let Some(receipt) = &mut it.receipt {
+                receipt.pending &= heard.saturating_add(self.limits.gone) > now;
+            }
+        }
         for it in self.away.values_mut().filter(|it| it.open() && !it.flying) {
             if it.older && it.follow.is_none() && it.alive + self.limits.silent <= now {
                 it.unchecked(now);
@@ -1523,14 +1701,14 @@ impl Book {
         }
         self.away.retain(|id, it| {
             let others = it.follow.is_some() && (it.open() || it.alive + KEPT > now);
-            it.flying || used.contains(id) || others
+            it.flying || used.contains(id) || others || it.back.is_some() || it.is_watched(now)
         });
         self.coming.retain(|id, _| used.contains(id));
         let hosts: BTreeSet<&String> = self.away.values().map(|it| &it.host).collect();
         self.hosts.retain(|host, _| hosts.contains(host));
         let open = |it: &Item| {
             let open = [State::Reserved, State::Waiting, State::Reading];
-            it.ask.is_some() || open.contains(&it.state)
+            it.ask.is_some() || open.contains(&it.state) || (it.by.is_some() && it.back.is_some())
         };
         self.items
             .retain(|id, it| open(it) || used.contains(id) || it.at.max(it.asked) + KEPT > now);
@@ -1794,6 +1972,9 @@ impl Book {
                 Some(host) => self.visit_away(&mut walk, to.letter, &host, again, &mut left),
             }
         }
+        if walk.open.is_empty() {
+            walk.open.append(&mut walk.pending);
+        }
         let s = self.sessions.get(&home);
         walk.add(s);
         walk.worked.remove(&home);
@@ -1818,7 +1999,12 @@ impl Book {
             }
             return;
         };
+        // One that came back goes on with what its sender does then.
+        let back = it.by.is_some() && it.back.is_some();
         let open = matches!(it.state, State::Reserved | State::Waiting | State::Reading);
+        if back {
+            walk.pending.push(it.who());
+        }
         if open {
             walk.open.push(it.who());
             walk.add(self.sessions.get(&it.session));
@@ -1826,7 +2012,7 @@ impl Book {
         if it.state != State::Returned && it.session != home {
             walk.worked.insert(it.session);
         }
-        if let (State::Lost, Some(why)) = (it.state, it.broke) {
+        if let (State::Lost, Some(why), false) = (it.state, it.broke, back) {
             if again <= it.broke_at {
                 walk.lost.push((it.who(), why));
             }
@@ -1852,22 +2038,18 @@ impl Book {
         walk.away.entry(host.to_string()).or_default().push(id);
         let away = self.away.get(&id);
         let receipt = away.and_then(|it| it.receipt.as_ref());
-        let mut who = receipt
-            .and_then(|it| it.session.clone())
-            .unwrap_or_default();
-        who.terminal = who.terminal.or_else(|| {
-            Some(TerminalRef {
-                host: Some(host.to_string()),
-                terminal: away?.to?,
-            })
-        });
+        let who = away.map(|it| it.who(host)).unwrap_or_default();
         let state = receipt.map(|it| it.state);
         let open = [
             None,
             Some(ReceiptState::Waiting),
             Some(ReceiptState::Reading),
         ];
-        if open.contains(&state) {
+        let back = away.is_some_and(|it| it.back.is_some());
+        if back || receipt.is_some_and(|it| it.pending) {
+            walk.pending.push(who.clone());
+        }
+        if !back && open.contains(&state) {
             walk.open.push(who.clone());
             let heard = self.hosts.get(host).copied().unwrap_or(0);
             if walk.offline.as_ref().is_none_or(|(at, _)| heard < *at) {
@@ -1887,7 +2069,7 @@ impl Book {
             walk.worked.insert(id);
         }
         let lost = away.map_or(0, |it| it.lost);
-        if state == Some(ReceiptState::Lost) && again <= lost {
+        if state == Some(ReceiptState::Lost) && again <= lost && !back {
             let why = receipt.why.unwrap_or(NoticeWhy::Unchecked);
             walk.lost.push((who.clone(), why));
         }
@@ -1939,6 +2121,39 @@ impl Away {
             lost: 0,
             older: false,
             follow: None,
+            by: None,
+            queued: None,
+            back: None,
+            known: false,
+        }
+    }
+
+    fn who(&self, host: &str) -> NoticeSession {
+        let receipt = self.receipt.as_ref();
+        let mut who = receipt
+            .and_then(|it| it.session.clone())
+            .unwrap_or_default();
+        who.terminal = who.terminal.or_else(|| {
+            Some(TerminalRef {
+                host: Some(host.to_string()),
+                terminal: self.to?,
+            })
+        });
+        who
+    }
+
+    /// Whether its Host is asked for it also when no request leads to it: it may come back.
+    fn is_watched(&self, now: u64) -> bool {
+        let asks = self.follow.is_none() && !self.older && self.alive.max(self.asked) + KEPT > now;
+        self.queued.is_some() && self.back.is_none() && self.open() && asks
+    }
+
+    /// What its sender knows is not lost.
+    fn is_known(&mut self) {
+        if let Some(it) = self.receipt.as_mut().filter(|_| self.known) {
+            if it.state == ReceiptState::Lost {
+                (it.state, it.why) = (ReceiptState::Returned, None);
+            }
         }
     }
 
@@ -1977,6 +2192,9 @@ impl Item {
             cut: false,
             ask: None,
             asked: 0,
+            from: None,
+            by: None,
+            back: None,
         }
     }
 

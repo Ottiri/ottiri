@@ -46,7 +46,7 @@ pub mod vault;
 pub use caps::HostFeatures;
 pub use commands::AgentCommandView;
 pub use error::FfiError;
-pub use live::{LiveEvent, LiveState};
+pub use live::{LiveEvent, LiveState, TypingLost, TypingState};
 pub use prompt::AnswerOutcome;
 pub use rights::{RightsBasis, RightsChangeView};
 pub use ring::{Config, Phase};

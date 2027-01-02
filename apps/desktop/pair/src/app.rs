@@ -32,17 +32,30 @@ pub fn programs(folder: &Path) -> PathBuf {
     folder.join(APP).join(PROGRAMS)
 }
 
+/// The user's own home, where `HOME` names the one of the profile.
+static USER_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// For a Host: its `HOME` is a folder of the profile, and the window looks for builds in the home
+/// of the user.
+pub fn of_user(home: PathBuf) {
+    let _ = USER_HOME.set(home);
+}
+
+fn home() -> Option<PathBuf> {
+    let own = USER_HOME.get().cloned();
+    own.or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+}
+
 /// Where newer builds go.
 pub fn builds() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = home()?;
     let builds = home.join("Library/Application Support/Ottiri/builds");
     home.is_absolute().then_some(builds)
 }
 
 /// The places where a person puts an app.
 pub fn installed() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let folders = home.into_iter().chain([PathBuf::from("/")]);
+    let folders = home().into_iter().chain([PathBuf::from("/")]);
     folders
         .map(|it| programs(&it.join("Applications")))
         .collect()

@@ -386,7 +386,9 @@ brings the draft back into the box (`draft restored`), where it holds up the mes
 
 Recorded 2026-12-27 in the same way, with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1`. After a turn the
 empty input shows a faint suggestion with the caret on its first letter. Nobody typed it. Where
-Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is not faint.
+Claude Code draws the caret itself (`-drawn-caret-*`, synthetic), that letter is not faint. In a
+terminal without focus (`-unfocused-*`, recorded 2027-01-02) it draws no caret at all, and all of the
+suggestion is faint. A draft and a pasted text are not faint there. A long suggestion is cut to one row.
 
 ## Left alone for a while (`claude-2.1.358-idle-*`)
 

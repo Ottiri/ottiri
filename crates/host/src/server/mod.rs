@@ -24,6 +24,7 @@ pub mod agent_updates;
 mod artifacts;
 mod attribution;
 mod calls;
+mod came_back;
 pub(crate) mod companion;
 mod conn;
 mod drops;
@@ -329,6 +330,8 @@ pub struct Config {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestPoint {
+    /// Typed input is not known yet and is about to be written. No locks held; may block.
+    InputIsNew,
     /// A real Relay Noise session reached the Host worker, before Host hello. No locks
     /// held; tests may pause this worker to exercise cancellation and late Link fencing.
     /// Returning `true` refuses the session (it closes before Host hello).

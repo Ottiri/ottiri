@@ -226,6 +226,7 @@ fn verified_bridge_acknowledges_input_and_resize_then_detach_keeps_pty() {
             terminal,
             data: "printf 'bridge-ack\\n'\n".into(),
             handled_completion_id: None,
+            typed: None,
         })
         .unwrap();
     bridge.client().output_until(terminal, "bridge-ack");

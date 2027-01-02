@@ -799,6 +799,7 @@ impl Desk {
                 handled_completion_id: None,
                 terminal: id.parse().unwrap(),
                 data: data.into(),
+                typed: None,
             },
             None,
         );

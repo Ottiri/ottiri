@@ -77,7 +77,18 @@ pub enum ClientMsg {
             deserialize_with = "lenient"
         )]
         handled_completion_id: Option<Uuid>,
+        /// Its number, to a Daemon with [`crate::cap::TYPED`]: one that it has is not written again.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient"
+        )]
+        typed: Option<crate::typing::Stroke>,
     },
+    /// How much of what the view `writer` typed has arrived, and what its keys would reach now.
+    /// Answers [`crate::typing::Arrived`]. Gated on [`crate::cap::TYPED`].
+    #[serde(rename = "term.typed")]
+    TermTyped { terminal: Uuid, writer: Uuid },
     /// Best-effort shared handling of the exact observed completion, without input or resize.
     #[serde(rename = "term.input-handled", rename_all = "camelCase")]
     TermInputHandled { terminal: Uuid, completion_id: Uuid },
@@ -1203,6 +1214,7 @@ const CLIENT_TYPES: &[&str] = &[
     "term.stop",
     "notice.seen",
     "term.commands",
+    "term.typed",
     "term.submit",
     "term.submit-status",
     "term.submit-cancel",
@@ -2109,7 +2121,8 @@ mod tests {
             ClientMsg::TermInput {
                 handled_completion_id: None,
                 terminal: id,
-                data: "x".into()
+                data: "x".into(),
+                typed: None,
             }
         );
     }
@@ -3333,6 +3346,7 @@ mod completion_attention_tests {
                 terminal: id,
                 data: "x".into(),
                 handled_completion_id: Some(id),
+                typed: None,
             },
             ClientMsg::TermSubmit {
                 terminal: id,

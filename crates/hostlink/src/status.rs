@@ -34,6 +34,10 @@ pub struct HostStatus {
     /// Still connected, but the Host has not answered for some seconds.
     #[serde(default)]
     pub interrupted: bool,
+    /// The last time that nothing could be typed for it: since when, and until when if that is
+    /// over, in ms since the epoch ([`ottiri_protocol::typing`]).
+    #[serde(default)]
+    pub away: Option<(u64, Option<u64>)>,
     pub last_error: Option<String>,
     pub error_hint: Option<HostErrorHint>,
     pub daemon_version: Option<String>,
@@ -65,6 +69,7 @@ impl HostStatus {
             host: host.into(),
             status: StatusKind::Reconnecting,
             interrupted: false,
+            away: None,
             last_error: None,
             error_hint: None,
             daemon_version: None,
@@ -88,6 +93,17 @@ impl HostStatus {
             self.interrupted = false;
             self.since_ms = now_ms();
         }
+    }
+
+    /// Keep [`Self::away`] up to date.
+    pub(crate) fn note_away(&mut self, now: u64) {
+        let here = self.usable() && !self.interrupted;
+        self.away = match self.away {
+            Some((since, None)) if here => Some((since, Some(now))),
+            Some((_, None)) => self.away,
+            _ if here => self.away,
+            _ => Some((now, None)),
+        };
     }
 
     pub fn usable(&self) -> bool {
@@ -134,7 +150,7 @@ mod tests {
                 "daemonBuild": {"commit": "85ee920a1b2c", "dirty": null, "time": 1},
                 "protocol": null, "daemonCapabilities": [],
                 "incompatibleReason": "daemon-older", "nextRetryAt": null, "sinceMs": 1,
-                "configGeneration": 7, "linkGeneration": 0, "identityAlias": false, "interrupted": false
+                "configGeneration": 7, "linkGeneration": 0, "identityAlias": false, "interrupted": false, "away": null
             })
         );
         assert_eq!(serde_json::from_value::<HostStatus>(v).unwrap(), s);

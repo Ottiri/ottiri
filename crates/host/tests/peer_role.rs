@@ -167,6 +167,7 @@ fn peer_allowlist_over_wire() {
                 terminal: t,
                 data: "id\n".into(),
                 handled_completion_id: None,
+                typed: None,
             },
         ),
         (

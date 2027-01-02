@@ -71,6 +71,7 @@ pub(crate) fn msg_name(msg: &ClientMsg) -> &'static str {
         ClientMsg::TermDetach { .. } => "term.detach",
         ClientMsg::TermInput { .. } => "term.input",
         ClientMsg::TermInputHandled { .. } => "term.input-handled",
+        ClientMsg::TermTyped { .. } => "term.typed",
         ClientMsg::TermAttended { .. } => "term.attended",
         ClientMsg::TermResize { .. } => "term.resize",
         ClientMsg::TermClose { .. } => "term.close",
@@ -306,6 +307,7 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         ClientMsg::TermAttach { .. }
         | ClientMsg::TermDetach { .. }
         | ClientMsg::TermInput { .. }
+        | ClientMsg::TermTyped { .. }
         | ClientMsg::TermResize { .. }
         | ClientMsg::TermClose { .. }
         | ClientMsg::TermEndPersistent { .. }
@@ -691,6 +693,11 @@ pub(crate) mod tests {
                 terminal: t,
                 data: "ls\n".into(),
                 handled_completion_id: None,
+                typed: None,
+            },
+            ClientMsg::TermTyped {
+                terminal: t,
+                writer: t,
             },
             ClientMsg::TermInputHandled {
                 terminal: t,
@@ -878,6 +885,7 @@ pub(crate) mod tests {
                 ClientMsg::TermCommands { .. } => 37,
                 ClientMsg::TermEndPersistent { .. } => 38,
                 ClientMsg::NoticeSeen { .. } => 39,
+                ClientMsg::TermTyped { .. } => 40,
             };
             assert!(seen.insert(kind), "two samples of {}", msg_name(&m));
             let wire = serde_json::to_vec(&m).unwrap();
@@ -889,7 +897,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(&m).unwrap();
             assert_eq!(wire["t"], msg_name(&m), "{wire}");
         }
-        assert_eq!(seen.len(), 40, "a variant has no sample");
+        assert_eq!(seen.len(), 41, "a variant has no sample");
     }
 
     #[test]
@@ -1329,6 +1337,10 @@ pub(crate) mod tests {
                 status_at_ms: 1,
             },
             ClientMsg::TermCommands { terminal: t },
+            ClientMsg::TermTyped {
+                terminal: t,
+                writer: t,
+            },
             // Replies too, and asking after them or taking them back.
             ClientMsg::TermSubmit {
                 handled_completion_id: None,

@@ -25,6 +25,11 @@ says that it is over, or passes on the agent's words.
 each. They only answer. Nothing is pushed back, so nothing has to be repeated or confirmed. A
 **Receipt** has no text of a conversation.
 
+**A letter that comes back.** One that waited for a free input and is not typed after all is told to its
+sender by the Host of the sender, once, with the reason, unless the sender found that out itself. That
+note is no letter of anybody, so nothing is told of it. The request goes on with it: what the sender does
+then belongs to it.
+
 **What the user hears.** What only they can do, at once. The end, once. A stop of the session that they
 asked, at once. Without sound, and at most once for each request: that there is no news, or that it is
 still going. Everything between agents: nothing. An agent can say in its own words what it needs from the user, or

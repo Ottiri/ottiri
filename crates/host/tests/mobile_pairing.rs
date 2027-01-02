@@ -295,11 +295,13 @@ fn every_tampered_offer_anchor_is_refused_before_consent() {
 #[test]
 fn an_expired_offer_is_refused_without_membership() {
     let relay = Relay::start();
-    let a = Computer::with_ring_config(&relay, |c| c.pair_ttl = Duration::from_secs(2));
+    let mut a = Computer::new(&relay);
     let created = a.create();
+    // Only the offer is short: the same time limits the creation of a Ring.
+    a.restart_desktop(&relay, |c| c.pair_ttl = Duration::from_secs(5));
     connected(&a);
     let (o, obs) = offer(&a);
-    std::thread::sleep(Duration::from_millis(2500));
+    std::thread::sleep(Duration::from_millis(5500));
     let phone = phone_keys(33);
     // The phone tolerates clock skew (`MAX_CLOCK_SKEW_SECS`), so an offer half a second past
     // its expiry is not refused by the phone's own clock any more: it looks for the Desktop,

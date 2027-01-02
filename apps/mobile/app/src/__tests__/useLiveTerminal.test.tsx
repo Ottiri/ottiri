@@ -9,7 +9,7 @@ import { FakeRingClient, fakeSummary } from '../ring/fake';
 import type { LiveEvent } from '../ring/types';
 import * as appLock from '../security/AppLockProvider';
 import type { HostMsg } from '../terminal/bridge';
-import { useLiveTerminal, type LiveView } from '../terminal/useLiveTerminal';
+import { KEPT_MS, useLiveTerminal, type LiveView } from '../terminal/useLiveTerminal';
 import { AppearanceProvider } from '../theme/AppearanceProvider';
 
 const waiting = { kind: 'state', state: { kind: 'waiting' } } as const;
@@ -81,7 +81,10 @@ function toPage(): HostMsg[] {
   return received;
 }
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
 
 it('measures a ready document before Live but forwards only the latest fit on Live', () => {
   const h = start();
@@ -122,13 +125,17 @@ it('drops both the queued measurement and fits delivered under App lock, even be
   expect(h.resizes()).toEqual(['resize:43x20']);
 });
 
-it.each(['unlock', 'reconnect'])('requests current geometry on %s without another layout change', recovery => {
+it.each(['unlock', 'a long outage'])('requests current geometry after %s without another layout change', recovery => {
+  jest.useFakeTimers();
   const h = start();
   h.message(ready);
   h.emit(live);
   h.message(fit(40));
   if (recovery === 'unlock') { h.lockNow(true); h.renderLock(); }
-  else h.emit(waiting);
+  else {
+    h.emit(waiting);
+    act(() => jest.advanceTimersByTime(KEPT_MS));
+  }
   h.message(fit(40, 30));
   expect(h.resizes()).toEqual(['resize:40x20']);
   if (recovery === 'unlock') { h.lockNow(false); h.renderLock(); }

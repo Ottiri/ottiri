@@ -504,6 +504,7 @@ fn long_work_is_told_once() {
                 silent: 3_000,
                 offline: 3_000,
                 long: 9_000,
+                ..Limits::default()
             }
         });
         let t = e.open("claude", Some(SID));
@@ -2227,6 +2228,7 @@ fn completion_attention_raw_controls_text_and_interrupt() {
             terminal: t,
             data: data.into(),
             handled_completion_id: Some(f.completion_id),
+            typed: None,
         })
         .unwrap();
         expected_input.extend_from_slice(data.as_bytes());
@@ -2246,6 +2248,7 @@ fn completion_attention_raw_controls_text_and_interrupt() {
             terminal: t,
             data: data.into(),
             handled_completion_id: Some(f.completion_id),
+            typed: None,
         })
         .unwrap();
         expected_input.extend_from_slice(data.as_bytes());
@@ -2262,6 +2265,7 @@ fn completion_attention_raw_controls_text_and_interrupt() {
         terminal: t,
         data: "\u{3}".into(),
         handled_completion_id: Some(old.completion_id),
+        typed: None,
     })
     .unwrap();
     expected_input.push(3);
@@ -2361,7 +2365,8 @@ fn completion_attention_capability_gates_method_metadata_and_snapshot() {
         c.request(&ClientMsg::TermInput {
             terminal: t,
             data: "x".into(),
-            handled_completion_id: Some(Uuid::new_v4())
+            handled_completion_id: Some(Uuid::new_v4()),
+            typed: None,
         }),
         Ok(Value::Null)
     );

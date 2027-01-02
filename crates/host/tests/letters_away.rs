@@ -27,6 +27,7 @@ fn tune(c: &mut Config) {
     c.peer_dial_backoff = Duration::from_millis(100);
     c.manager_back = Duration::from_secs(1);
     c.receipts_every = Duration::from_secs(1);
+    c.slow.gone = 5_000;
 }
 
 fn older(c: &mut Config) {
@@ -192,6 +193,43 @@ fn a_lost_answer_loses_nothing() {
     assert_eq!((told.kind, told.why), (NoticeKind::Finished, None));
 }
 
+/// A message that waited on another Host and came back is told by the Host of its sender, and the user's
+/// request goes on with that. One that found it out is not told.
+#[test]
+fn the_sender_elsewhere_hears_what_came_back() {
+    let (_relay, mut w) = three(|_, _| {});
+    w.user_says(0, "Import the data.");
+    let read = w.begins(0);
+    assert_eq!(w.looks(1, &[]), []);
+    let letter = w.sends(0, 1, "Please test it.");
+    w.ends(0, read);
+    w.starts_again(1);
+    let read = w.begins(0);
+    let to = w.target(0, 1);
+    let id = format!("({}:{})", to.host.unwrap(), to.terminal);
+    for part in [letter.to_string(), id, "Nothing was typed there".into()] {
+        assert!(read[0].contains(&part), "{read:?}");
+    }
+    assert_eq!(w.kinds(0), [], "the user's request goes on");
+    w.ends(0, read);
+    let told = w.finished(0);
+    assert_eq!((told.worked, told.why), (0, None));
+
+    // It waits for the next one itself.
+    let letter = w.sends(0, 1, "Please test it now.");
+    let wait = AgentOp::Wait {
+        target: w.target(0, 1),
+        reply: Some(letter),
+        after: None,
+        run: None,
+        timeout_s: Some(20),
+    };
+    let wait = std::thread::spawn(w.asking(0, wait));
+    w.starts_again(1);
+    assert_eq!(wait.join().unwrap().unwrap()["outcome"], "returned");
+    w.hears_nothing(0, "it knows that");
+}
+
 /// An older Host keeps no receipts. Its sender waits for the turn that reads the letter, tells the Host
 /// of the request about it, and the user hears that more could not be checked. `old` is the one.
 fn with_an_older_host(old: usize) {
@@ -280,6 +318,19 @@ fn the_note_to_a_project_manager_elsewhere_holds_the_request_open() {
     let read = w.begins(0);
     assert!(!read[0].contains("It says"), "{read:?}");
     w.ends(0, read);
+
+    // It knows what comes of a message that waits for one that it closes.
+    w.opens_on(0, 2, "Please test that, too.");
+    let other = w.agents.len() - 1;
+    assert_eq!(w.looks(other, &[]), []);
+    w.sends(0, other, "Stop after the first error.");
+    w.sends(1, other, "And tell me its line.");
+    let terminal = w.target(0, other);
+    w.op(0, AgentOp::Close { terminal }).unwrap();
+    let read = w.begins(1);
+    assert!(read[0].contains("Nothing was typed there"), "{read:?}");
+    w.ends(1, read);
+    w.hears_nothing(0, "it did that itself");
 
     // What the user asked that one themselves ends once, though its project manager is gone.
     let close = ClientMsg::TermClose {

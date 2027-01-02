@@ -9,11 +9,11 @@ import { keyboard } from '../../test/mocks/terminalKeyboard';
 import TerminalViewScreen, { allowLoad } from '../app/terminal/[host]/[id]/raw';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
-import type { Host, LiveEvent, Terminal } from '../ring/types';
+import type { Host, HostSession, LiveEvent, Terminal } from '../ring/types';
 import { strings } from '../strings';
 import type { HostMsg } from '../terminal/bridge';
 import { KEY_BAR } from '../terminal/keys';
-import { NOTICE_MS } from '../terminal/useLiveTerminal';
+import { KEPT_MS, NOTICE_MS } from '../terminal/useLiveTerminal';
 import { allFeatures, featuresWithout, host, snap, terminal } from '../../test/fixtures';
 
 const online = { kind: 'online' as const, since: 1 };
@@ -255,9 +255,10 @@ describe('Terminal View', () => {
   });
 
   it.each([
-    ['reconnect', { kind: 'state', state: { kind: 'waiting' } }],
+    ['a long outage', { kind: 'state', state: { kind: 'waiting' } }],
     ['exit', { kind: 'exit', code: 0 }],
   ] as const)('invalidates Direct input on %s and waits for fresh layout before enabling it again', (_name, event) => {
+    jest.useFakeTimers();
     const fake = start(one());
     page({ t: 'ready' });
     liveState(fake);
@@ -267,6 +268,7 @@ describe('Terminal View', () => {
     const delayedEnter = { nativeEvent: { generation: old.generation, kind: 'enter' } };
 
     emit(fake, event);
+    act(() => jest.advanceTimersByTime(KEPT_MS));
     expect(nativeKeyboard().active).toBe(false);
     act(() => old.onTerminalInput(delayedEnter));
     liveState(fake);
@@ -283,6 +285,38 @@ describe('Terminal View', () => {
     expect(inputs(fake)).toEqual(['input:before']);
     directInput('text', 'after');
     expect(inputs(fake)).toEqual(['input:before', 'input:after']);
+    jest.useRealTimers();
+  });
+
+  // The phone's core keeps what comes in then, and says what became of it.
+  it('a short outage leaves the keyboard open and says what happens to the typing', () => {
+    const fake = start(one());
+    page({ t: 'ready' });
+    liveState(fake);
+    reportDirectFocus();
+    const { generation } = nativeKeyboard();
+    const at = (session: HostSession, sessionEpoch: number) =>
+      act(() => fake.emit(snap([{ ...one()[0], session, sessionEpoch }])));
+    const before = one()[0].sessionEpoch ?? 0;
+    at({ kind: 'opening' }, before);
+    directInput('text', 'a');
+    emit(fake, { kind: 'state', state: { kind: 'waiting' } });
+    emit(fake, { kind: 'typing', state: { kind: 'kept' } });
+    expect(screen.getByTestId('terminal-banner').props.children).toBe(strings.terminalView.typingKept);
+    directInput('enter');
+    at({ kind: 'ready' }, before + 1);
+    directInput('text', 'b');
+    liveState(fake);
+    emit(fake, { kind: 'typing', state: { kind: 'sent' } });
+    directInput('text', 'c');
+    expect(inputs(fake)).toEqual(['input:a', 'input:\r', 'input:b', 'input:c']);
+    expect(nativeKeyboard()).toMatchObject({ active: true, generation });
+    expect(screen.queryByTestId('terminal-banner')).toBeNull();
+
+    emit(fake, { kind: 'typing', state: { kind: 'lost', why: 'asks', part: false } });
+    expect(screen.getByTestId('terminal-typing-lost').props.children).toBe(strings.terminalView.typingLost('asks', false));
+    directInput('text', 'd');
+    expect(screen.queryByTestId('terminal-typing-lost')).toBeNull();
   });
 
   it('revokes an IME submission before blurring Compose without discarding the draft', () => {

@@ -1885,6 +1885,20 @@ impl Conn {
         match verdict {
             Ok(()) => true,
             Err(code) => {
+                // As a Worker, which sends in order: the Roster that removed this device
+                // goes before the refusal.
+                while let Ok(cmd) = self.rx.try_recv() {
+                    match cmd {
+                        Cmd::Text(t) if !self.muted => {
+                            self.write(&t);
+                        }
+                        Cmd::Close(code) => {
+                            self.close(code);
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
                 let close_code = if code == ErrorCode::Removed {
                     close::REMOVED
                 } else {

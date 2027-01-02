@@ -97,6 +97,7 @@ fn per_terminal(t: Uuid) -> Vec<ClientMsg> {
             handled_completion_id: None,
             terminal: t,
             data: "echo hi\n".into(),
+            typed: None,
         },
         ClientMsg::TermResize {
             terminal: t,
@@ -590,6 +591,7 @@ fn mobile_attach_input_resize_detach_close_agent() {
         handled_completion_id: None,
         terminal: t,
         data: "typed\r".into(),
+        typed: None,
     };
     assert_eq!(e.mob.request(&input), Ok(Value::Null));
     e.mob.output_until(t, "typed");

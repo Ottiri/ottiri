@@ -219,7 +219,7 @@ proptest! {
             for (stream, at) in streams.iter().zip(&taken) {
                 prop_assert_eq!(stream.is_open(), in_use == Some(*at));
                 if in_use == Some(*at) {
-                    prop_assert_eq!(lk(&stream.s.rx).queue.len(), opened[*at].2);
+                    prop_assert_eq!(lk(&stream.s.rx).bytes, opened[*at].2 * b"typed".len());
                 }
             }
         }

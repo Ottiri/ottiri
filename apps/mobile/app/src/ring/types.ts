@@ -919,10 +919,20 @@ export type LiveEvent =
   /** Raw terminal bytes, standard base64. */
   | { kind: 'output'; b64: string }
   /** The agent exited; no output follows. */
-  | { kind: 'exit'; code: number };
+  | { kind: 'exit'; code: number }
+  /** What became of typing that could not be sent at once. */
+  | { kind: 'typing'; state: TypingState };
+
+export type TypingState =
+  /** It waits for the connection. */
+  | { kind: 'kept' }
+  | { kind: 'sent' }
+  /** It was not sent, or only a `part` of it, and never will be. */
+  | { kind: 'lost'; why: 'too-long' | 'restarted' | 'asks'; part: boolean };
 
 export interface LiveTerminal {
-  /** Types into the Terminal; false when not attached. The first input claims the size. */
+  /** Types into the Terminal: now, or when the connection is back within a few seconds (a `typing`
+   *  event says so). False when neither. The first input claims the size. */
   input(s: string, handledCompletionId?: string, sessionEpoch?: number): boolean;
   /** The size that fits this phone; applied only once this phone types. */
   resize(cols: number, rows: number): void;

@@ -114,7 +114,7 @@ fn relay_host_history_open_attach_input_relaunch_close_once() {
     wait("initial output", || {
         String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("READY")
     });
-    host.term_input(terminal, "hello\n".into(), None, None)
+    host.term_input(terminal, "hello\n".into(), None, None, None)
         .unwrap();
     wait("input reply", || {
         String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("REPLY:hello")
@@ -147,7 +147,7 @@ fn relay_host_history_open_attach_input_relaunch_close_once() {
         std::fs::read_to_string(&launches).unwrap().lines().count(),
         1
     );
-    host.term_input(terminal, "after-reconnect\n".into(), None, None)
+    host.term_input(terminal, "after-reconnect\n".into(), None, None, None)
         .unwrap();
     wait("reattached output", || {
         String::from_utf8_lossy(&second.0.lock().unwrap()).contains("REPLY:after-reconnect")
@@ -213,7 +213,7 @@ fn signed_revocation_fences_live_host_and_never_reenrolls_it() {
     });
     assert!(reply(|w| host.call("list_dir".into(), json!({"path":"/"}), w)).is_err());
     assert!(host
-        .term_input(Uuid::new_v4(), "must not send".into(), None, None)
+        .term_input(Uuid::new_v4(), "must not send".into(), None, None, None)
         .is_err());
     owner.manager.configure(vec![]).unwrap();
     owner.manager.kick_all();
@@ -596,12 +596,12 @@ fn same_configured_endpoint_with_foreign_live_key_cannot_keep_the_old_ring_alias
         String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("READY")
     });
     assert!(addressed_to_original
-        .term_input(terminal, "wrong identity\n".into(), None, None)
+        .term_input(terminal, "wrong identity\n".into(), None, None, None)
         .is_err());
     assert!(addressed_to_original.term_resize(terminal, 1, 1).is_err());
     assert!(addressed_to_original.term_detach(terminal).is_err());
     saved
-        .term_input(terminal, "independent identity\n".into(), None, None)
+        .term_input(terminal, "independent identity\n".into(), None, None, None)
         .unwrap();
     wait("independent input executed", || {
         std::fs::read_to_string(&input_log).is_ok_and(|text| text.contains("independent identity"))

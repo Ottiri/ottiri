@@ -30,6 +30,8 @@ pub struct Agent {
     pub id: Uuid,
     cwd: PathBuf,
     host: usize,
+    /// Another agent writes its own where this one wrote it.
+    claim: Option<CallerClaim>,
 }
 
 pub struct World {
@@ -128,12 +130,18 @@ impl World {
             meta,
         };
         desk.request(&put).unwrap();
-        self.agents.push(Agent { id, cwd, host });
+        self.agents.push(Agent {
+            id,
+            cwd,
+            host,
+            claim: None,
+        });
         self.looks(self.agents.len() - 1, &[]);
     }
 
     /// Agent `a` opens another one with a first message, in the folder of `b` and on its Host.
     pub fn opens_on(&mut self, a: usize, b: usize, message: &str) {
+        self.agents[b].claim = Some(self.claim(b));
         let Agent { cwd, host, .. } = &self.agents[b];
         let (cwd, host) = (cwd.clone(), *host);
         claude_history(&self.hosts[host].h, &cwd, &Uuid::new_v4().to_string());
@@ -152,7 +160,12 @@ impl World {
         };
         let opened = self.op(a, open).unwrap();
         let id = opened["terminal"].as_str().unwrap().parse().unwrap();
-        self.agents.push(Agent { id, cwd, host });
+        self.agents.push(Agent {
+            id,
+            cwd,
+            host,
+            claim: None,
+        });
     }
 
     /// Each Host has this list of Projects.
@@ -178,7 +191,10 @@ impl World {
     }
 
     pub fn claim(&self, a: usize) -> CallerClaim {
-        let Agent { id, cwd, .. } = &self.agents[a];
+        let Agent { id, cwd, claim, .. } = &self.agents[a];
+        if let Some(claim) = claim {
+            return claim.clone();
+        }
         until("the agent starts", || {
             let text = fs::read_to_string(cwd.join("terminal.id")).ok()?;
             let (name, key) = text.trim().split_once(' ')?;
@@ -225,6 +241,27 @@ impl World {
             (id, m["text"].as_str().unwrap_or_default().to_string())
         };
         all.map(read).collect()
+    }
+
+    /// The program of the agent starts again in its Terminal: what waited for it comes back.
+    pub fn starts_again(&self, a: usize) {
+        let look = AgentOp::Inbox {
+            fresh: true,
+            taken: vec![],
+            refused: vec![],
+            timeout_s: Some(0),
+            commands: Some(vec![]),
+        };
+        assert_eq!(self.op(a, look).unwrap()["messages"], json!([]));
+    }
+
+    /// Nothing comes for agent `a`, for longer than its Host needs to tell it that a message came back.
+    pub fn hears_nothing(&self, a: usize, why: &str) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < end {
+            assert_eq!(self.looks(a, &[]), [], "{why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     pub fn hook(&mut self, a: usize, status: AgentStatus, turn: TurnFacts) {

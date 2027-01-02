@@ -218,7 +218,17 @@ fn send_on(
         _ => None,
     };
     let (Caller::Terminal { t, .. }, Some((text, as_letter))) = (caller, message) else {
-        return call(d, caller, host, op, cancel);
+        let waits = match &op {
+            AgentOp::Wait { reply, .. } => *reply,
+            _ => None,
+        };
+        let answer = call(d, caller, host, op, cancel);
+        if let (Some(reply), Ok(it)) = (waits, &answer) {
+            if it.get("outcome").and_then(Value::as_str) == Some("returned") {
+                d.letters.returned_there(reply);
+            }
+        }
+        return answer;
     };
     let letter = Uuid::new_v4();
     *as_letter = Some(letter);

@@ -68,6 +68,10 @@ pub enum Event {
 pub trait Transport {
     fn drain(&mut self) -> Vec<Event>;
     fn input(&mut self, data: &[u8]);
+    /// Input of the mouse, which is worth nothing later: it goes now or not at all.
+    fn pointer(&mut self, data: &[u8]) {
+        self.input(data);
+    }
     fn resize(&mut self, cols: u16, rows: u16);
 }
 
@@ -473,7 +477,7 @@ impl Session {
                 alt: false,
             };
             let report = self.grid.mouse(&mouse, Some(button));
-            self.input(&report);
+            self.pointer(&report);
         }
     }
 
@@ -555,6 +559,12 @@ impl Session {
     fn input(&mut self, bytes: &[u8]) {
         if !self.closed && !bytes.is_empty() && bytes.len() <= MAX_INPUT_BYTES {
             self.transport.input(bytes);
+        }
+    }
+
+    fn pointer(&mut self, bytes: &[u8]) {
+        if !self.closed && !bytes.is_empty() && bytes.len() <= MAX_INPUT_BYTES {
+            self.transport.pointer(bytes);
         }
     }
 
@@ -661,13 +671,13 @@ impl Session {
                 (false, true) => "\x1bOB",
             };
             let count = lines.unsigned_abs().min(1000) as usize;
-            self.input(key.repeat(count).as_bytes());
+            self.pointer(key.repeat(count).as_bytes());
             return true;
         }
         let bytes = self
             .grid
             .modified_wheel(lines, col, row, shift, control, alt);
-        self.input(&bytes);
+        self.pointer(&bytes);
         true
     }
 
@@ -731,7 +741,7 @@ impl Session {
                     }
                     self.presses.at = mouse.cell;
                     let report = self.grid.mouse(mouse, mouse.button);
-                    self.input(&report);
+                    self.pointer(&report);
                     return Act::Select(0, 0);
                 }
                 match mouse.button {
@@ -770,7 +780,7 @@ impl Session {
                 self.presses.at = mouse.cell;
                 if !self.closed && (reported.is_some() || !mouse.shift) && self.grid.tracking() {
                     let report = self.grid.mouse(mouse, reported);
-                    self.input(&report);
+                    self.pointer(&report);
                 }
                 Act::Nothing
             }
@@ -791,7 +801,7 @@ impl Session {
                         self.presses.reported = None;
                     }
                     let report = self.grid.mouse(mouse, mouse.button);
-                    self.input(&report);
+                    self.pointer(&report);
                     return Act::Nothing;
                 }
                 let dragged = self.dragged(cols);

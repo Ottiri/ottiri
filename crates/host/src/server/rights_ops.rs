@@ -1362,6 +1362,7 @@ impl Ops<'_> {
         let me = me.ok_or_else(|| err(ErrorCode::NotAgent, "this Terminal has no inbox"))?;
         self.d.inbox.offers(me.id, commands);
         for (reply, state) in self.d.inbox.refused(me.id, refused, Instant::now()) {
+            self.d.letters.settled(reply, &state);
             super::replies::tell(self.d, me.id, reply, &state);
             self.d.agent_ops.waits.notify();
         }
@@ -2187,6 +2188,9 @@ impl Ops<'_> {
                  mark, in the Ottiri app",
             ));
         }
+        if let Some(by) = self.caller.limit_key() {
+            self.d.letters.closed_by(t.id, by);
+        }
         super::conn::close_listed(self.d, &mut reg, t.clone(), false)
             .map_err(|e| err(ErrorCode::SaveFailed, e))?;
         if self.caller.manages(&t).is_none() {
@@ -2628,7 +2632,7 @@ impl Ops<'_> {
                 return Ok(());
             }
             Caller::Terminal { t, .. } => From::Session(t.id),
-            Caller::Peer { .. } => From::Away(letter),
+            Caller::Peer { .. } => From::Away(self.caller.limit_key(), letter),
         };
         let new = self.d.letters.reserve(self.d, reply, from, to, print);
         new.map(|_| ()).ok_or_else(super::letters::had)

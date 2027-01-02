@@ -108,6 +108,11 @@ one again is refused with `reply_lost` and types nothing.
 - A receipt is an answer to a question and is never sent by itself. It has no text of a conversation.
 - `sent` only grows, also after `ended`: a session can read one letter in two turns. A `host` that is
   absent is the Host that answers.
+- `held`: the letter still waits for a free input. `back`: it waited and was not typed, for this reason
+  (as in `term.reply`). The Host of the sender asks for a letter that waits until neither is so, and
+  tells the sender what came back. An older Host says neither; then nobody is told.
+- `pending`: one of `sent` can still come back, or its sender is still to be told that it did. The
+  request is not over, as long as that Host answers.
 - A Host says `reading` of a letter as long as something that came out of it is still on its way to another
   Host: that one cannot know it yet.
 - A letter is dealt with when it is `ended`, `returned` or `unknown` and everything in `sent` is. `lost`
