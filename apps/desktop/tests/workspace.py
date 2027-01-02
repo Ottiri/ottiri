@@ -1034,6 +1034,9 @@ def types_on(desk, work, name, begin, end, seconds):
     wait_for(lambda: got.read_text().endswith('\n'), f'what was typed: {name}', desk.window, seconds=20)
     desk.xd('key', 'control+d')
     assert got.read_text() == words + '\n', (name, got.read_text())
+    # It has arrived before the next cut.
+    desk.submit(f'touch {got.name}-over')
+    wait_for((work/f'{got.name}-over').exists, 'the shell is back', desk.window)
 
 
 def keeps(desk, still, work):
