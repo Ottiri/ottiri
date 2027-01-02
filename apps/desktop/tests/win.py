@@ -622,7 +622,7 @@ def main(folder, at_once=3):
     environment |= {'OTTIRI_RELAY_DIR': str(relay), 'WORKERD': str(relay/'node_modules/@cloudflare/workerd-windows-64/bin/workerd.exe')}
     Path('/tmp').mkdir(exist_ok=True)
 
-    def work():
+    def work(waiting):
         while True:
             with lock:
                 if not waiting:
@@ -643,7 +643,11 @@ def main(folder, at_once=3):
             kernel.GetExitCodeProcess(process.handle, c.byref(code))
             user.CloseDesktop(desktop)
             results.write(f'{"FAIL" if late or code.value else "ok"} {name}\n')
-    workers = [threading.Thread(target=work) for _ in range(at_once)]
+    # The notifications of all windows are in one place here: a test that reads them has to be alone.
+    alone = [words for words in waiting if words[0] in ('attention', 'notices')]
+    others = [words for words in waiting if words not in alone]
+    work(alone)
+    workers = [threading.Thread(target=work, args=(others,)) for _ in range(at_once)]
     for worker in workers:
         worker.start()
     for worker in workers:

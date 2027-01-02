@@ -98,7 +98,7 @@ def attention(desk, server):
             prompt('slow question one')
             until(claude, 'finished')
             time.sleep(3)
-            assert not calls(), 'a notification about the session on the screen'
+            assert not calls(), f'a notification about the session on the screen: {calls()}'
             print('PASS: no notification about the session a person looks at')
 
             prompt('slow question <b>two</b> & more')

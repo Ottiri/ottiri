@@ -15,7 +15,7 @@ from agents import Model, configure, reported
 from attention import listening
 from host_client import ProtocolClient
 from pair import wait_for
-from workspace import LINUX, Desk, folders
+from workspace import LINUX, WINDOWS, Desk, folders
 
 READY = 'The import is ready to try.'
 LICENCE = 'Please accept the licence in <Xcode>.'
@@ -194,7 +194,8 @@ def notices(desk, server):
 
 
 # In a window of 1440 x 900: "Done" in the Inbox, "Messages from agents" in Settings.
-DONE, WORDS = (1204, 284), (536, 456)
+# Windows has a choice of shells above that.
+DONE, WORDS = (1204, 284), (536, 531 if WINDOWS else 456)
 
 
 def main():
