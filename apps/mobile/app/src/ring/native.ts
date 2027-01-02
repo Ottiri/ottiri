@@ -146,6 +146,7 @@ import {
   type Rights,
   type RightsChange,
   type TerminalRef,
+  type Notice,
   type Snapshot,
   type Terminal,
   type UsageRead,
@@ -418,6 +419,10 @@ function terminal(t: TerminalView): Terminal {
     takesReplies: t.takesReplies,
     sessionId: t.sessionId,
     ...(t.rights ? { rights: rights(t.rights) } : {}),
+    ...(t.notices?.length
+      ? { notices: t.notices.map((n) => ({ ...n, kind: n.kind as Notice['kind'], atMs: Number(n.atMs), below: [...n.below] })) }
+      : {}),
+    ...(t.waitsFor === undefined ? {} : { waitsFor: t.waitsFor, waitsText: t.waitsText }),
     ...(t.artifacts?.length
       ? { artifacts: t.artifacts.map((a) => ({ id: a.id, title: a.title, version: Number(a.version), changedAtMs: Number(a.changedAtMs), ...(a.unseen ? { unseen: true } : {}) })) }
       : {}),
@@ -452,6 +457,7 @@ export function pushSyncState(s: PushStateView): PushSyncState {
         }
       : undefined,
     triggers: { needsYou: s.triggers.needsYou, finished: s.triggers.finished, asksAccess: s.triggers.asksAccess },
+    agentWords: s.agentWords,
   };
 }
 
@@ -468,6 +474,7 @@ function host(h: HostView): Host {
     listRevision: Number(h.listRevision),
     rightsRevision: Number(h.rightsRevision),
     push: pushHostState(h.push),
+    pushThread: h.pushThread,
   };
 }
 
@@ -1125,6 +1132,7 @@ export function createNativeRingClient(): RingClient {
       revokeChats(() => true);
       return guarded(() => h().forget());
     },
+    noticeSeen: (hostKey, terminalId, notice, done) => h().noticeSeen(hostKey, terminalId, notice, done),
     markRead: (hostKey, terminalId, statusAtMs, completionId) =>
       h().markRead(hostKey, terminalId, BigInt(Math.max(0, Math.floor(statusAtMs))), completionId),
     acknowledgeInput: (hostKey, terminalId, completionId, sessionEpoch) =>
@@ -1420,6 +1428,7 @@ export function createNativeRingClient(): RingClient {
     setForeground: (on) => h().setForeground(on),
     pushState: () => pushSyncState(h().pushState()),
     setPushTriggers: (t) => guarded(() => h().setPushTriggers(t.needsYou, t.finished, t.asksAccess ?? true)),
+    setAgentWords: (on) => guarded(() => h().setAgentWords(on)),
     setPushEnrollment: (c) =>
       guarded(() =>
         h().setPushEnrollment(

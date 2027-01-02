@@ -662,6 +662,32 @@ pub struct TerminalView {
     pub rights: Option<RightsView>,
     /// The pages its agent made (capability `artifact`), the newest change first.
     pub artifacts: Vec<ArtifactView>,
+    /// What the user is told about it, from Daemons with `notice`.
+    pub notices: Vec<NoticeView>,
+    /// "Waits for Tester and 1 more": what the user asked for goes on in other sessions, so this one
+    /// is not ready although its agent has finished.
+    pub waits_for: Option<String>,
+    /// What the agent said about the result already, while it waits.
+    pub waits_text: Option<String>,
+}
+
+/// Something the user is told about a session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NoticeView {
+    pub id: String,
+    /// `question`, `access`, `needed`, `finished`, `stopped`, `no-news` or `still-going`.
+    pub kind: String,
+    pub at_ms: u64,
+    /// The user saw it, on any device.
+    pub seen: bool,
+    /// What it says beside the name of its session, and the lines below it.
+    pub title: String,
+    pub below: Vec<String>,
+    /// What a list says of it on one line: what is missing in the result, and the agent's words, older
+    /// ones with their time.
+    pub text: Option<String>,
+    /// The work is over, but not all of it ended well.
+    pub gap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -707,6 +733,10 @@ fn artifacts(t: &TerminalInfo) -> Vec<ArtifactView> {
 impl From<&TerminalInfo> for TerminalView {
     fn from(t: &TerminalInfo) -> Self {
         let meta = |k: &str| t.meta.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let name = ottiri_protocol::terminal_meta::custom_title(&t.meta)
+            .map(str::to_string)
+            .or_else(|| meta("title"))
+            .unwrap_or_else(|| crate::notices::agent_name(t.spec.direct_agent()).to_owned());
         TerminalView {
             id: t.terminal.to_string(),
             agent: t.spec.direct_agent().map(str::to_string),
@@ -747,6 +777,12 @@ impl From<&TerminalInfo> for TerminalView {
             }),
             unread: false,
             artifacts: artifacts(t),
+            notices: crate::notices::views(t, &name),
+            waits_for: t
+                .waits_for
+                .as_ref()
+                .map(ottiri_protocol::notice_text::waits_for),
+            waits_text: t.waits_for.as_ref().and_then(|w| w.text.clone()),
             exit_code: t.exit_code,
             created_at_ms: t.created_at_ms,
             skip_permissions: t.spec.skip_permissions == Some(true),
@@ -795,6 +831,8 @@ pub struct HostView {
     pub rights_revision: u64,
     /// This phone's push registration with the Host.
     pub push: PushHostState,
+    /// What its notifications are kept together by.
+    pub push_thread: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -1469,6 +1507,8 @@ pub struct PushStateView {
     pub revision: u64,
     pub enrollment: Option<PushEnrollmentView>,
     pub triggers: PushTriggersView,
+    /// Notifications show what an agent wrote.
+    pub agent_words: bool,
 }
 
 /// The notification templates, from the app's strings. `{agent}`, `{project}`,
@@ -1480,6 +1520,8 @@ pub struct PushTexts {
     pub body: String,
     pub body_with_title: String,
     pub more_need_you: String,
+    /// "{count} more on {host}".
+    pub more: String,
     pub public_title: String,
     pub public_body: String,
     pub dropped: String,
@@ -1500,6 +1542,7 @@ impl From<PushTexts> for crate::push::files::Texts {
             body: t.body,
             body_with_title: t.body_with_title,
             more_need_you: t.more_need_you,
+            more: t.more,
             public_title: t.public_title,
             public_body: t.public_body,
             dropped: t.dropped,
@@ -1532,6 +1575,8 @@ mod terminal_name_tests {
 
     fn info() -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             terminal: uuid::Uuid::nil(),
             spec: LaunchSpec {
@@ -1742,6 +1787,8 @@ mod tests {
 
     fn info(p: Option<Vec<String>>) -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             terminal: uuid::Uuid::nil(),
             spec: ottiri_protocol::LaunchSpec {

@@ -208,6 +208,20 @@ proptest! {
         }
         ts[0].set_record(ts[0].spec(), json!({ "customTitle": "open 0", "title": title }).as_object().unwrap().clone());
         let reg = b.d.reg.lock().unwrap();
+        // What the user is told about the one that it sees can name others. Another Host gives no
+        // name that a phone may not see.
+        let here: Vec<_> = texts.iter().map(|(who, ..)| *who).filter(|who| *who < ALL).collect();
+        let named = |who: usize| ottiri_protocol::notice::NoticeSession {
+            terminal: Some(TerminalRef::local(ts[who].id)),
+            name: ts[who].record().1.get("customTitle").and_then(Value::as_str).map(str::to_owned),
+        };
+        let told = super::super::notices::Told {
+            notices: here.iter().map(|who| serde_json::from_value(json!({
+                "id": Uuid::new_v4(), "kind": "question", "at": 1, "for": named(*who), "who": named(*who),
+            })).unwrap()).collect(),
+            waits_for: here.first().map(|who| serde_json::from_value(json!(named(*who))).unwrap()),
+        };
+        super::super::notices::set(&b.d, &reg, ts[0].id, told);
         let shown = Shown::of(&reg);
         shown.entries(&mut items);
         keeps_the_secret(&serde_json::to_string(&items).unwrap())?;

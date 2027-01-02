@@ -185,6 +185,62 @@ read b
   process.env.OTTIRI_EVENT_EXE = exe;
 }
 
+// What a turn has read, and how it broke off: the message that began it with "working", and every
+// one that its model got with the end, which a message does not change that came before the turn.
+{
+  const told = join(dir, "told"), tell = join(dir, "fake-tell");
+  writeFileSync(tell, `#!/bin/sh\ncase "$*" in *--turn*) cat;; *) printf null;; esac >> '${told}'; echo >> '${told}'\n`, { mode: 0o755 });
+  process.env.OTTIRI_EVENT_EXE = tell;
+  for (const [end, settled, broke] of [
+    [[{ role: "assistant", stopReason: "stop" }], { aborted: false }, {}],
+    [[{ role: "assistant", stopReason: "error" }], { aborted: false }, { broke: "failed" }],
+    [[{ role: "assistant", stopReason: "aborted" }], { aborted: true }, { broke: "aborted" }],
+  ]) {
+    const p = fakePi(); ext(p); writeFileSync(told, "");
+    await p.handlers.session_start({ reason: "startup" }, { ...ctx(sm()), isIdle: () => false });
+    await p.handlers.agent_settled({ aborted: false });
+    await p.handlers.before_agent_start({ prompt: "one" });
+    await p.handlers.agent_start({});
+    p.handlers.message_start({ message: { role: "user", content: "one" } });
+    p.handlers.message_start({ message: { role: "assistant", content: [] } });
+    p.handlers.message_start({ message: { role: "user", content: [{ type: "text", text: "two" }, { type: "image" }] } });
+    p.handlers.agent_end({ messages: end });
+    await p.handlers.agent_settled(settled);
+    assert.deepEqual(readFileSync(told, "utf8").trim().split("\n").map(line => JSON.parse(line)),
+      [null, null, { message: "one" }, { read: ["one", "two"], ...broke }]);
+    p.handlers.session_shutdown();
+  }
+  process.env.OTTIRI_EVENT_EXE = exe;
+}
+
+// A dialog of an extension waits for the user; then Pi is what it was before. It says nothing of a
+// turn, loses nothing of one, and one that is over at once may say nothing at all.
+{
+  const told = join(dir, "asked"), tell = join(dir, "fake-asks");
+  writeFileSync(tell, `#!/bin/sh\nfor last; do :; done\ncase "$*" in *--turn*) t=$(cat);; *) t=null;; esac\nsleep 0.05\necho "$last $t" >> '${told}'\n`, { mode: 0o755 });
+  process.env.OTTIRI_EVENT_EXE = tell;
+  const said = () => readFileSync(told, "utf8").trim().split("\n");
+  const p = fakePi(); ext(p); writeFileSync(told, "");
+  const asks = on => p.handlers[on ? "ui_prompt_start" : "ui_prompt_end"]({ kind: "confirm" });
+  await p.handlers.session_start({ reason: "startup" }, { ...ctx(sm()), isIdle: () => true });
+  await asks(true);
+  await asks(false);
+  assert.deepEqual(said(), ["finished null", "needs-you null", "finished null"]);
+  writeFileSync(told, "");
+  void p.handlers.before_agent_start({ prompt: "one" });
+  await asks(true);
+  await asks(false);
+  p.handlers.message_start({ message: { role: "user", content: "one" } });
+  await asks(true);
+  void p.handlers.agent_settled({ aborted: true });
+  await asks(false);
+  for (let n = 0; n < 100 && said().length < 5; n++) await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(said(), ['working {"message":"one"}', "needs-you null", "working null", "needs-you null",
+    'finished {"read":["one"],"broke":"aborted"}']);
+  p.handlers.session_shutdown();
+  process.env.OTTIRI_EVENT_EXE = exe;
+}
+
 // An invalid id sends no session; an unknown reason no reason.
 for (const bad of ["--x", "../a", "a".repeat(201), 7, undefined]) {
   pi = fakePi(); ext(pi); clear();

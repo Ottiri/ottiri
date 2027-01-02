@@ -17,7 +17,7 @@ use ottiri_protocol::agent_control::{
     AgentCommand, AgentOp, CallerClaim, Held as Rights, RequestedRight, RightsChange, TerminalArg,
     TerminalRef,
 };
-use ottiri_protocol::msg::{ClientMsg, Hello, OpenSpec, ServerMsg, TerminalInfo};
+use ottiri_protocol::msg::{ClientMsg, Hello, OpenSpec, ServerMsg, TerminalInfo, TurnFacts};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -307,6 +307,10 @@ impl Env {
     }
 
     fn status(&mut self, t: &Term, s: AgentStatus) {
+        self.turn(t, s, None);
+    }
+
+    fn turn(&mut self, t: &Term, s: AgentStatus, turn: Option<TurnFacts>) {
         let run = t.claim().run;
         self.desk
             .request(&ClientMsg::TermEvent {
@@ -321,6 +325,7 @@ impl Env {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn,
             })
             .unwrap();
     }
@@ -347,6 +352,7 @@ fn send(target: &Term, text: &str) -> AgentOp {
     AgentOp::Send {
         target: target.arg(),
         text: text.into(),
+        letter: None,
     }
 }
 
@@ -451,6 +457,7 @@ fn enforcement_matrix() {
                 first_message: None,
                 shell: false,
                 skip_permissions: None,
+                letter: None,
             }),
             [
                 "no_right",
@@ -471,6 +478,7 @@ fn enforcement_matrix() {
                 first_message: None,
                 shell: true,
                 skip_permissions: None,
+                letter: None,
             }),
             [
                 "no_right",
@@ -491,6 +499,7 @@ fn enforcement_matrix() {
                 first_message: None,
                 shell: false,
                 skip_permissions: Some(true),
+                letter: None,
             }),
             [
                 "no_right",
@@ -895,6 +904,38 @@ fn a_revoked_link_stops_the_message_before_its_paste() {
 
 // ── Wait ─────────────────────────────────────────────────────────────────
 
+/// A message that Claude Code got too late for the turn that runs is answered by the next one: a
+/// wait for it does not end with this one (#102), also when it runs already.
+#[test]
+fn wait_passes_the_end_of_a_turn_that_has_not_read_the_message() {
+    let mut e = env();
+    let a = e.open("claude");
+    let b = e.ready();
+    e.link(&a, &b, false);
+    let sent = e.op(Some(&a), send(&b, "late")).unwrap();
+    let reply = reply_of(&sent);
+    let me = e.op(None, AgentOp::Whoami).unwrap();
+    let host = me["hostName"].as_str().unwrap();
+    let id8 = &a.id.simple().to_string()[..8];
+    let late = format!("From Ottiri Terminal \"unnamed\" (claude, {host}, {id8}):\nlate");
+    b.expect_input(&typed(&late));
+    let turn = |id: &str, read: &str, waiting: &[&str]| {
+        Some(TurnFacts {
+            id: Some(id.into()),
+            read: Some(vec![read.into()]),
+            waiting: waiting.iter().map(|it| it.to_string()).collect(),
+            ..Default::default()
+        })
+    };
+    e.status(&b, AgentStatus::Working);
+    e.turn(&b, AgentStatus::Finished, turn("a", "before", &[&late]));
+    let w = e.op(Some(&a), wait(&b, Some(reply), 1)).unwrap();
+    assert_eq!(w["outcome"], json!("timeout"), "{w}");
+    e.turn(&b, AgentStatus::Finished, turn("b", &late, &[]));
+    let w = e.op(Some(&a), wait(&b, Some(reply), 5)).unwrap();
+    assert_eq!(w["outcome"], json!("finished"), "{w}");
+}
+
 /// A wait for a message ends with the turn that the message started, never with an earlier one,
 /// also when it timed out before the message was typed and goes on with what it gave back.
 #[test]
@@ -1192,6 +1233,7 @@ fn control_works_with_projects_but_never_moves_itself() {
             skip_permissions: None,
             in_project: to.map(str::to_owned),
             role: None,
+            letter: None,
         };
         e.op(Some(who), op).unwrap()["inProject"].clone()
     };
@@ -1474,6 +1516,7 @@ fn a_folder_is_looked_at_when_no_window_is_open() {
         first_message: None,
         shell: false,
         skip_permissions: None,
+        letter: None,
     };
     e.op(None, op).unwrap();
     let end = Instant::now() + T;
@@ -1554,6 +1597,7 @@ fn an_agent_knows_its_role() {
         skip_permissions: None,
         in_project: None,
         role: Some("researcher".into()),
+        letter: None,
     };
     let opened = e.op(Some(&boss), open).unwrap();
     e.reapers.push(FakeReaper(project.join("pids.log")));
@@ -1608,6 +1652,93 @@ fn an_agent_knows_its_role() {
     assert_eq!(whoami(&e, &c)["role"], Value::Null);
 }
 
+/// A question waits for the answer of the project manager only for a time, also when that one was told
+/// of it, and only shortly when it does not run any more. Then it is the user's.
+#[test]
+fn a_question_that_the_project_manager_leaves_is_the_users() {
+    use ottiri_protocol::projects::Projects;
+    let patience = Duration::from_secs(8);
+    let mut e = env_with(|c| {
+        c.manager_back = Duration::from_secs(1);
+        c.manager_answers = patience;
+    });
+    let pm = e.ready();
+    let mut list = Projects::default();
+    list.create("one", "One", 1).unwrap();
+    list.set_talk("one", true, 2).unwrap();
+    list.set_answers("one", true, 2).unwrap();
+    let lists = json!({ "list": list });
+    e.desk.call("projects_merge", lists).unwrap();
+    for meta in [json!({ "project": "one" }), json!({ "role": "manager" })] {
+        let update = ClientMsg::TermUpdate {
+            terminal: pm.id,
+            session_id: None,
+            meta: meta.as_object().cloned(),
+        };
+        e.desk.request(&update).unwrap();
+    }
+    let project = e.h.project("work");
+    fs::write(project.join("agent.sh"), AGENT).unwrap();
+    e.reapers.push(FakeReaper(project.join("pids.log")));
+    let open = AgentOp::Open {
+        agent: "claude".into(),
+        project: project.to_string_lossy().into_owned(),
+        params: vec![],
+        first_message: None,
+        shell: false,
+        skip_permissions: None,
+        in_project: None,
+        role: None,
+        letter: None,
+    };
+    let opened = e.op(Some(&pm), open).unwrap();
+    let started = Term {
+        id: serde_json::from_value(opened["terminal"].clone()).unwrap(),
+        cwd: project,
+    };
+    started.claim();
+    let told = |what: &str, n: usize| {
+        let end = Instant::now() + T;
+        while String::from_utf8_lossy(&pm.input()).matches(what).count() < n {
+            assert!(Instant::now() < end, "{what:?} was not said {n} times");
+            std::thread::sleep(ms(20));
+        }
+    };
+    let idle = |e: &mut Env| {
+        let text = String::from_utf8_lossy(&pm.input()).into_owned();
+        takes_last(|line| pm.run(line), &pm.cwd, &text);
+        e.status(&pm, AgentStatus::Working);
+        e.status(&pm, AgentStatus::Finished);
+    };
+    told("Your role is Project manager now.", 1);
+    idle(&mut e);
+    let asks = |e: &mut Env| {
+        started.show("claude-composer-idle");
+        e.status(&started, AgentStatus::Working);
+        started.show("claude-bash-100x30");
+        e.status(&started, AgentStatus::NeedsYou);
+        Instant::now()
+    };
+    let given = |e: &Env, since: Instant| {
+        while e.info(&started).quiet {
+            assert!(since.elapsed() < patience + T, "never the user's");
+            std::thread::sleep(ms(20));
+        }
+        since.elapsed()
+    };
+    let since = asks(&mut e);
+    told("then answer it", 1);
+    assert!(given(&e, since) >= patience);
+
+    idle(&mut e);
+    let since = asks(&mut e);
+    told("then answer it", 2);
+    assert!(e.info(&started).quiet);
+    let close = ClientMsg::TermClose { terminal: pm.id };
+    e.desk.request(&close).unwrap();
+    assert!(given(&e, since) < patience);
+}
+
 /// A person makes one session the project manager. That one starts and closes sessions in its own
 /// Project, hears of them, answers them when the user lets it, and can do nothing else (ADR-0020).
 #[test]
@@ -1656,6 +1787,7 @@ fn a_project_manager_works_in_its_project_only() {
         skip_permissions: skip,
         in_project: to.map(str::to_owned),
         role: Some(role.into()),
+        letter: None,
     };
     let refused = |e: &Env, who: &Term, op: AgentOp, want: &str| {
         let said = e.op(Some(who), op.clone()).unwrap_err();
@@ -1870,6 +2002,7 @@ fn a_project_manager_works_in_its_project_only() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     };
     e.desk.request(&named).unwrap();
     let end = Instant::now() + T;
@@ -1994,6 +2127,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
                 first_message: None,
                 shell: false,
                 skip_permissions: None,
+                letter: None,
             },
         )
     };
@@ -2035,6 +2169,7 @@ fn control_opens_agents_with_the_parameters_it_may_set() {
                 first_message: None,
                 shell: true,
                 skip_permissions: None,
+                letter: None,
             },
         )
         .unwrap();
@@ -2123,6 +2258,7 @@ fn a_terminal_caller_cannot_replace_the_ottiri_mcp_server() {
             first_message: None,
             shell: false,
             skip_permissions: None,
+            letter: None,
         };
         assert_eq!(
             code(&e.op(Some(&ctl), open).unwrap_err()),
@@ -2944,8 +3080,9 @@ fn listed_tools_are_the_ones_enforcement_allows() {
         ("user", None),
     ];
     // tool → the answer per caller, in the order above; `*` marks a listed tool.
-    let want: [(&str, [&str; 5]); 26] = [
+    let want: [(&str, [&str; 5]); 27] = [
         ("ottiri_whoami", ["*ok", "*ok", "*ok", "*ok", "*ok"]),
+        ("ottiri_notify", ["*ok", "*ok", "*ok", "*ok", "not_agent"]),
         (
             "ottiri_rights",
             ["unknown_terminal", "no_right", "no_right", "*ok", "*ok"],
@@ -3109,6 +3246,7 @@ fn listed_tools_are_the_ones_enforcement_allows() {
                 ("ottiri_project_edit", _) => json!({"action": "create", "name": "One"}),
                 ("ottiri_project_move", _) => json!({"terminal": t, "project": "none"}),
                 ("ottiri_role_set", _) => json!({"terminal": t, "role": "none"}),
+                ("ottiri_notify", _) => json!({"kind": "done", "text": "It is ready."}),
                 ("ottiri_request", _) => json!({"right": "link", "targetHint": "the target"}),
                 ("ottiri_open", _) => json!({"agent": "claude", "project": not_a_dir}),
                 ("ottiri_close", _) => json!({"terminal": victim}),

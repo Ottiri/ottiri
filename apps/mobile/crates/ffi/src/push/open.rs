@@ -26,6 +26,7 @@ use super::files::{
     MAX_TAPS,
 };
 use crate::vault::{seal_aad, SeedVault, SEAL_LEN};
+use ottiri_protocol::notice_text::{self, Words};
 use ottiri_protocol::ring::b64;
 use ottiri_protocol::ring::push::{
     check_fresh, collapse_id, open, seal_key_of, PushAgent, PushError, PushPayload, PushStatus,
@@ -67,6 +68,18 @@ pub struct NotificationView {
     pub tap: Option<String>,
     /// The enrollment it was opened under: the poster checks it is still current.
     pub generation: String,
+    /// What it tells: the notification goes once this was seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    pub silent: bool,
+}
+
+/// What was seen on another device: a notification of `thread_id` that tells one of these goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removal {
+    pub thread_id: String,
+    pub notices: Vec<String>,
 }
 
 /// Why a push shows nothing.
@@ -126,16 +139,19 @@ impl DropReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Show(Box<NotificationView>),
+    /// Shows nothing. Only an app on Android gets such a push.
+    Seen(Removal),
     /// The reason, and the neutral text the iOS extension shows when it must show something
     /// (`None` without templates).
     Drop(DropReason, Option<String>),
 }
 
 impl Outcome {
-    /// `{"show": {…}}` or `{"drop": "<code>", "text"?: "…"}`: what the C ABI and JNI return.
+    /// `{"show": {…}}`, `{"seen": {…}}` or `{"drop": "<code>", "text"?: "…"}`: what the C ABI and JNI return.
     pub fn to_json(&self) -> String {
         match self {
             Outcome::Show(v) => serde_json::json!({ "show": v }).to_string(),
+            Outcome::Seen(v) => serde_json::json!({ "seen": v }).to_string(),
             Outcome::Drop(r, text) => {
                 let mut o = serde_json::json!({ "drop": r.code() });
                 if let Some(t) = text {
@@ -150,7 +166,7 @@ impl Outcome {
     pub fn reason(&self) -> Option<DropReason> {
         match self {
             Outcome::Drop(r, _) => Some(*r),
-            Outcome::Show(_) => None,
+            Outcome::Show(_) | Outcome::Seen(_) => None,
         }
     }
 }
@@ -291,6 +307,9 @@ pub fn open_with(
     if dir.save_seen(&lock, &seen).is_err() {
         return drop(DropReason::SeenUnwritable, Some(&now_snap));
     }
+    if p.status == PushStatus::Seen {
+        return Outcome::Seen(removal(&p));
+    }
     // 6. The tap handle.
     let tap = record_tap(dir, &lock, &now_snap.generation, &p, now_ms);
     drop_lock(lock);
@@ -301,6 +320,7 @@ pub fn open_with(
         &p,
         tap,
         &now_snap.generation,
+        !now_snap.hide_words,
     )))
 }
 
@@ -332,6 +352,7 @@ fn record_tap(
             terminal: p.terminal.to_string(),
             at_ms: now_ms,
             status: status_name(p.status).into(),
+            notice: p.notice.as_ref().map(|n| n.id.to_string()),
         },
     );
     while t.taps.len() > MAX_TAPS {
@@ -469,6 +490,10 @@ pub(crate) fn formats_asks_access() -> bool {
         at: 1,
         seq: 1,
         needs_you: 0,
+        notice: None,
+        others: 0,
+        seen: Vec::new(),
+        silent: false,
     };
     let texts: Texts = serde_json::from_value(serde_json::json!({
         "needsYou": "", "finished": "", "body": "{project}", "bodyWithTitle": "",
@@ -482,10 +507,54 @@ pub(crate) fn formats_asks_access() -> bool {
         noise_key: String::new(),
         name: "h".into(),
     };
-    let n = format(&texts, &member, &p, None, "g");
+    let n = format(&texts, &member, &p, None, "g", true);
     n.status == "asks-access"
         && n.channel == "asks-access"
         && n.title == "Claude Code asks for access"
+}
+
+/// What a push with the status `seen` takes away.
+fn removal(p: &PushPayload) -> Removal {
+    Removal {
+        thread_id: collapse_id(&p.host),
+        notices: p.seen.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// Whether a push that says what was seen names it (the consumer of `push.seen`).
+#[cfg(test)]
+pub(crate) fn removes_what_was_seen() -> bool {
+    let id = uuid::Uuid::new_v4();
+    let p = serde_json::json!({
+        "host": ottiri_protocol::ring::DeviceKeys::generate().unwrap().sign_key(),
+        "terminal": uuid::Uuid::nil(), "status": "seen", "agent": "claude", "project": "/p",
+        "at": 1, "seq": 1, "needsYou": 0, "seen": [id],
+    });
+    let p: PushPayload = serde_json::from_value(p).unwrap();
+    p.status == PushStatus::Seen && removal(&p).notices == [id.to_string()]
+}
+
+/// Whether what a push tells is shown in its own words (the consumer of `push.notice`).
+#[cfg(test)]
+pub(crate) fn formats_a_notice() -> bool {
+    let p = serde_json::json!({
+        "host": ottiri_protocol::ring::DeviceKeys::generate().unwrap().sign_key(),
+        "terminal": uuid::Uuid::nil(), "status": "needs-you", "agent": "claude", "project": "/p",
+        "at": 1, "seq": 1, "needsYou": 1, "title": "Import",
+        "notice": {"id": uuid::Uuid::nil(), "kind": "needed", "at": 1, "text": "Please look."},
+    });
+    let member = DaemonEntry {
+        sign_key: String::new(),
+        noise_key: String::new(),
+        name: "h".into(),
+    };
+    let texts = Texts {
+        body: "{project}".into(),
+        ..Texts::default()
+    };
+    let p = serde_json::from_value(p).unwrap();
+    let n = format(&texts, &member, &p, None, "g", true);
+    (&*n.title, &*n.body) == ("Import needs you", "Please look.\np")
 }
 
 /// A push status as the notification and the tap name it.
@@ -494,21 +563,30 @@ pub fn status_name(s: PushStatus) -> &'static str {
         PushStatus::NeedsYou => "needs-you",
         PushStatus::Finished => "finished",
         PushStatus::AsksAccess => "asks-access",
+        PushStatus::Stopped => "stopped",
+        PushStatus::Note => "note",
+        PushStatus::Seen => "seen",
     }
 }
 
-/// The notification for `p` from `member`.
+/// The notification for `p` from `member`; `own`: with what an agent wrote.
 pub fn format(
     texts: &Texts,
     member: &DaemonEntry,
     p: &PushPayload,
     tap: Option<String>,
     generation: &str,
+    own: bool,
 ) -> NotificationView {
     let agent = match p.agent {
         PushAgent::Claude => texts.agent_claude.as_str(),
         PushAgent::Codex => texts.agent_codex.as_str(),
         PushAgent::Pi => "Pi",
+    };
+    let kind = match p.agent {
+        PushAgent::Claude => "claude",
+        PushAgent::Codex => "codex",
+        PushAgent::Pi => "pi",
     };
     let (status, title, channel_name) = match p.status {
         PushStatus::NeedsYou => (
@@ -516,7 +594,8 @@ pub fn format(
             fill(&texts.needs_you, &[("agent", agent)]),
             &texts.channel_needs_you,
         ),
-        PushStatus::Finished => (
+        // The last three are sent only to an app that says it reads them (`cap::PUSH_NOTICE`).
+        PushStatus::Finished | PushStatus::Stopped | PushStatus::Note | PushStatus::Seen => (
             "finished",
             fill(&texts.finished, &[("agent", agent)]),
             &texts.channel_finished,
@@ -536,12 +615,30 @@ pub fn format(
         ),
         None => fill(&texts.body, &[("project", &project)]),
     };
-    let extra = (p.status == PushStatus::NeedsYou && p.needs_you >= 2).then(|| {
-        fill(
-            &texts.more_need_you,
-            &[("count", &p.needs_you.to_string()), ("host", &member.name)],
-        )
+    let called = p.title.as_deref().filter(|t| !t.trim().is_empty());
+    let words = p.notice.as_ref().map(|n| {
+        let name = fill("{name}", &[("name", called.unwrap_or(agent))]);
+        notice_text::words(n, (&name, Some(kind)), own, crate::notices::clock)
     });
+    let (title, body) = match words {
+        Some(Words { title, mut below }) => {
+            below.push(fill(&texts.body, &[("project", &project)]));
+            below.retain(|line| !line.is_empty());
+            (title, below.join("\n"))
+        }
+        None => (title, body),
+    };
+    let more = (p.others > 0).then(|| {
+        let count = p.others.to_string();
+        fill(&texts.more, &[("count", &count), ("host", &member.name)])
+    });
+    let extra =
+        (p.notice.is_none() && p.status == PushStatus::NeedsYou && p.needs_you >= 2).then(|| {
+            fill(
+                &texts.more_need_you,
+                &[("count", &p.needs_you.to_string()), ("host", &member.name)],
+            )
+        });
     NotificationView {
         status: status.into(),
         channel: status.into(),
@@ -549,12 +646,14 @@ pub fn format(
         title,
         subtitle: fill("{host}", &[("host", &member.name)]),
         body,
-        extra,
+        extra: extra.or(more),
         public_title: fill(&texts.public_title, &[]),
         public_body: fill(&texts.public_body, &[]),
         thread_id: collapse_id(&p.host),
         tap,
         generation: generation.to_string(),
+        notice: p.notice.as_ref().map(|n| n.id.to_string()),
+        silent: p.silent || p.status == PushStatus::Note,
     }
 }
 
@@ -625,8 +724,12 @@ pub(crate) mod tests {
             at: 1,
             seq: 1,
             needs_you: 3,
+            notice: None,
+            others: 0,
+            seen: Vec::new(),
+            silent: false,
         };
-        let n = format(&t, &member, &p, None, "g");
+        let n = format(&t, &member, &p, None, "g", true);
         assert_eq!(n.status, "asks-access");
         assert_eq!(n.channel, "asks-access");
         assert_eq!(n.channel_name, "Asks");
@@ -642,6 +745,7 @@ pub(crate) mod tests {
             body: "{project}".into(),
             body_with_title: "{project} · {title}".into(),
             more_need_you: "{count} agents need you on {host}".into(),
+            more: "{count} more on {host}".into(),
             public_title: "Ottiri".into(),
             public_body: "Open the app to check for updates.".into(),
             dropped: "Couldn't show the notification details.".into(),
@@ -710,6 +814,7 @@ pub(crate) mod tests {
                 }],
                 texts: Some(texts()),
                 lost: false,
+                hide_words: false,
                 other: Default::default(),
             });
             snap.seals.insert(
@@ -752,6 +857,10 @@ pub(crate) mod tests {
                 at,
                 seq,
                 needs_you: 1,
+                notice: None,
+                others: 0,
+                seen: Vec::new(),
+                silent: false,
             }
         }
 
@@ -825,6 +934,7 @@ pub(crate) mod tests {
                 "generation",
                 "publicBody",
                 "publicTitle",
+                "silent",
                 "status",
                 "subtitle",
                 "tap",
@@ -835,6 +945,41 @@ pub(crate) mod tests {
         let s = json.to_string();
         assert!(!s.contains("/home/me"), "{s}");
         assert!(!s.contains(&f.daemon.sign_key().to_b64()), "{s}");
+    }
+
+    /// What a Host tells is shown in its words, without the agent's when the user wants that. A tap
+    /// says which notice was seen. A push that only removes shows nothing, and is as fresh as any.
+    #[test]
+    fn a_notice_is_shown_in_its_words_and_goes_when_it_was_seen() {
+        let f = Fixture::new();
+        let id = uuid::Uuid::from_u128(9);
+        let mut p = f.payload(PushStatus::NeedsYou, 1, NOW);
+        let notice =
+            serde_json::json!({"id": id, "kind": "needed", "at": NOW, "text": "Please look."});
+        p.notice = serde_json::from_value(notice).unwrap();
+        p.others = 2;
+        let v = shown(f.open(&f.sealed(&p)));
+        assert_eq!(v.title, "Fix the login needs you");
+        assert_eq!(v.body, "Please look.\nweb");
+        assert_eq!(v.extra.as_deref(), Some("2 more on Studio"));
+        assert_eq!((v.notice, v.silent), (Some(id.to_string()), false));
+        let tap = take_tap(&f.dir, &v.tap.unwrap(), Duration::from_secs(2)).unwrap();
+        assert_eq!(tap.notice, Some(id.to_string()));
+
+        f.edit(|s| s.hide_words = true);
+        (p.seq, p.title, p.others, p.silent) = (2, None, 0, true);
+        let v = shown(f.open(&f.sealed(&p)));
+        assert_eq!((&*v.title, &*v.body), ("Claude Code needs you", "web"));
+        assert_eq!((v.extra, v.silent), (None, true));
+
+        (p.seq, p.status, p.notice, p.seen) = (3, PushStatus::Seen, None, vec![id]);
+        let sealed = f.sealed(&p);
+        let gone = Removal {
+            thread_id: collapse_id(&f.daemon.sign_key()),
+            notices: vec![id.to_string()],
+        };
+        assert_eq!(f.open(&sealed), Outcome::Seen(gone));
+        assert_eq!(f.open(&sealed).reason(), Some(DropReason::Replayed));
     }
 
     #[test]

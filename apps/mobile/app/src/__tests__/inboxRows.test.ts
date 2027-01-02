@@ -3,7 +3,8 @@ import { strings } from '../strings';
 import {
   agentName, inboxEmpty, inboxRowAge, inboxRows, lastLineText, priorityRequestText, projectLabel, rowLabel,
 } from '../ui/inbox';
-import { filterCount, inboxSections, shownRows, type InboxFilter } from '../ui/overview';
+import { filterCount, inboxSections, rowState, shownRows, type InboxFilter } from '../ui/overview';
+import type { Notice, Terminal } from '../ring/types';
 import { host, snap, terminal } from '../../test/fixtures';
 
 const online = { kind: 'online' as const, since: 1 };
@@ -157,6 +158,27 @@ describe('Inbox filters and freshness', () => {
     ])]));
     expect(priorityRequestText(access)).toBe('Latest');
     expect([access, working, unknown].map((r) => inboxRowAge(r, now))).toEqual([1, 2, 3].map(strings.time.minutesAgo));
+  });
+});
+
+describe('what a computer says the user is told', () => {
+  const notice = (kind: Notice['kind'], seen: boolean): Notice => ({ id: kind, kind, atMs: 1, seen, title: 'Import', below: [], text: 'Accept the licence.' });
+  const rowOf = (over: Partial<Terminal>) => inboxRows(snap([host('h', online, ready, [terminal('t', { agentStatus: 'finished', ...over })])]))[0];
+
+  it('what an agent needs stays on top until it is done; work that goes on elsewhere is not ready', () => {
+    for (const seen of [false, true]) {
+      const needed = rowOf({ notices: [notice('needed', seen)] });
+      expect([needed.group, rowState(needed).label, needed.words]).toEqual(['needs-you', 'Needs you', 'Accept the licence.']);
+    }
+    const waits = rowOf({ unread: false, waitsFor: 'Waits for Tester', waitsText: 'It is ready.' });
+    expect([waits.group, rowState(waits).label, waits.words]).toEqual(['working', 'Waits for Tester', 'It is ready.']);
+    const two = [{ ...notice('needed', false), id: 'one' }, { ...notice('needed', false), id: 'two', text: 'Plug it in.' }];
+    expect(rowOf({ notices: two }).words).toBe('Plug it in. · Accept the licence.');
+    const over = { unread: false, notices: [notice('finished', true)] };
+    expect(rowOf(over).words).toBe('Accept the licence.');
+    expect(rowOf({ ...over, agentStatus: 'working' }).words).toBeUndefined();
+    expect(rowState(rowOf({ notices: [notice('stopped', false)] })).label).toBe('Stopped');
+    expect(rowState(rowOf({ notices: [notice('stopped', true)] })).label).not.toBe('Stopped');
   });
 });
 

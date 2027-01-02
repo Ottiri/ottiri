@@ -40,6 +40,7 @@ import { StepsCard } from '../../../ui/StepsCard';
 import { artifactRoute, terminalViewAvailable, terminalViewRoute } from '../../../ui/routes';
 import { OpenArtifact } from '../../../ui/artifacts';
 import { NewArtifact } from '../../../ui/NewArtifact';
+import { Told } from '../../../ui/Told';
 import { terminalName } from '../../../ui/terminalName';
 import { TerminalHeader, TerminalTitle } from '../../../ui/TerminalHeader';
 import { AccessMarks } from '../../../ui/AccessMarks';
@@ -336,6 +337,7 @@ function ChatView({ hostKey, id }: { hostKey: string; id: string }) {
           {strings.chat.unavailable}
         </Text>
       ) : null}
+      {t && !refused && !gone ? <Told hostKey={hostKey} terminal={t} /> : null}
       {refused || gone ? null : <NewArtifact hostKey={hostKey} id={id} list={t?.artifacts} />}
       {/* The conversation takes the space; the prompt card sits at the bottom. */}
       <View style={styles.flex}>{body}</View>

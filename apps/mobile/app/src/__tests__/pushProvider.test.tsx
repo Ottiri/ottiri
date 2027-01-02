@@ -4,10 +4,10 @@ import { PushProvider, usePush } from '../push/PushProvider';
 import type { PushStatus } from '../push/manager';
 import { RingProvider } from '../ring/context';
 import { FakeRingClient, fakeSummary } from '../ring/fake';
-import type { Snapshot } from '../ring/types';
+import type { Host, Notice, Snapshot } from '../ring/types';
 import { GatewayProvider } from '../gateway/GatewayProvider';
 import type { OttiriPushModule } from '../../modules/ottiri-push/src';
-import { snap } from '../../test/fixtures';
+import { allFeatures, host, snap, terminal } from '../../test/fixtures';
 
 let appState: ((s: AppStateStatus) => void)[] = [];
 
@@ -54,6 +54,7 @@ function nativeWith(over: Partial<OttiriPushModule> & { emitOnAsk: boolean; chan
       return c;
     },
     takeTap: () => null,
+    keepNotices: () => {},
     clearDelivered: () => {},
     openSettings: () => {},
     addListener: ((event: string, cb: () => void) => {
@@ -125,6 +126,29 @@ async function settle() {
 }
 
 describe('PushProvider', () => {
+  // What was seen elsewhere goes here too, as soon as the phone hears it; what an old list says,
+  // or a computer that does not tell notices, removes nothing.
+  it('of a computer’s notifications only those stay that it still lists as not seen', async () => {
+    const keepNotices = jest.fn();
+    const n = nativeWith({ emitOnAsk: false });
+    const { fake } = setup({ ...n.native, keepNotices });
+    const notice = (id: string, seen: boolean): Notice => ({ id, kind: 'finished', atMs: 1, seen, title: 'Import', below: [] });
+    const show = async (list: Notice[], over: Partial<Host> = {}) => {
+      const h = host('h', { kind: 'online', since: 1 }, { kind: 'ready' }, [terminal('t', { notices: list })], { features: { ...allFeatures, notices: true }, pushThread: 'of-h', syncedAtMs: 1, ...over });
+      await act(async () => fake.emit(snap([h], { ringId: fakeSummary.ringId })));
+    };
+    // The session is there before its first list.
+    await show([], { syncedAtMs: undefined });
+    expect(keepNotices).not.toHaveBeenCalled();
+    await show([notice('a', false), notice('b', true)]);
+    expect(keepNotices.mock.calls).toEqual([['of-h', ['a']]]);
+    await show([notice('a', true)], { stale: true });
+    await show([notice('a', true)], { features: allFeatures });
+    expect(keepNotices).toHaveBeenCalledTimes(1);
+    await show([notice('a', true)]);
+    expect(keepNotices).toHaveBeenLastCalledWith('of-h', []);
+  });
+
   it('a platform that reports the same token on every ask syncs once (no feedback loop)', async () => {
     const n = nativeWith({ emitOnAsk: true });
     const { fake, registers } = setup(n.native);

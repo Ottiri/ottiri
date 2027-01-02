@@ -30,6 +30,9 @@ mod drops;
 pub mod host_update;
 mod inbox;
 mod last_line;
+mod letters;
+mod letters_away;
+mod notices;
 mod orphans;
 mod peer;
 mod peer_dial;
@@ -181,6 +184,9 @@ pub struct Config {
     pub push_timeout: Duration,
     /// The delay before the one retry of a push the gateway answered `reconcile_pending`.
     pub push_retry: Duration,
+    /// While a person is at a Desktop, a question waits this long for them to see it there before it
+    /// goes to their phone too.
+    pub push_hold: Duration,
     /// Test hooks for the push pipeline.
     #[doc(hidden)]
     pub push_hooks: PushHooks,
@@ -204,6 +210,12 @@ pub struct Config {
     /// How long a project manager that does not run is waited for, before the user is told what it
     /// was to be told: it can be resumed, or its Host be starting.
     pub manager_back: Duration,
+    /// How long a question waits for the answer of a project manager, before it is the user's (10 min).
+    pub manager_answers: Duration,
+    /// When the user is told that there is no news, or that it still goes on.
+    pub slow: ottiri_core::letters::Limits,
+    /// How often another Host is asked what became of letters (15 s).
+    pub receipts_every: Duration,
     /// The screen is read again this long after an answer or typing, for a prompt the TUI
     /// ignored (1.5 s).
     pub prompt_recheck: Duration,
@@ -259,6 +271,10 @@ pub struct Config {
     /// How long a `term.submit` reply waits after a file's paste for the agent to show it
     /// attached (10 s); past it, nothing more is typed.
     pub submit_attach_timeout: Duration,
+    /// Test hook: the notices are those that a Desktop puts there (`notices::TEST_CALL`), and not
+    /// what the rules say. `OTTIRID_TEST_NOTICES=1` sets it.
+    #[doc(hidden)]
+    pub test_notices: bool,
     /// Test hook: capabilities left out of `hello`, as an older Daemon would.
     #[doc(hidden)]
     pub hide_capabilities: Vec<String>,
@@ -389,6 +405,8 @@ pub enum TestPoint {
     /// The last-line worker read this Terminal's session file and is about to store and
     /// publish the result (no lock held).
     LastLineRead,
+    /// Another Host answered a message of this Terminal (no lock held); `true` loses the answer.
+    LetterAnswered,
     /// The last-line worker checked the session a Codex hook reported for this Terminal and
     /// is about to link it, keep it for the retry or drop it (no lock held).
     LinkChecked,
@@ -656,6 +674,7 @@ impl Config {
             push_window: Duration::from_secs(10),
             push_timeout: Duration::from_secs(20),
             push_retry: Duration::from_secs(2),
+            push_hold: Duration::from_secs(60),
             push_hooks: PushHooks::default(),
             last_line_retry: Duration::from_secs(1),
             session_poll: Duration::from_secs(1),
@@ -665,6 +684,9 @@ impl Config {
             prompt_settle: Duration::from_millis(150),
             prompt_grace: Duration::from_secs(1),
             manager_back: Duration::from_secs(60),
+            manager_answers: Duration::from_secs(600),
+            slow: Default::default(),
+            receipts_every: Duration::from_secs(15),
             prompt_recheck: Duration::from_millis(1500),
             background_poll: Duration::from_secs(2),
             background_times: Default::default(),
@@ -673,6 +695,7 @@ impl Config {
             submit_settle_quiet: Duration::from_millis(100),
             submit_settle_max: terminal::SUBMIT_SETTLE_MAX,
             submit_settle: true,
+            test_notices: false,
             submit_stall: terminal::SUBMIT_STALL,
             submit: true,
             submit_files: true,
@@ -856,6 +879,7 @@ impl Server {
                 window: cfg.push_window,
                 timeout: cfg.push_timeout,
                 retry: cfg.push_retry,
+                hold: cfg.push_hold,
                 hooks: cfg.push_hooks.clone(),
             },
         ));
@@ -891,6 +915,8 @@ impl Server {
         let attribution = attribution::Attribution::load(Some(
             cfg.paths.state.with_file_name("attribution.json"),
         ));
+        let letters = cfg.paths.state.with_file_name("letters.json");
+        let letters = letters::Letters::load(letters, cfg.slow);
         let artifacts =
             ottiri_core::artifacts::Store::open(cfg.paths.state.with_file_name("artifacts"));
         artifacts.sweep(registry::now_ms());
@@ -899,6 +925,8 @@ impl Server {
             artifacts,
             projects,
             started: Default::default(),
+            notices: Default::default(),
+            letters: Arc::new(letters),
             inbox: Default::default(),
             agent_ops: Default::default(),
             peers,
@@ -999,6 +1027,18 @@ impl Server {
                 std::thread::Builder::new()
                     .name("drop-sweep".into())
                     .spawn(move || dw.sweep_drops())
+            })
+            .and_then(|_| {
+                let (weak, letters) = (Arc::downgrade(&d), d.letters.clone());
+                std::thread::Builder::new()
+                    .name("letters".into())
+                    .spawn(move || letters::run(weak, letters))
+            })
+            .and_then(|_| {
+                let (weak, letters) = (Arc::downgrade(&d), d.letters.clone());
+                std::thread::Builder::new()
+                    .name("letters-away".into())
+                    .spawn(move || letters_away::run(weak, letters))
             });
         if let Err(e) = threads {
             d.exit(ExitReason::Shutdown);

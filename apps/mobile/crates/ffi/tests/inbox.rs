@@ -11,7 +11,7 @@ use ottiri_ffi::{
     AgentState, HostSession, HostView, LastLineView, Link, Phase, PresenceView, RingHandle,
     RingSnapshot, Speaker, TerminalView,
 };
-use ottiri_protocol::msg::AgentStatus;
+use ottiri_protocol::msg::{AgentStatus, ClientMsg};
 use ottiri_protocol::ring::SignKey;
 use ottiri_protocol::LaunchSpec;
 use std::sync::{mpsc, Arc, Mutex};
@@ -132,9 +132,10 @@ fn status_at_and_last_line_reach_the_snapshot() {
                 && t.last_line == line(Speaker::Agent, "Tests pass.")
         })
     });
-    let t = term(&s, &id).unwrap();
-    assert!(t.status_at_ms.unwrap() > working);
-    assert!(t.unread);
+    assert!(term(&s, &id).unwrap().status_at_ms.unwrap() > working);
+    phone
+        .rec
+        .wait("unread", |s| term(s, &id).is_some_and(|t| t.unread));
 }
 
 #[test]
@@ -227,7 +228,10 @@ fn wait_reads(phone: &Phone, what: &str, pred: impl Fn(&ottiri_ffi::store::Reads
 
 #[test]
 fn finished_is_unread_until_marked_read_then_again_after_next_finish() {
-    let w = World::with_daemon(|c| c.hide_capabilities = vec!["term.completion-attention".into()]);
+    // A Host that says nothing about what was seen: this phone keeps its own mark.
+    let w = World::with_daemon(|c| {
+        c.hide_capabilities = vec!["term.completion-attention".into(), "notice".into()]
+    });
     let mut desk = w.desk();
     let cwd = w.home.project("p");
     let id = desk.open_agent(&cwd, "t");
@@ -447,6 +451,77 @@ fn connect_cancelled_while_starting_leaves_no_session() {
     assert_eq!(phone.h.snapshot().link, Link::Idle);
 }
 
+/// What was seen on the phone reaches the Host, also when more waits than one session takes at once and
+/// the connection stays, and after a Host in between that does not know notices. So does "Done" for
+/// something that was seen before. What the words of an older result leave out is said with them.
+#[test]
+fn all_that_was_seen_reaches_the_host() {
+    const ALL: usize = 150;
+    let mut w = World::with_daemon(|c| c.test_notices = true);
+    let mut desk = w.desk();
+    let id = desk.open_agent(&w.home.project("seen"), "t");
+    let needed = uuid::Uuid::new_v4();
+    let mut list: Vec<_> = (0..ALL)
+        .map(|i| {
+            serde_json::json!({"id": uuid::Uuid::new_v4(), "kind": "finished", "at": i, "text": "Ship it",
+                "textAt": 0, "why": "closed", "who": {"name": "Tester"}})
+        })
+        .collect();
+    list.push(serde_json::json!({"id": needed, "kind": "needed", "at": ALL, "text": "Accept it."}));
+    let tell = |desk: &mut Desk, list: &[serde_json::Value]| {
+        let method = "test_notices".into();
+        let params = serde_json::json!({"terminal": id, "notices": list});
+        desk.request(&ClientMsg::Call { method, params }).unwrap();
+    };
+    tell(&mut desk, &list);
+    let phone = paired(&w);
+    phone.connect();
+    let notices = |s: &RingSnapshot| term(s, &id).map(|t| t.notices).unwrap_or_default();
+    let s = phone
+        .rec
+        .wait("the notices", |s| notices(s).len() == ALL + 1);
+    let words = notices(&s)[0].text.clone().unwrap();
+    let lost = "Work finished, but Tester was closed before. ";
+    assert_eq!(
+        format!("{}. ", notices(&s)[0].title),
+        lost,
+        "beside the name"
+    );
+    assert!(
+        words.starts_with(lost) && words.ends_with(": Ship it"),
+        "{words}"
+    );
+    block_on(phone.h.disconnect());
+    let key = host(&s).unwrap().member.sign_key;
+    for n in notices(&s) {
+        phone.h.notice_seen(key.clone(), id.clone(), n.id, false);
+    }
+    phone
+        .h
+        .notice_seen(key, id.clone(), needed.to_string(), true);
+    tell(&mut desk, &[]);
+    w.restart_daemon_with(|c| c.hide_capabilities = vec!["notice".into()]);
+    phone.connect();
+    phone.rec.wait("the older Host's list", |s| {
+        current(s) && host(s).is_some_and(|h| h.features.is_some_and(|f| !f.notices))
+    });
+    block_on(phone.h.disconnect());
+    w.restart_daemon_with(|c| c.test_notices = true);
+    let mut desk = w.desk();
+    tell(&mut desk, &list);
+    phone.connect();
+    let terminal: uuid::Uuid = id.parse().unwrap();
+    desk.wait_terminals("all of them seen", |l| {
+        let all = l.iter().filter(|t| t.terminal == terminal);
+        let seen = |n: &&ottiri_protocol::notice::Notice| n.seen && n.id != needed;
+        all.flat_map(|t| &t.notices).filter(seen).count() == ALL
+    });
+    desk.wait_terminals("what was needed is done", |l| {
+        let one = l.iter().find(|t| t.terminal == terminal);
+        one.is_some_and(|t| t.notices.iter().all(|n| n.id != needed))
+    });
+}
+
 fn completion(s: &RingSnapshot, id: &str) -> String {
     term(s, id)
         .unwrap()
@@ -457,7 +532,8 @@ fn completion(s: &RingSnapshot, id: &str) -> String {
 
 #[test]
 fn completion_attention_local_reads_are_independent_shared_input_and_next_finish() {
-    let w = World::new();
+    // A Host before the notices.
+    let w = World::with_daemon(|c| c.hide_capabilities = vec!["notice".into()]);
     let mut desk = w.desk();
     let cwd = w.home.project("attention");
     let id = desk.open_agent(&cwd, "t");
@@ -561,7 +637,11 @@ fn completion_attention_local_reads_are_independent_shared_input_and_next_finish
         u64::MAX,
     );
     store
-        .save_reads(&reads, &store.load_completion_reads())
+        .save_reads(
+            &reads,
+            &store.load_completion_reads(),
+            &store.load_notices(),
+        )
         .unwrap();
     let a = a.restart(|_| {});
     a.connect();

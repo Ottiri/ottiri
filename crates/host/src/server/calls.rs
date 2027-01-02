@@ -71,6 +71,9 @@ pub(crate) fn spawn_call(
     let native = (role == Role::Desktop
         && (super::host_update::is(&method) || super::agent_updates::is(&method)))
     .then(|| d.clone());
+    let notices =
+        (role == Role::Desktop && d.cfg.test_notices && method == super::notices::TEST_CALL)
+            .then(|| d.clone());
     // A Mobile's results: every first prompt and message preview with the sender lines it
     // may not see replaced, before core clips them (ADR-0012).
     let shown = (role == Role::Mobile)
@@ -92,6 +95,9 @@ pub(crate) fn spawn_call(
                 }
                 if let Some(d) = &projects {
                     return super::projects::call(d, role, who, &method, params);
+                }
+                if let Some(d) = &notices {
+                    return super::notices::test_call(d, params);
                 }
                 if let Some(d) = &artifacts {
                     return super::artifacts::call(d, role, &method, params);

@@ -35,6 +35,13 @@ object PushHandler {
       Log.i(TAG, "dropped " + o.optString("drop"))
       return
     }
+    o.optJSONObject("seen")?.let { seen ->
+      val ids = seen.optJSONArray("notices") ?: return
+      val gone = (0 until ids.length()).map { ids.optString(it) }.toSet()
+      Notifier.removeIf(app, seen.optString("threadId")) { it in gone }
+      Log.i(TAG, "seen elsewhere")
+      return
+    }
     val show = o.optJSONObject("show") ?: return
     if (PushState.foreground) {
       // Opened (the seq is recorded) but not shown: the app is in front.

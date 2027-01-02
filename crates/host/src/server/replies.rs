@@ -1956,7 +1956,9 @@ impl Host for DaemonHost {
     }
 
     fn emit(&self, terminal: Uuid, reply: Uuid, state: &ReplyState, mobile: bool) {
-        if let Some(d) = self.0.upgrade().filter(|_| mobile) {
+        let Some(d) = self.0.upgrade() else { return };
+        d.letters.settled(reply, state);
+        if mobile {
             tell(&d, terminal, reply, state);
         }
     }

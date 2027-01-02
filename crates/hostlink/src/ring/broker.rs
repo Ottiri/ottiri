@@ -43,6 +43,10 @@ const FEATURE_CONTROL_DEBT: &str = "control-debt";
 const FEATURE_ANSWER: &str = "answer";
 /// A welcome feature: the owner takes [`BrokerOperation::Stop`]. Without it no Stop is offered.
 const FEATURE_STOP: &str = "stop";
+/// A welcome feature: the owner knows notices and takes [`BrokerOperation::NoticeSeen`]. Without it
+/// its Hosts do not list [`ottiri_protocol::cap::NOTICE`] here: an older owner leaves the notices out
+/// of what it passes on.
+const FEATURE_NOTICE: &str = "notice";
 /// A welcome feature: the owner takes [`BrokerOperation::Commands`].
 const FEATURE_COMMANDS: &str = "commands";
 /// A welcome feature: the owner lets this client follow conversations and reply to agents
@@ -206,6 +210,12 @@ pub(crate) enum BrokerOperation {
         terminal: Uuid,
         status_at_ms: u64,
     },
+    /// `notice.seen`. Sent only to an owner whose welcome lists [`FEATURE_NOTICE`].
+    NoticeSeen {
+        terminal: Uuid,
+        notice: Uuid,
+        done: bool,
+    },
     /// `term.commands`. Sent only to an owner whose welcome lists [`FEATURE_COMMANDS`].
     Commands {
         terminal: Uuid,
@@ -283,6 +293,7 @@ impl BrokerOperation {
                 | Self::Unfollow { .. }
                 | Self::Page { .. }
                 | Self::Commands { .. }
+                | Self::NoticeSeen { .. }
                 | Self::SubmitStatus { .. }
         )
     }
@@ -1097,6 +1108,7 @@ impl Session {
                             FEATURE_ANSWER.into(),
                             FEATURE_STOP.into(),
                             FEATURE_COMMANDS.into(),
+                            FEATURE_NOTICE.into(),
                             FEATURE_CONVERSATION.into(),
                             FEATURE_PERSISTENT.into(),
                         ],
@@ -1471,6 +1483,14 @@ impl Session {
                 terminal,
                 status_at_ms,
             } => h.term_stop(terminal, status_at_ms, done),
+            BrokerOperation::NoticeSeen {
+                terminal,
+                notice,
+                done: dealt_with,
+            } => {
+                let forward = move || h.notice_seen(terminal, notice, dealt_with, done);
+                self.person_gate(broker, id, true, Box::new(forward));
+            }
             BrokerOperation::Commands { terminal } => h.term_commands(terminal, done),
             BrokerOperation::Unfollow { .. } => unreachable!("handled above"),
             BrokerOperation::Follow { terminal, follower } => {
@@ -1817,6 +1837,8 @@ struct ClientState {
     stop: bool,
     /// The current owner takes [`BrokerOperation::Commands`].
     commands: bool,
+    /// The current owner takes [`BrokerOperation::NoticeSeen`].
+    notice: bool,
     persistent: bool,
     /// The current owner takes [`BrokerOperation::Follow`] and what belongs to it.
     conversation: bool,
@@ -1861,6 +1883,7 @@ impl BrokerClient {
                 answer: false,
                 stop: false,
                 commands: false,
+                notice: false,
                 persistent: false,
                 conversation: false,
                 follows: HashMap::new(),
@@ -2007,6 +2030,11 @@ impl BrokerClient {
                 ));
             }
             if matches!(operation, BrokerOperation::Commands { .. }) && !st.commands {
+                return Err(HostError::invalid(
+                    "the window that holds this Host's connection is older",
+                ));
+            }
+            if matches!(operation, BrokerOperation::NoticeSeen { .. }) && !st.notice {
                 return Err(HostError::invalid(
                     "the window that holds this Host's connection is older",
                 ));
@@ -2240,6 +2268,7 @@ impl BrokerClient {
             st.answer = false;
             st.stop = false;
             st.commands = false;
+            st.notice = false;
             st.persistent = false;
             st.conversation = false;
             for desired in st.desired.values_mut() {
@@ -2301,6 +2330,7 @@ impl BrokerClient {
                 st.answer = features.iter().any(|f| f == FEATURE_ANSWER);
                 st.stop = features.iter().any(|f| f == FEATURE_STOP);
                 st.commands = features.iter().any(|f| f == FEATURE_COMMANDS);
+                st.notice = features.iter().any(|f| f == FEATURE_NOTICE);
                 st.persistent = features.iter().any(|f| f == FEATURE_PERSISTENT);
                 st.conversation = features.iter().any(|f| f == FEATURE_CONVERSATION);
                 st.client = Some(client_id);
@@ -2309,7 +2339,7 @@ impl BrokerClient {
             Event::Snapshot {
                 sequence,
                 hosts,
-                snapshots,
+                mut snapshots,
             } => {
                 {
                     let mut st = self.state.lock().unwrap();
@@ -2317,6 +2347,12 @@ impl BrokerClient {
                         return Err(HostError::invalid("broker snapshot barrier"));
                     }
                     st.sequence = sequence;
+                    if !st.notice {
+                        for snapshot in &mut snapshots {
+                            let offered = &mut snapshot.status.daemon_capabilities;
+                            offered.retain(|c| c != ottiri_protocol::cap::NOTICE);
+                        }
+                    }
                     st.hosts = hosts;
                     st.snapshots = snapshots;
                 }
@@ -2786,6 +2822,14 @@ impl BrokerHostProxy {
             None,
             w,
         );
+    }
+    pub fn notice_seen(&self, terminal: Uuid, notice: Uuid, done: bool, w: Waiter) {
+        let operation = BrokerOperation::NoticeSeen {
+            terminal,
+            notice,
+            done,
+        };
+        self.client.request(self, operation, None, w);
     }
     pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
         self.client
@@ -4465,6 +4509,7 @@ mod rights_tests {
                 ottiri_protocol::cap::AGENT_PEER,
                 ottiri_protocol::cap::TERM_CONTROL_DEBT,
                 ottiri_protocol::cap::TERM_PERSISTENT,
+                ottiri_protocol::cap::NOTICE,
             ],
         );
         assert!(host.sh.observe_identity(gen, key));
@@ -4523,6 +4568,11 @@ mod rights_tests {
         )];
         for operation in [
             BrokerOperation::EndPersistent { terminal: t },
+            BrokerOperation::NoticeSeen {
+                terminal: t,
+                notice: b,
+                done: true,
+            },
             BrokerOperation::Update {
                 terminal: t,
                 session_id: None,
@@ -4755,6 +4805,30 @@ mod rights_tests {
         assert!(stops);
         assert_eq!(new.state.lock().unwrap().pending.len(), 1);
         new.stop();
+    }
+
+    /// An older owner leaves notices out of what it passes on. Its Hosts are older ones for this
+    /// window too: otherwise it would show nothing at all.
+    #[test]
+    fn notices_need_an_owner_that_passes_them_on() {
+        for (feature, offered) in [(FEATURE_STOP, false), (FEATURE_NOTICE, true)] {
+            let (client, _) = client_with_host(vec![feature.into()]);
+            let (hosts, mut snapshots) = {
+                let st = client.state.lock().unwrap();
+                (st.hosts.clone(), st.snapshots.clone())
+            };
+            snapshots[0].status.daemon_capabilities = vec![ottiri_protocol::cap::NOTICE.into()];
+            client
+                .receive(Event::Snapshot {
+                    sequence: 1,
+                    hosts,
+                    snapshots,
+                })
+                .unwrap();
+            let listed = client.state.lock().unwrap().snapshots[0].status.clone();
+            assert_eq!(!listed.daemon_capabilities.is_empty(), offered);
+            client.stop();
+        }
     }
 
     /// The same for the end of a persistent session, and for the mark: an older owner would

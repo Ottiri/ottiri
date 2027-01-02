@@ -199,6 +199,28 @@ export function PushProvider({ children, native, register, now, offered = PUSH_O
     }
   }, [ownKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // What a Host lists decides which of its notifications stay: what was seen on another device, or
+  // is over, goes as soon as this phone hears it.
+  const kept = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!mod) {
+      return;
+    }
+    for (const h of snapshot.hosts) {
+      // Ready, but nothing listed yet: that says nothing about what it showed before.
+      const listed = h.syncedAtMs !== undefined && !h.stale;
+      if (!h.pushThread || !h.features?.notices || !listed || h.session.kind !== 'ready') {
+        continue;
+      }
+      const open = h.terminals.flatMap((t) => t.notices ?? []).filter((n) => !n.seen).map((n) => n.id);
+      const now = `${h.listRevision} ${open.join(' ')}`;
+      if (kept.current.get(h.pushThread) !== now) {
+        kept.current.set(h.pushThread, now);
+        mod.keepNotices(h.pushThread, open);
+      }
+    }
+  }, [mod, snapshot.hosts]);
+
   const requestPermission = useCallback(async (): Promise<PushPermission> => {
     if (!mod) {
       return 'denied';

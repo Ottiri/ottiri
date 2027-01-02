@@ -268,6 +268,7 @@ impl World {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
             .unwrap();
     }
@@ -435,6 +436,7 @@ fn an_agent_compacts_another_and_starts_its_new_session() {
             session_cwd: Some(b.cwd.to_string_lossy().into_owned()),
             background: Vec::new(),
             aside: false,
+            turn: None,
         })
         .unwrap();
     let done = wait(&sent["reply"]);
@@ -660,6 +662,7 @@ fn mcp_child_process_full_session() {
         m.tools(),
         [
             "ottiri_whoami",
+            "ottiri_notify",
             "ottiri_request",
             "ottiri_terminals",
             "ottiri_send",
@@ -707,7 +710,7 @@ fn mcp_child_process_full_session() {
     let p = m.req("ping", json!({}));
     assert_eq!(m.answer(p)["result"], json!({}));
     let l = m.req("tools/list", json!({}));
-    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(m.answer(l)["result"]["tools"].as_array().unwrap().len(), 12);
     w.status(&b, AgentStatus::Working);
     std::thread::sleep(ms(100));
     w.status(&b, AgentStatus::Finished);
@@ -769,6 +772,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let own = [
         "ottiri_whoami",
+        "ottiri_notify",
         "ottiri_request",
         "ottiri_terminals",
         "ottiri_send",
@@ -795,6 +799,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     m.list_changed();
     let with_link = [
         "ottiri_whoami",
+        "ottiri_notify",
         "ottiri_request",
         "ottiri_terminals",
         "ottiri_send",
@@ -836,7 +841,7 @@ fn mcp_tools_follow_the_terminals_rights() {
     // Control on: everything.
     set(&mut w, RightsChange::Control { on: true });
     m.list_changed();
-    assert_eq!(m.tools().len(), 26);
+    assert_eq!(m.tools().len(), 27);
 
     // All taken back: the tools go.
     set(&mut w, RightsChange::Control { on: false });

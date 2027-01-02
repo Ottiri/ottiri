@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import org.json.JSONObject
@@ -17,6 +18,8 @@ import org.json.JSONObject
  */
 object Notifier {
   private const val ID = 1
+  /** What a notification tells: it goes once that was seen. */
+  private const val NOTICE = "com.ottiri.app.push.NOTICE"
 
   private fun ensureChannel(context: Context, id: String, name: String) {
     if (Build.VERSION.SDK_INT < 26) return
@@ -56,7 +59,11 @@ object Notifier {
       .setContentTitle(show.optString("publicTitle"))
       .setContentText(show.optString("publicBody"))
       .build()
+    val notice = Bundle()
+    show.optString("notice").takeIf { it.isNotEmpty() }?.let { notice.putString(NOTICE, it) }
     val n = NotificationCompat.Builder(context, channel)
+      .addExtras(notice)
+      .setSilent(show.optBoolean("silent"))
       .setSmallIcon(R.drawable.ottiri_notification)
       .setContentTitle(show.optString("title"))
       .setContentText(body)
@@ -76,6 +83,15 @@ object Notifier {
       nm.notify(tag, ID, n)
     } catch (e: SecurityException) {
       // No POST_NOTIFICATIONS: nothing to show.
+    }
+  }
+
+  /** Removes the notification of `thread` if `gone` says so of the notice it tells. */
+  fun removeIf(context: Context, thread: String, gone: (String) -> Boolean) {
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return
+    for (n in nm.activeNotifications) {
+      val notice = n.notification.extras.getString(NOTICE) ?: continue
+      if (n.tag == thread && gone(notice)) nm.cancel(n.tag, n.id)
     }
   }
 

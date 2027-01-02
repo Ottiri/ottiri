@@ -2,6 +2,7 @@
 //! finished, needs an answer or ended. Who started a Terminal and still has that right says
 //! [`Terminal::managed`].
 
+use super::letters::From;
 use super::registry::{now_ms, Daemon};
 use super::rights_caller::Caller;
 use super::rights_fence::WriteCheck;
@@ -11,7 +12,7 @@ use ottiri_protocol::agent_control::{
     AgentError, AgentOp, ErrorCode, TerminalArg, WaitOutcome, Waited, NOTE,
 };
 use ottiri_protocol::msg::{AgentStatus, PermissionPrompt};
-use ottiri_protocol::projects::{Answer, ANSWERS, ANSWERS_MAX};
+use ottiri_protocol::projects::{Answer, Manager, ANSWERS, ANSWERS_MAX};
 use ottiri_protocol::ring::SignKey;
 use serde_json::json;
 use std::collections::{hash_map::Entry, HashMap};
@@ -39,6 +40,11 @@ impl Started {
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, u64>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Whether the project manager of that one is being told something.
+    pub fn busy(&self, terminal: &Uuid) -> bool {
+        self.lock().contains_key(terminal)
+    }
 }
 
 /// The status of `t` is another one. Takes no lock that a caller can hold.
@@ -46,6 +52,10 @@ impl Started {
 /// hushed ([`Terminal::hush`]), else for the user.
 pub(crate) fn changed(d: &Daemon, t: &Terminal, status: Option<AgentStatus>, at: Option<u64>) {
     let Some((_, answers)) = t.managed() else {
+        // It had one when its last turn ended.
+        if d.letters.lock().book.owes(&t.id) {
+            d.letters.manager_told(t.id);
+        }
         return;
     };
     match status {
@@ -75,6 +85,8 @@ pub(crate) fn restarted(d: &Daemon, t: &Terminal) {
     if t.restarted() && t.managed().is_some() {
         // The thread can still be telling something about the run before.
         look(d, t, t.first_look());
+    } else if t.first_look() {
+        d.letters.manager_told(t.id);
     }
 }
 
@@ -96,6 +108,8 @@ fn look(d: &Daemon, t: &Terminal, again: bool) -> bool {
             watch(&d, id);
             let mut busy = d.started.lock();
             if busy.get(&id).copied() == before {
+                // It knows by now, or it is the user's.
+                d.letters.manager_told(id);
                 busy.remove(&id);
                 return;
             }
@@ -104,6 +118,7 @@ fn look(d: &Daemon, t: &Terminal, again: bool) -> bool {
     let name = "started".to_owned();
     let runs = std::thread::Builder::new().name(name).spawn(work).is_ok();
     if !runs {
+        d.letters.manager_told(t.id);
         d.started.lock().remove(&t.id);
     }
     runs
@@ -116,8 +131,8 @@ fn to_user(d: &Daemon, t: &Terminal, at: u64) -> bool {
         return false;
     };
     let gives = now == at && t.unhush(at);
-    if gives {
-        d.push.notify(t.id, t.run, status);
+    if gives && status == AgentStatus::Finished {
+        d.letters.give(t.id);
     }
     gives
 }
@@ -146,26 +161,80 @@ pub(crate) fn follow(d: &Daemon, t: &Terminal) {
     }
 }
 
-/// The user is told when a question turns out to be one that the project manager cannot answer.
+/// A question is the user's when the project manager cannot answer it, does not run, or has not
+/// answered it for too long, also when it was told of it.
 /// Apart from `watch`: that can be busy for long with telling the project manager.
 fn asks(d: &Daemon, t: &Terminal, at: u64) {
     let (weak, id, run) = (d.projects.daemon(), t.id, t.run);
     let work = move || {
+        let began = Instant::now();
+        let mut last_there = began;
         std::thread::sleep(SETTLES);
-        let Some(d) = weak.upgrade() else { return };
-        let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
-        let t = reg.terminals.get(&id).filter(|t| t.run == run).cloned();
-        drop(reg);
-        // Also when the project manager was told of it by now.
-        let Some(t) = t else { return };
-        if !PermissionPrompt::answerable(t.info().permission_prompt.as_ref()) {
-            give(&d, &t, at);
+        loop {
+            let Some(d) = weak.upgrade() else { return };
+            let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
+            let t = reg.terminals.get(&id).filter(|t| t.run == run).cloned();
+            drop(reg);
+            let asked = (Some(AgentStatus::NeedsYou), Some(at));
+            let Some(t) = t.filter(|t| t.status_now() == asked && !t.for_user()) else {
+                return;
+            };
+            if runs(&d, &t) != Some(false) {
+                last_there = Instant::now();
+            }
+            if !PermissionPrompt::answerable(t.info().permission_prompt.as_ref())
+                || last_there.elapsed() >= d.cfg.manager_back
+                || began.elapsed() >= d.cfg.manager_answers
+            {
+                return give(&d, &t, at);
+            }
+            let again = AGAIN.min(d.cfg.manager_back).min(d.cfg.manager_answers);
+            drop((t, d));
+            std::thread::sleep(again);
         }
     };
     let name = "asks".to_owned();
     if std::thread::Builder::new().name(name).spawn(work).is_err() {
         to_user(d, t, at);
     }
+}
+
+/// Whether the project manager of `t` runs. `None`: nobody knows.
+fn runs(d: &Arc<Daemon>, t: &Arc<Terminal>) -> Option<bool> {
+    let (manager, _) = t.managed()?;
+    let Some(host) = elsewhere(d, &manager) else {
+        return Some(here(d, &manager.key).is_some());
+    };
+    let wait = AgentOp::Wait {
+        target: TerminalArg::new(manager.key),
+        reply: None,
+        after: None,
+        run: None,
+        timeout_s: Some(0),
+    };
+    let (run, no) = (t.run, AtomicBool::new(false));
+    let from = Caller::Terminal { t: t.clone(), run };
+    let host = SignKey::parse(&host).ok()?;
+    match super::peer_forward::forward(d, &from, &host, wait, &no) {
+        Ok(it) => {
+            let it: Waited = serde_json::from_value(it).ok()?;
+            Some(it.outcome != WaitOutcome::Ended)
+        }
+        Err(e) => (e.code == ErrorCode::UnknownTerminal).then_some(false),
+    }
+}
+
+/// The other Host that `manager` is on.
+fn elsewhere(d: &Daemon, manager: &Manager) -> Option<String> {
+    let here = d.ring.sign_key_if_any();
+    manager.host.clone().filter(|it| here.as_ref() != Some(it))
+}
+
+fn here(d: &Daemon, key: &str) -> Option<Arc<Terminal>> {
+    let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = reg.terminals.values();
+    let found = all.find(|t| t.manager_key() == key && !t.is_exited());
+    found.cloned()
 }
 
 /// What the project manager of a Terminal does not know yet.
@@ -211,8 +280,13 @@ fn watch(d: &Arc<Daemon>, id: Uuid) -> Option<()> {
                 })
         }
     };
-    if tell(d, t, what, &still) {
+    let what = match d.letters.report(&id) {
+        Some(words) => format!("{what}. It says: \"{words}\""),
+        None => what.to_owned(),
+    };
+    if tell(d, t, &what, &still) {
         t.saw(Some(at));
+        d.letters.reported_to_manager(&id);
     } else if still() {
         give(d, t, at);
     }
@@ -237,15 +311,19 @@ fn tell_restarted(d: &Arc<Daemon>, id: Uuid) -> Option<()> {
 /// Somebody else than its project manager closed `t` (registry locked).
 pub(crate) fn closed(d: &Arc<Daemon>, t: &Arc<Terminal>, by: &'static str) {
     if t.managed().is_none() {
-        return;
+        return d.letters.closes(d, t, false);
     }
+    d.letters.closes(d, t, true);
+    let (host, id) = (d.clone(), t.id);
     let (d, t) = (d.clone(), t.clone());
     let work = move || {
         tell(&d, &t, &format!("was closed by {by}"), &|| true);
+        d.letters.manager_told(t.id);
     };
-    _ = std::thread::Builder::new()
-        .name("started".into())
-        .spawn(work);
+    let name = "started".to_owned();
+    if std::thread::Builder::new().name(name).spawn(work).is_err() {
+        host.letters.manager_told(id);
+    }
 }
 
 enum Got {
@@ -267,9 +345,7 @@ fn tell(d: &Arc<Daemon>, t: &Arc<Terminal>, what: &str, still: &dyn Fn() -> bool
         let Some((manager, _)) = t.managed() else {
             return false;
         };
-        let here = d.ring.sign_key_if_any();
-        let away = manager.host.filter(|it| here.as_ref() != Some(it));
-        let got = match away {
+        let got = match elsewhere(d, &manager) {
             None => here_to(d, t, &manager.key, what, still),
             Some(host) => away_to(d, t, &host, &manager.key, what, still),
         };
@@ -296,13 +372,7 @@ fn here_to(
     what: &str,
     still: &dyn Fn() -> bool,
 ) -> Got {
-    let manager = {
-        let reg = d.reg.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = reg.terminals.values();
-        let found = all.find(|t| t.manager_key() == key && !t.is_exited());
-        found.cloned()
-    };
-    let Some(manager) = manager else {
+    let Some(manager) = here(d, key) else {
         return Got::Nobody;
     };
     let who = match super::rights_ops::tab_name(&t.record().1) {
@@ -311,7 +381,7 @@ fn here_to(
     };
     let text = format!("{NOTE}{who}, which you started, {what}.");
     let still = |_: &Arc<Daemon>| still();
-    match deliver(d.clone(), &manager, text, &still) {
+    match deliver(d.clone(), From::Note(t.id), &manager, text, &still) {
         End::Done => Got::There,
         End::Never => Got::Nobody,
         End::Old | End::Failed => Got::NotNow,
@@ -343,10 +413,12 @@ fn away_to(
         ErrorCode::UnknownTerminal | ErrorCode::NoRight => Got::Nobody,
         _ => Got::NotNow,
     };
-    let sent = match ask(AgentOp::Send {
+    let note = AgentOp::Send {
         target: target.clone(),
         text: format!("{NOTE}This session, which you started, {what}."),
-    }) {
+        letter: None,
+    };
+    let sent = match super::peer_forward::forward_note(d, &from, &host, note) {
         Ok(sent) => sent,
         Err(e) => return missing(&e),
     };

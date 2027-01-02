@@ -21,7 +21,7 @@ export function BoardCard({ row, now, canReviewAccess, onOpen }: {
   const styles = stylesFor(palette);
   const t = row.terminal;
   const title = terminalName(t);
-  const line = lastLineText(t);
+  const line = row.words ?? lastLineText(t);
   const request = requestLine(row);
   const said = line !== title && line !== request ? line : '';
   const age = inboxRowAge(row, now);
@@ -52,7 +52,7 @@ export function BoardCard({ row, now, canReviewAccess, onOpen }: {
           </View>
         </View>
         {request ? <Text testID={`card-request-${t.id}`} style={styles.request} numberOfLines={4}>{request}</Text> : null}
-        {said ? <Text style={styles.said} numberOfLines={2}>{said}</Text> : null}
+        {said ? <Text style={[styles.said, row.words ? styles.words : null]} numberOfLines={row.words ? 3 : 2}>{said}</Text> : null}
         <AccessMarks terminal={t} testID={`card-access-${t.id}`} />
       </Pressable>
       <Pressable testID={`card-action-${t.id}`} accessibilityRole="button" accessibilityLabel={`${action}: ${title}`}
@@ -77,6 +77,7 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   who: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
   request: { fontFamily: MONO, fontSize: 11.5, lineHeight: 17, padding: 7, borderRadius: 5, overflow: 'hidden', backgroundColor: palette.code, color: palette.text },
   said: { fontSize: 12, lineHeight: 17, color: palette.said },
+  words: { fontSize: 13, lineHeight: 18, color: palette.text },
   footer: { minHeight: minimumTarget(), flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14, borderTopWidth: 1, borderTopColor: palette.cardLine },
   action: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
 });

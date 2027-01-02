@@ -1,6 +1,6 @@
 //! Desktop notifications of macOS. The system has them only for an app with a bundle: without
 //! one, as in a build that was not packed, none are shown.
-use super::Clicked;
+use super::{Clicked, Subject, Text};
 use block2::{DynBlock, RcBlock};
 use objc2::{
     AnyThread, DefinedClass, define_class, msg_send,
@@ -14,7 +14,6 @@ use objc2_user_notifications::{
     UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
-use uuid::Uuid;
 
 define_class!(
     // SAFETY: NSObject asks nothing of a class below it, and this one has no Drop.
@@ -57,14 +56,25 @@ define_class!(
     }
 );
 
-/// The name of the notification of one session. A later one with the same name replaces it.
-fn name((host, id): &(String, Uuid)) -> String {
-    format!("{id} {host}")
+/// The name of the notification about a session or a notice of it. A later one with the same name
+/// replaces it.
+fn name(((host, id), notice): &Subject) -> String {
+    match notice {
+        Some(notice) => format!("{id} {notice} {host}"),
+        None => format!("{id} {host}"),
+    }
 }
 
-fn key(name: &str) -> Option<(String, Uuid)> {
-    let (id, host) = name.split_once(' ')?;
-    Some((host.to_owned(), id.parse().ok()?))
+fn key(name: &str) -> Option<Subject> {
+    let (id, rest) = name.split_once(' ')?;
+    let notice = rest
+        .split_once(' ')
+        .and_then(|(notice, host)| Some((notice.parse().ok()?, host)));
+    let (notice, host) = match notice {
+        Some((notice, host)) => (Some(notice), host),
+        None => (None, rest),
+    };
+    Some(((host.to_owned(), id.parse().ok()?), notice))
 }
 
 pub struct Notices(Option<(Retained<UNUserNotificationCenter>, Retained<Listener>)>);
@@ -87,12 +97,14 @@ impl Notices {
     }
 
     /// The first one makes the system ask the person whether Ottiri may do this.
-    pub fn show(&self, key: (String, Uuid), title: String, body: &str) {
+    pub fn show(&self, key: Subject, text: Text) {
         let Some((center, _)) = &self.0 else { return };
         let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&title));
-        content.setBody(&NSString::from_str(body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        content.setTitle(&NSString::from_str(&text.title));
+        content.setBody(&NSString::from_str(&text.body));
+        if text.sounds {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         let name = NSString::from_str(&name(&key));
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&name, &content, None);
@@ -112,7 +124,7 @@ impl Notices {
         center.requestAuthorizationWithOptions_completionHandler(wanted, &allowed);
     }
 
-    pub fn close(&self, key: (String, Uuid)) {
+    pub fn close(&self, key: Subject) {
         let Some((center, _)) = &self.0 else { return };
         let names = NSArray::from_retained_slice(&[NSString::from_str(&name(&key))]);
         center.removeDeliveredNotificationsWithIdentifiers(&names);
@@ -121,7 +133,11 @@ impl Notices {
 
 #[test]
 fn a_click_leads_to_the_session_of_the_notification() {
+    use uuid::Uuid;
     let session = ("a host".to_owned(), Uuid::from_u128(7));
-    assert_eq!(key(&name(&session)), Some(session));
+    for notice in [None, Some(Uuid::from_u128(8))] {
+        let subject = (session.clone(), notice);
+        assert_eq!(key(&name(&subject)), Some(subject));
+    }
     assert_eq!(key("something else"), None);
 }

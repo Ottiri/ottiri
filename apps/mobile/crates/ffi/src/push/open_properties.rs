@@ -68,6 +68,7 @@ proptest! {
                             taps.push((v.tap.unwrap(), i as u128, name));
                             highest.insert(other, seq);
                         }
+                        Outcome::Seen(_) => prop_assert!(false, "no such push"),
                         Outcome::Drop(..) => prop_assert!(!ok),
                     }
                 }

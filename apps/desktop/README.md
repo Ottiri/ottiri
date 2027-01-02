@@ -182,6 +182,7 @@ The arguments are `VIEWER DAEMON`, the paths of `ottiri` and `ottirid`, unless t
 | `steps.py` | The steps of an agent in the Conversation: folded, opened, failed, running | Claude Code, Codex |
 | `access.py`, `options.py`, `search.py` | Agent access, startup options, search | Claude Code |
 | `attention.py VIEWER DAEMON SERVER` | Desktop notifications | Claude Code, the example `notification_server` |
+| `notices.py VIEWER DAEMON SERVER` | What the Host tells the user: notifications, list, Inbox, seen on another device | Claude Code, the example `notification_server` |
 | `status.py DAEMON` | Status that is read from the screen | Claude Code, Codex |
 | `build_pin.py DAEMON` | A profile refuses another build | |
 | `startup_failure.py VIEWER` | A Host that does not start | |

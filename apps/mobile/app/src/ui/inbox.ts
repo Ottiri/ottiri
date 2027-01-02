@@ -2,11 +2,11 @@ import { agentName, projectLabel, terminalName, terminalNameA11y } from './termi
 export { agentName, projectLabel, statusLabel } from './terminalName';
 import { markdownPreview } from './markdownSubset';
 import { strings } from '../strings';
-import type { AccessRequest, ChatSender, Host, Snapshot, Terminal } from '../ring/types';
+import type { AccessRequest, ChatSender, Host, Notice, Snapshot, Terminal } from '../ring/types';
 import type { Palette } from '../theme/palette';
 
 /** The Inbox's order of groups: what needs the user first, what ended last. */
-export type Group = 'needs-you' | 'asks-access' | 'unread' | 'working' | 'read' | 'no-status' | 'ended';
+export type Group = 'needs-you' | 'asks-access' | 'stopped' | 'unread' | 'working' | 'read' | 'no-status' | 'ended';
 
 /**
  * An agent that asks for access ranks with the ones that need the user:
@@ -15,6 +15,7 @@ export type Group = 'needs-you' | 'asks-access' | 'unread' | 'working' | 'read' 
 const groupOrder: Record<Group, number> = {
   'needs-you': 0,
   'asks-access': 0,
+  stopped: 0,
   unread: 1,
   working: 2,
   read: 3,
@@ -24,7 +25,7 @@ const groupOrder: Record<Group, number> = {
 
 /** The colour of a Terminal's status in its group, the same on the Inbox and the Chat header. */
 export function groupColors(palette: Palette): Record<Group, string> {
-  return { 'needs-you': palette.attention, 'asks-access': palette.attention, unread: palette.ready, working: palette.progress, read: palette.text2, 'no-status': palette.text2, ended: palette.text2 };
+  return { 'needs-you': palette.attention, 'asks-access': palette.attention, stopped: palette.attention, unread: palette.ready, working: palette.progress, read: palette.text2, 'no-status': palette.text2, ended: palette.text2 };
 }
 
 export interface InboxRow {
@@ -36,19 +37,32 @@ export interface InboxRow {
   group: Group;
   /** Last known data from a Host without a current session. */
   stale: boolean;
+  /** What its agent wrote for the user that still counts. */
+  words?: string;
+}
+
+/** What the agent says it needs from the user, each until that is done, the oldest first. */
+export function neededOf(t: Terminal): Notice[] {
+  return t.notices?.filter((n) => n.kind === 'needed') ?? [];
 }
 
 export function groupOf(t: Terminal): Group {
+  if (t.notices?.some((n) => n.kind === 'stopped' && !n.seen)) {
+    return 'stopped';
+  }
   if ((t.exitCode !== undefined && t.exitCode !== null) || t.agentStatus === 'ended') {
     return 'ended';
   }
   // Needs you wins when both apply: a Permission Prompt blocks the agent. One that is still open
   // counts whatever the status says: an agent can ignore an answer and go on asking.
-  if (t.agentStatus === 'needs-you' || t.prompt) {
+  if (t.agentStatus === 'needs-you' || t.prompt || neededOf(t).length > 0) {
     return 'needs-you';
   }
   if ((t.rights?.requests.length ?? 0) > 0) {
     return 'asks-access';
+  }
+  if (t.waitsFor && t.agentStatus === 'finished') {
+    return 'working';
   }
   switch (t.agentStatus) {
     case 'finished':
@@ -89,8 +103,22 @@ function hasAgent(t: Terminal): boolean {
   return t.agent !== undefined && t.agent !== null && t.agent !== '';
 }
 
+/**
+ * `agentWords`: the switch "Messages from agents". Without it a result says at most that something is
+ * missing in it.
+ */
+function wordsOf(t: Terminal, group: Group, agentWords: boolean): string | undefined {
+  if (group === 'unread' || group === 'read') {
+    const over = t.notices?.filter((n) => n.kind === 'finished').pop();
+    return agentWords ? over?.text : over?.gap ? over.title : undefined;
+  }
+  // The newest first: the line can be cut.
+  const needed = neededOf(t).flatMap((n) => n.text ?? []).reverse().join(' · ');
+  return needed || t.waitsText;
+}
+
 /** Every Host's agent Terminals in the Inbox's group order, with last-known rows after live rows. */
-export function inboxRows(snapshot: Snapshot): InboxRow[] {
+export function inboxRows(snapshot: Snapshot, agentWords = true): InboxRow[] {
   const rows: InboxRow[] = [];
   for (const h of snapshot.hosts) {
     // A Host that refused this phone shows nothing of its own.
@@ -101,13 +129,16 @@ export function inboxRows(snapshot: Snapshot): InboxRow[] {
       if (!hasAgent(t)) {
         continue;
       }
+      const group = groupOf(t);
+      const stale = h.stale || h.session.kind !== 'ready' || snapshot.link.kind !== 'connected';
       rows.push({
         key: `${h.member.signKey}/${t.id}`,
         hostKey: h.member.signKey,
         hostName: h.member.name,
         terminal: t,
-        group: groupOf(t),
-        stale: h.stale || h.session.kind !== 'ready' || snapshot.link.kind !== 'connected',
+        group,
+        stale,
+        words: stale ? undefined : wordsOf(t, group, agentWords),
       });
     }
   }
@@ -150,6 +181,7 @@ export function priorityRequestText(row: InboxRow): string | null {
   if (row.stale) return null;
   const t = row.terminal;
   if (row.group === 'needs-you') {
+    if (!t.prompt && t.agentStatus !== 'needs-you') return null;
     return t.prompt?.text.trim() || strings.inbox.promptDetail;
   }
   if (row.group === 'asks-access') {

@@ -244,9 +244,11 @@ pub(crate) fn wait(
         // One reading of the message per poll: its state and its Enter.
         let mut ready = true;
         let mut command = None;
+        let mut enter = None;
         if let Some(r) = reply {
             let sent = d.agent_ops.send_record(r);
             let typed = sent.as_ref().and_then(|s| s.typed);
+            enter = Some((r, typed));
             command = sent.and_then(|s| s.command);
             let state = super::inbox::states(d, id, &[r])
                 .into_iter()
@@ -288,6 +290,12 @@ pub(crate) fn wait(
             }
         }
         let info = cur.info();
+        // A turn ended meanwhile that has not read the message (`AgentOps::not_read`).
+        if enter
+            .is_some_and(|(r, typed)| d.agent_ops.send_record(r).is_some_and(|s| s.typed != typed))
+        {
+            continue;
+        }
         if info.exit_code.is_some() {
             return Ok(done(WaitOutcome::Ended, Some(&cur), reply, resume(floor)));
         }

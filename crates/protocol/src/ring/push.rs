@@ -19,6 +19,7 @@
 
 use super::json::strict_object;
 use super::{b64, DeviceKeys, NoiseKey, RingId, SignKey, MAX_SAFE_INT};
+use crate::notice::{Notice, NoticeKind, NOTICE_NAME_MAX_BYTES, NOTICE_TEXT_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::params::NoiseParams;
@@ -51,6 +52,8 @@ pub const MAX_COLLAPSE_ID: usize = 64;
 pub const COLLAPSE_CONTEXT: &str = "ottiri-push-collapse-v1\n";
 /// `title` is cut to at most this many bytes.
 pub const MAX_TITLE: usize = 120;
+/// The most ids in `seen`.
+pub const MAX_SEEN: usize = 8;
 /// A Mobile refuses a push whose `at` is older than this (ms) …
 pub const MAX_AGE_MS: u64 = 24 * 3600 * 1000;
 /// … or further than this in the future (ms).
@@ -70,6 +73,26 @@ pub enum PushStatus {
     /// A Terminal asks for a right (ADR-0012). Sent only to a registration whose app said it
     /// reads it (`PushTriggers::asks_access`, capability `push.asks-access`).
     AsksAccess,
+    /// The session that the user asked ended or failed (ADR-0021). This one and the next only to an
+    /// app that says it reads them (`cap::PUSH_NOTICE`).
+    Stopped,
+    /// There is no news, or it is still going: without sound.
+    Note,
+    /// Shows nothing: the notifications of `seen` go. Only to an app that says it can do that
+    /// (`cap::PUSH_SEEN`).
+    Seen,
+}
+
+impl From<NoticeKind> for PushStatus {
+    fn from(kind: NoticeKind) -> Self {
+        match kind {
+            NoticeKind::Question | NoticeKind::Needed => Self::NeedsYou,
+            NoticeKind::Access => Self::AsksAccess,
+            NoticeKind::Finished => Self::Finished,
+            NoticeKind::Stopped => Self::Stopped,
+            NoticeKind::NoNews | NoticeKind::StillGoing => Self::Note,
+        }
+    }
 }
 
 /// The agent of the Terminal a push is about.
@@ -103,6 +126,24 @@ pub struct PushPayload {
     pub seq: u64,
     /// How many of this Host's Terminals need you now.
     pub needs_you: u32,
+    /// What the push tells (this and the next two only to an app with `cap::PUSH_NOTICE`). Absent
+    /// with the status `seen`. One that the app cannot read is absent: `status` says enough.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::notice::lenient"
+    )]
+    pub notice: Option<Notice>,
+    /// How many more notices of this Host the user has not seen.
+    #[serde(default, skip_serializing_if = "crate::notice::is_zero")]
+    pub others: u32,
+    /// Notices that were seen on another device since the last push, the newest first, at most
+    /// [`MAX_SEEN`]: their notifications go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<Uuid>,
+    /// Makes no sound: it was told before, and leads now because the one before it was seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
 }
 
 /// The JSON body as sealed: `v` first.
@@ -184,7 +225,8 @@ fn cut_start(s: &str, n: usize) -> String {
 
 /// The JSON body `p` is sealed as: `title` cut to [`MAX_TITLE`], then, while it exceeds
 /// [`MAX_JSON`] bytes, `project` shortened from the left (starting with [`ELLIPSIS`]), then
-/// `title` from the right.
+/// `title` from the right, then `seen` from its end, then the other sessions that `notice` names.
+/// The agent's words are shortened last.
 pub fn body(p: &PushPayload) -> Result<Vec<u8>, PushError> {
     if p.at > MAX_SAFE_INT || p.seq > MAX_SAFE_INT {
         return Err(PushError::Malformed("integer above 2^53-1".into()));
@@ -192,6 +234,20 @@ pub fn body(p: &PushPayload) -> Result<Vec<u8>, PushError> {
     let mut p = p.clone();
     if let Some(t) = p.title.as_mut() {
         cut_end(t, MAX_TITLE);
+    }
+    p.seen.truncate(MAX_SEEN);
+    if let Some(n) = p.notice.as_mut() {
+        if let Some(text) = n.text.as_mut() {
+            cut_end(text, NOTICE_TEXT_MAX_BYTES);
+        }
+        let others = [n.belongs_to.as_mut(), n.who.as_mut()];
+        for name in others
+            .into_iter()
+            .flatten()
+            .filter_map(|it| it.name.as_mut())
+        {
+            cut_end(name, NOTICE_NAME_MAX_BYTES);
+        }
     }
     let encode = |p: &PushPayload| serde_json::to_vec(&Body { v: 1, p }).unwrap_or_default();
     let mut json = encode(&p);
@@ -203,6 +259,22 @@ pub fn body(p: &PushPayload) -> Result<Vec<u8>, PushError> {
             p.project = format!("{ELLIPSIS}{rest}");
         } else if let Some(t) = p.title.as_mut().filter(|t| !t.is_empty()) {
             let keep = t.len().saturating_sub(over.max(1));
+            cut_end(t, keep);
+        } else if p.seen.pop().is_some() {
+        } else if let Some(n) = p
+            .notice
+            .as_mut()
+            .filter(|n| n.belongs_to.is_some() || n.who.is_some())
+        {
+            n.belongs_to = None;
+            n.who = None;
+        } else if let Some(t) = p
+            .notice
+            .as_mut()
+            .and_then(|n| n.text.as_mut().filter(|t| !t.is_empty()))
+        {
+            // A character takes up to six bytes per byte of its own.
+            let keep = t.len().saturating_sub(over.div_ceil(6));
             cut_end(t, keep);
         } else {
             return Err(PushError::TooLarge);
@@ -398,6 +470,10 @@ mod tests {
             at: 1_767_225_600_000,
             seq: 1,
             needs_you: 1,
+            notice: None,
+            others: 0,
+            seen: Vec::new(),
+            silent: false,
         }
     }
 
@@ -447,6 +523,51 @@ mod tests {
         }
         let s = seal(&daemon(), &ring(), &seal_key_of(&SECRET).unwrap(), &p).unwrap();
         assert!(open(&SECRET, &ring(), &s).is_ok());
+    }
+
+    /// A push with all it can have fits, and what the agent says stays whole.
+    #[test]
+    fn the_words_of_an_agent_outlast_the_rest() {
+        let name = |c: &str| crate::notice::NoticeSession {
+            terminal: Some(crate::agent_control::TerminalRef {
+                host: Some("k".repeat(43)),
+                terminal: Uuid::from_u128(9),
+            }),
+            name: Some(c.repeat(500)),
+        };
+        let words = |text: &str| PushPayload {
+            project: "/é".repeat(3000),
+            title: Some("\"".repeat(500)),
+            notice: Some(Notice {
+                id: Uuid::from_u128(8),
+                kind: NoticeKind::Needed,
+                at: MAX_SAFE_INT,
+                seen: false,
+                text: Some(text.into()),
+                text_at: Some(MAX_SAFE_INT),
+                belongs_to: Some(name("\"")),
+                why: Some(crate::notice::NoticeWhy::Unchecked),
+                who: Some(name("é")),
+                more: u32::MAX,
+                worked: u32::MAX,
+                took_ms: Some(MAX_SAFE_INT),
+            }),
+            others: u32::MAX,
+            seen: vec![Uuid::from_u128(7); 50],
+            ..payload()
+        };
+        let said = |text: &str| {
+            let json = body(&words(text)).unwrap();
+            assert!(json.len() <= MAX_JSON);
+            let back: PushPayload = serde_json::from_slice(&json).unwrap();
+            assert!(back.seen.len() <= MAX_SEEN);
+            back.notice.unwrap().text.unwrap()
+        };
+        for text in ["\"".repeat(200), "é".repeat(200), "漢".repeat(200)] {
+            assert_eq!(said(&text), text);
+        }
+        // Too long even alone: cut, and the push still leaves.
+        assert!(!said(&"\u{1}".repeat(600)).is_empty());
     }
 
     #[test]

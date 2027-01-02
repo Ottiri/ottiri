@@ -4,6 +4,7 @@
 mod stop;
 
 use super::background;
+use super::letters::{How, Reported, Said};
 use super::orphans::Group;
 use super::outbox::Outbox;
 use super::prompt_cell::{Outcome, PromptCell, Read as PromptRead};
@@ -14,7 +15,7 @@ use super::rights_fence::WriteCheck;
 use super::size::SizeArbiter;
 use super::terminal_state::{QueryReplies, TerminalState};
 use super::{ConnId, TestPoint};
-use ottiri_core::agent_status::{AgentStatus, HookAgent, TerminalHooks, Tracker};
+use ottiri_core::agent_status::{AgentStatus, Cut, HookAgent, TerminalHooks, Tracker};
 use ottiri_core::background::Watch;
 use ottiri_core::launch::{relaunch_spec, LaunchSpec, RelaunchChange};
 use ottiri_core::prompt::{
@@ -26,8 +27,8 @@ use ottiri_core::terminal::state::{Leader, PersistedTerminal, ProcIdentity};
 use ottiri_protocol::agent_control::TerminalRights;
 use ottiri_protocol::msg::{
     encode_res, Background, BackgroundTask, CompletionAttention, LastLine, ReturnReason, ServerMsg,
-    Talks, TerminalInfo, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT, SUBMIT_NO_NONBLOCK,
-    SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
+    Talks, TerminalInfo, TurnFacts, PROMPT_ANSWERED, SUBMIT_NEEDS_YOU, SUBMIT_NOT_CHAT,
+    SUBMIT_NO_NONBLOCK, SUBMIT_STUCK, SUBMIT_UNCONFIRMED, SUBMIT_UNSUPPORTED,
 };
 use ottiri_protocol::projects::{manager_key, started_by, Manager, Started, STARTED};
 use serde_json::{json, Map, Value};
@@ -675,6 +676,10 @@ pub(crate) struct Typing {
     guard: Option<WriteCheck>,
 }
 
+/// Codex does nothing any more this soon after the user stopped its turn or answered its question:
+/// that is why.
+const ENDS_BY_USER: Duration = Duration::from_secs(5);
+
 /// How long an agent may take to report the turn that an Enter began.
 const TURN_REPORT: Duration = Duration::from_secs(2);
 
@@ -1150,6 +1155,11 @@ pub(crate) struct Terminal {
     fed_at: AtomicU64,
     /// When the input thread last finished an input ([`stamp_of`]).
     wrote_at: Arc<AtomicU64>,
+    /// When the user last pressed Esc or ^C, stopped the turn, or a question was answered
+    /// ([`stamp_of`]). 0: not since the turn began.
+    stopped_at: AtomicU64,
+    /// The agent needs somebody now.
+    asks: AtomicBool,
     /// When it last finished one that held an Enter: only that opens a screen of the agent's.
     entered_at: Arc<AtomicU64>,
     /// When a turn last began, or was reported again ([`stamp_of`]). It can be over.
@@ -1419,14 +1429,15 @@ const ENTRY_OVERHEAD: usize = 256;
 /// serialized: `agentStatus`, `background`, `statusAtMs`, `completionAttention`, a `lastLine` of [`LAST_LINE_MAX_CHARS`]
 /// four-byte characters (control characters never reach it; `"` and `\` escape to two bytes)
 /// and a `permissionPrompt` of [`PROMPT_TEXT_MAX_CHARS`] and [`PROMPT_OPTIONS_MAX`] labels
-/// of [`PROMPT_OPTION_MAX_CHARS`] such characters (about 5.9 KB). Counted in every entry's
+/// of [`PROMPT_OPTION_MAX_CHARS`] such characters (about 5.9 KB), a notice of each kind, as
+/// many of `needed` as there can be, and `waitsFor` (about 20 KB). Counted in every entry's
 /// budget, so filling them never grows a list past its limit.
 ///
 /// [`LAST_LINE_MAX_CHARS`]: ottiri_protocol::msg::LAST_LINE_MAX_CHARS
 /// [`PROMPT_TEXT_MAX_CHARS`]: ottiri_protocol::msg::PROMPT_TEXT_MAX_CHARS
 /// [`PROMPT_OPTIONS_MAX`]: ottiri_protocol::msg::PROMPT_OPTIONS_MAX
 /// [`PROMPT_OPTION_MAX_CHARS`]: ottiri_protocol::msg::PROMPT_OPTION_MAX_CHARS
-pub const OPTIONAL_FIELDS_BYTES: usize = 7424;
+pub const OPTIONAL_FIELDS_BYTES: usize = 7424 + 20 * 1024;
 
 /// The size a Terminal with this spec and metadata adds to a serialized `terminals` list.
 pub(crate) fn entry_bytes(spec: &LaunchSpec, meta: &Map<String, Value>) -> usize {
@@ -1648,6 +1659,8 @@ pub(crate) fn spawn_with(
         pause_epoch: AtomicU64::new(0),
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
+        stopped_at: AtomicU64::new(0),
+        asks: AtomicBool::new(false),
         entered_at: Arc::new(AtomicU64::new(0)),
         turn_at: AtomicU64::new(0),
         typed_after: Arc::new(AtomicBool::new(false)),
@@ -1813,6 +1826,7 @@ impl Terminal {
             self.drain_query_replies();
         }
         self.feed_screen(d, bytes);
+        let managed = self.managed().is_some();
         let changed = {
             let mut c = self.status.lock().unwrap();
             let changed = c.tracker.on_output(bytes);
@@ -1825,15 +1839,24 @@ impl Terminal {
                     d.prompts.at(self.id, now + DONE_REPORT_WAIT);
                 }
             }
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            let mut how = How::Seen;
+            let moves = c.tracker.moves().iter().filter(|_| changed);
+            for (n, (status, cut)) in moves.enumerate() {
+                how = match cut {
+                    None => How::Seen,
+                    Some(Cut::Idle) if self.was_stopped() => How::Stopped,
+                    Some(_) => How::Broke,
+                };
+                // The last one is listed.
+                if n + 1 < c.tracker.moves().len() {
+                    self.becomes(d, Some(*status), how, managed);
+                }
+            }
+            self.stamped(d, &mut c, changed, how, managed)
         };
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
-            // Codex's OSC 9 notification: the agent itself says it needs you.
-            if status == Some(AgentStatus::NeedsYou) && self.for_user() {
-                d.push.notify(self.id, self.run, AgentStatus::NeedsYou);
-            }
         }
     }
 
@@ -2007,10 +2030,11 @@ impl Terminal {
         if !seen {
             return;
         }
+        let managed = self.managed().is_some();
         let changed = {
             let mut c = self.status.lock().unwrap();
             let changed = self.refusing.load(Ordering::SeqCst) && c.tracker.on_interrupted();
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            self.stamped(d, &mut c, changed, How::Stopped, managed)
         };
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
@@ -2107,6 +2131,7 @@ impl Terminal {
             d.prompts.at(self.id, due);
             return;
         }
+        let managed = self.managed().is_some();
         let changed = {
             let mut c = self.status.lock().unwrap();
             // Another end of a turn may have come since.
@@ -2115,16 +2140,13 @@ impl Terminal {
             }
             self.done_at.store(0, Ordering::SeqCst);
             let changed = c.tracker.on_done_unreported();
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            self.stamped(d, &mut c, changed, How::Seen, managed)
         };
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
             d.last_lines.request(self.id);
             d.session_streams.wake(self.id);
-            if self.for_user() {
-                d.push.notify(self.id, self.run, AgentStatus::Finished);
-            }
         }
     }
 
@@ -2148,14 +2170,11 @@ impl Terminal {
                 self.starting.store(false, Ordering::SeqCst);
             }
             let changed = c.tracker.on_question(shown);
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            self.stamped(d, &mut c, changed, How::Seen, false)
         };
         if let Some((status, stamp)) = changed {
             self.follow_status(d, status, stamp);
             super::agent::changed(d, self);
-            if shown.is_some() && self.for_user() {
-                d.push.notify(self.id, self.run, AgentStatus::NeedsYou);
-            }
         }
     }
 
@@ -2228,6 +2247,56 @@ impl Terminal {
     pub fn saw_needs_you(&self, d: &Daemon) {
         self.prompt_epoch.fetch_add(1, Ordering::SeqCst);
         d.replies.needs_you(self.id);
+    }
+
+    /// [`StatusCell::stamp`], and the letters hear of it (`super::letters`). `managed` as
+    /// [`Self::managed`] said before the status was locked.
+    fn stamped(
+        &self,
+        d: &Daemon,
+        c: &mut StatusCell,
+        changed: bool,
+        how: How,
+        managed: bool,
+    ) -> Option<(Option<AgentStatus>, Option<u64>)> {
+        let listed = c.stamp(changed, now_ms()).then(|| c.listed())?;
+        self.becomes(d, listed.0, how, managed);
+        Some(listed)
+    }
+
+    fn becomes(&self, d: &Daemon, status: Option<AgentStatus>, how: How, managed: bool) {
+        let asks = status == Some(AgentStatus::NeedsYou);
+        let asked = self.asks.swap(asks, Ordering::SeqCst);
+        if status == Some(AgentStatus::Working) && !asked {
+            // What they did before is not about this turn.
+            self.stopped_at.store(0, Ordering::SeqCst);
+        }
+        d.letters.changed(self.id, status, how, managed);
+    }
+
+    /// The user is about to type `key`, which can end a turn of Codex: an Esc or ^C, and a "no" to what
+    /// it asks. Before it gets that, because its answer can be faster.
+    fn may_stop(&self, key: &[u8], shows: Option<&ottiri_core::prompt::Found>) {
+        let no = || match shows {
+            Some(it) => it.refuses(key),
+            None => key == b"n",
+        };
+        if key == b"\x1b" || key == b"\x03" || (self.asks.load(Ordering::SeqCst) && no()) {
+            self.user_stops();
+        }
+    }
+
+    /// The turn that ends now ended by what the user did.
+    fn was_stopped(&self) -> bool {
+        let at = self.stopped_at.load(Ordering::SeqCst);
+        // It stopped at its question.
+        self.asks.load(Ordering::SeqCst) || (at != 0 && moment_of(at).elapsed() < ENDS_BY_USER)
+    }
+
+    /// The user does what can end a turn of Codex.
+    fn user_stops(&self) {
+        self.stopped_at
+            .store(stamp_of(Instant::now()), Ordering::SeqCst);
     }
 
     /// The Agent Status changed to `status` (stamped `stamp`): a needs-you starts a prompt
@@ -2354,8 +2423,9 @@ impl Terminal {
             let g = self.screen.lock().unwrap();
             let mut p = self.prompt.lock().unwrap();
             let (keys, fp) = p.check_answer(id, option)?;
-            let shows = g.as_ref().and_then(|s| s.read().0).map(|f| f.fingerprint) == Some(fp);
-            if !shows {
+            let shows = g.as_ref().and_then(|s| s.read().0);
+            let shows = shows.filter(|it| it.fingerprint == fp);
+            if shows.is_none() {
                 p.set_gone();
                 drop(p);
                 drop(g);
@@ -2363,6 +2433,7 @@ impl Terminal {
                 return Err(PROMPT_ANSWERED.into());
             }
             d.test_point(self.id, super::TestPoint::AnswerChecked);
+            self.may_stop(&keys, shows.as_ref());
             let input = self.input.lock().unwrap();
             let tx = input.as_ref().ok_or("terminal has exited")?;
             let item = match check {
@@ -2676,9 +2747,10 @@ impl Terminal {
         let mut changed = None;
         let mut entered_at = None;
         if step == SubmitStep::Enter && matches!(r, Ok(n) if n > 0) {
+            d.letters.handed(self.id, at.reply);
             let ch = c.tracker.on_submitted();
-            if c.stamp(ch, now_ms()) {
-                changed = Some(c.listed().0);
+            if let Some((status, _)) = self.stamped(d, &mut c, ch, How::Seen, false) {
+                changed = Some(status);
             }
             // The stamp every status after this Enter is above, read under the status lock
             // it is stamped under.
@@ -3138,13 +3210,13 @@ impl Terminal {
         run: u64,
         status: AgentStatus,
     ) -> Result<bool, String> {
-        let done = self.on_agent_report(d, run, status, &[], false);
+        let done = self.on_agent_report(d, run, status, &[], false, &TurnFacts::default());
         done.map(|(changed, _)| changed)
     }
 
     /// A hook's report for process `run`: whether the status changed, and whether what runs in
     /// the background did. A change reaches the prompt before the list that carries it is
-    /// published.
+    /// published. The messages of Ottiri's that wait for the agent's next turn wait on.
     pub fn on_agent_report(
         &self,
         d: &Daemon,
@@ -3152,6 +3224,7 @@ impl Terminal {
         status: AgentStatus,
         background: &[BackgroundTask],
         aside: bool,
+        turn: &TurnFacts,
     ) -> Result<(bool, bool), String> {
         // Claude Code reports a question some seconds late: this one was refused already.
         let refused = status == AgentStatus::NeedsYou
@@ -3161,6 +3234,8 @@ impl Terminal {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|s| self.interrupted(s));
+        let said = Said::of(d, self.id, turn);
+        let managed = self.managed().is_some();
         let (shown, watched);
         let changed = {
             let mut c = self.status.lock().unwrap();
@@ -3176,11 +3251,31 @@ impl Terminal {
             if status != AgentStatus::NeedsYou {
                 self.refusing.store(false, Ordering::SeqCst);
             }
+            if !aside {
+                c.tracker.in_turn(turn.id.as_deref());
+            }
             let before = c.background();
             let changed = c.report(status, background, aside)?;
             shown = c.background() != before;
             watched = c.background.is_some();
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            let changed = c.stamp(changed, now_ms());
+            d.agent_ops
+                .not_read(self.id, self.run, &said.waiting, c.last_stamp());
+            let now = c.tracker.status();
+            let works = now == Some(AgentStatus::Working);
+            d.letters.reported(
+                self.id,
+                Reported {
+                    said: &said,
+                    status,
+                    now,
+                    aside,
+                    only_asked: c.tracker.only_asked(),
+                    whole: c.tracker.agent() == Some(HookAgent::Codex),
+                    owes: managed && (changed || works || d.started.busy(&self.id)),
+                },
+            );
+            changed.then(|| c.listed())
         };
         if watched {
             d.backgrounds.watch(self.id);
@@ -3202,6 +3297,7 @@ impl Terminal {
             return None;
         }
         let (seen, shells) = background::look(self.pid?, &wanted);
+        let managed = self.managed().is_some();
         let (changed, shown, works) = {
             let mut c = self.status.lock().unwrap();
             let c = &mut *c;
@@ -3220,7 +3316,7 @@ impl Terminal {
             c.staying.extend(tasks.staying().map(str::to_string));
             let works = tasks.works();
             let over = !works && c.tracker.on_waited();
-            let changed = c.stamp(over, now_ms()).then(|| c.listed());
+            let changed = self.stamped(d, c, over, How::Waited, managed);
             let over = c.background.as_ref().is_none_or(Watch::is_over) && !c.tracker.waits();
             (changed, c.background() != before, (!over).then_some(works))
         };
@@ -3229,9 +3325,6 @@ impl Terminal {
         }
         if changed.is_some() || shown {
             super::agent::changed(d, self);
-        }
-        if changed.is_some() && self.for_user() {
-            d.push.notify(self.id, self.run, AgentStatus::Finished);
         }
         works
     }
@@ -3251,10 +3344,15 @@ impl Terminal {
 
     /// Successfully queued input may answer a prompt or interrupt a turn.
     pub fn note_input(&self, d: &Daemon, data: &[u8]) {
+        let managed = self.managed().is_some();
         let changed = {
             let mut c = self.status.lock().unwrap();
+            // Not a pasted line.
+            if !data.starts_with(b"\x1b") && data.contains(&b'\r') && c.tracker.agent().is_some() {
+                d.letters.writes(self.id);
+            }
             let changed = c.tracker.on_input(data);
-            c.stamp(changed, now_ms()).then(|| c.listed())
+            self.stamped(d, &mut c, changed, How::Stopped, managed)
         };
         if let Some((status, stamp)) = changed {
             // Only Claude Code's turn ends by a key here.
@@ -3333,6 +3431,10 @@ impl Terminal {
         }) {
             d.broadcast_about(reg, self.id, &self.spec(), f);
         }
+        if !closing {
+            let tells = self.managed().is_some() && (ended.is_some() || d.started.busy(&self.id));
+            d.letters.exits(self.id, tells);
+        }
         if let Some((status, stamp)) = ended.filter(|_| !closing) {
             super::started::changed(d, self, status, stamp);
         }
@@ -3347,6 +3449,8 @@ impl Terminal {
             d.inbox.closed(self.id);
             // Who typed its messages goes with it (`super::attribution`).
             d.attribution.forget(self.id);
+            d.letters.closes(d, self, false);
+            super::notices::closed(d, self.id, self.run);
         } else {
             d.replies.kick(self.id);
             self.end_inbox(d);
@@ -3365,6 +3469,9 @@ impl Terminal {
         d.agent_ops.waits.notify();
         if !ended.is_empty() {
             let (d, id) = (d.clone(), self.id);
+            for (reply, state) in &ended {
+                d.letters.settled(*reply, state);
+            }
             std::thread::spawn(move || {
                 for (reply, state) in &ended {
                     super::replies::tell(&d, id, *reply, state);
@@ -3638,7 +3745,7 @@ impl Terminal {
     /// Terminal under its UUID, and send them `next`'s replay: a reset, then whatever `next`
     /// printed so far (a Mobile: its tail). A size this Terminal took after `next` started
     /// is applied to `next`.
-    pub fn hand_over(&self, next: &Terminal) {
+    pub fn hand_over(&self, d: &Daemon, next: &Terminal) {
         let (subs, arb) = {
             let mut io = self.io.lock().unwrap();
             let mut o = self.out.lock().unwrap();
@@ -3669,7 +3776,9 @@ impl Terminal {
         // Its rights (ADR-0012): the same Terminal, the same Links, under the lock that lists
         // the replacement.
         next.set_rights(self.rights());
-        next.set_restarted(self.managed().is_some() && self.unheard());
+        let unheard = self.managed().is_some() && self.unheard();
+        next.set_restarted(unheard);
+        d.letters.relaunches(self.id, unheard);
         // The replacement resumes the session the agent linked: a `term.update` naming
         // another one is still refused before the new run reports. A report still waiting
         // was the old run's and stays behind.
@@ -3925,6 +4034,11 @@ impl Terminal {
         };
         self.finish_query_replies(reply_stage);
         self.before_input(d, &bytes, may_answer);
+        // Only a question is read for it, and one key takes an answer.
+        let asks = bytes.len() == 1 && self.asks.load(Ordering::SeqCst);
+        let screen = asks.then(|| self.screen.lock().unwrap());
+        let shows = screen.and_then(|g| g.as_ref().and_then(|s| s.read().0));
+        self.may_stop(&bytes, shows.as_ref());
         let spent = {
             let mut p = self.prompt.lock().unwrap();
             let g = self.input.lock().unwrap();
@@ -4331,6 +4445,8 @@ impl Terminal {
         let permission_prompt = self.prompt.lock().unwrap().listed();
         let quiet = r.hushed != 0 && status_at_ms == Some(r.hushed);
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             quiet,
             rights: (!r.rights.is_empty()).then(|| r.rights.clone()),
             completion_attention,
@@ -4522,6 +4638,8 @@ fn without_process(d: &Arc<Daemon>, p: PersistedTerminal, code: i32) -> Arc<Term
         pause_epoch: AtomicU64::new(0),
         fed_at: AtomicU64::new(0),
         wrote_at: Arc::new(AtomicU64::new(0)),
+        stopped_at: AtomicU64::new(0),
+        asks: AtomicBool::new(false),
         entered_at: Arc::new(AtomicU64::new(0)),
         turn_at: AtomicU64::new(0),
         typed_after: Arc::new(AtomicBool::new(false)),
@@ -4616,6 +4734,7 @@ mod status_tests {
                 target: t.id,
                 run: t.run,
                 typed: None,
+                print: Default::default(),
                 handed: None,
                 at: Instant::now(),
                 mark: None,
@@ -4991,7 +5110,10 @@ mod status_tests {
             PermissionPrompt, PromptOption, Speaker, LAST_LINE_MAX_CHARS, PROMPT_OPTIONS_MAX,
             PROMPT_OPTION_MAX_CHARS, PROMPT_TEXT_MAX_CHARS,
         };
+        use ottiri_protocol::notice::*;
         let bare = TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             completion_attention: None,
             terminal: Uuid::new_v4(),
@@ -5020,7 +5142,56 @@ mod status_tests {
         for widest in ["\u{1D11E}", "\"", "\\"] {
             let text =
                 ottiri_core::last_line::normalize(&widest.repeat(LAST_LINE_MAX_CHARS * 2)).unwrap();
+            let most = |chars: usize, bytes: usize| {
+                let mut text = String::new();
+                for c in widest.chars().cycle().take(chars) {
+                    if text.len() + c.len_utf8() <= bytes {
+                        text.push(c);
+                    }
+                }
+                text
+            };
+            let words = Some(most(NOTICE_TEXT_MAX_CHARS, NOTICE_TEXT_MAX_BYTES));
+            let session = NoticeSession {
+                terminal: Some(ottiri_protocol::agent_control::TerminalRef {
+                    host: Some("k".repeat(43)),
+                    terminal: Uuid::new_v4(),
+                }),
+                name: Some(most(NOTICE_NAME_MAX_BYTES, NOTICE_NAME_MAX_BYTES)),
+            };
+            let notice = |kind| Notice {
+                id: Uuid::new_v4(),
+                kind,
+                at: u64::MAX,
+                seen: true,
+                text: words.clone(),
+                text_at: Some(u64::MAX),
+                belongs_to: Some(session.clone()),
+                why: Some(NoticeWhy::Unchecked),
+                who: Some(session.clone()),
+                more: u32::MAX,
+                worked: u32::MAX,
+                took_ms: Some(u64::MAX),
+            };
+            let kinds = [
+                NoticeKind::Question,
+                NoticeKind::Access,
+                NoticeKind::Needed,
+                NoticeKind::Finished,
+                NoticeKind::Stopped,
+                NoticeKind::NoNews,
+                NoticeKind::StillGoing,
+            ];
             let full = TerminalInfo {
+                notices: (kinds.into_iter())
+                    .chain([NoticeKind::Needed; super::super::letters::NEEDED_MAX - 1])
+                    .map(notice)
+                    .collect(),
+                waits_for: Some(WaitsFor {
+                    who: session.clone(),
+                    more: u32::MAX,
+                    text: words.clone(),
+                }),
                 agent_status: Some(AgentStatus::NeedsYou),
                 background: Some(Background {
                     works: false,
@@ -5114,7 +5285,7 @@ mod status_tests {
             assert!(c.stamp(changed, 100));
             assert_eq!(c.listed().1, Some(100));
         }
-        prev.hand_over(&next);
+        prev.hand_over(&d, &next);
         assert_eq!(
             next.info().status_at_ms,
             Some(5001),
@@ -5196,7 +5367,7 @@ mod status_tests {
             prev.apply_size(&mut io, &mut prev.out.lock().unwrap(), size)
                 .unwrap();
         }
-        prev.hand_over(&next);
+        prev.hand_over(&d, &next);
         assert_eq!(next.io.lock().unwrap().arb.current(), (40, 20));
         assert_eq!(
             pty_size(&next),
@@ -5225,7 +5396,7 @@ mod status_tests {
         // Unchanged size: no notice.
         let third = unresolved(&d, persisted());
         third.io.lock().unwrap().arb = SizeArbiter::new(40, 20);
-        next.hand_over(&third);
+        next.hand_over(&d, &third);
         assert_eq!(kinds(&mob), vec!["output urgent=true"]);
         next.kill(Duration::from_millis(100));
         assert!(next.wait_exited(Instant::now() + Duration::from_secs(5)));

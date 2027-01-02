@@ -486,6 +486,14 @@ extern "C" {
         RustBuffer sign_key, 
         RustBuffer entitlement
     );
+    void uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen(
+        /*handle*/ uint64_t ptr, 
+        RustBuffer host_sign_key, 
+        RustBuffer terminal_id, 
+        RustBuffer notice, 
+        int8_t done, 
+        RustCallStatus *uniffi_out_err
+    );
     /*handle*/ uint64_t uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact(
         /*handle*/ uint64_t ptr, 
         RustBuffer host_sign_key, 
@@ -594,6 +602,10 @@ extern "C" {
         /*handle*/ uint64_t ptr, 
         RustBuffer part, 
         RustCallStatus *uniffi_out_err
+    );
+    /*handle*/ uint64_t uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words(
+        /*handle*/ uint64_t ptr, 
+        int8_t on
     );
     /*handle*/ uint64_t uniffi_ottiri_ffi_fn_method_ringhandle_set_app_lock_after_s(
         /*handle*/ uint64_t ptr, 
@@ -1023,6 +1035,8 @@ extern "C" {
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement(
     );
+    uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen(
+    );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_open_chat(
@@ -1060,6 +1074,8 @@ extern "C" {
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_send_reply(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project(
+    );
+    uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words(
     );
     uint16_t uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s(
     );
@@ -4737,6 +4753,14 @@ NativeOttiriFfi::NativeOttiriFfi(
             return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_note_own_entitlement(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen"),
+        5,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact"),
@@ -4887,6 +4911,14 @@ NativeOttiriFfi::NativeOttiriFfi(
         2,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_separate_project(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words"),
+        2,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_app_lock_after_s"] = jsi::Function::createFromHostFunction(
@@ -5897,6 +5929,14 @@ NativeOttiriFfi::NativeOttiriFfi(
             return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact"),
@@ -6047,6 +6087,14 @@ NativeOttiriFfi::NativeOttiriFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s"] = jsi::Function::createFromHostFunction(
@@ -7069,6 +7117,16 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_note_own_
         
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::ottiri_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[4]), 
+            &status
+        );
+        uniffi::ottiri_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+        
+        return jsi::Value::undefined();
+}
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_fn_method_ringhandle_open_artifact(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::ottiri_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2])
         );
@@ -7216,6 +7274,13 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_separate_
 
         
         return jsi::Value::undefined();
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[1])
+        );
+
+        
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_fn_method_ringhandle_set_app_lock_after_s(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_fn_method_ringhandle_set_app_lock_after_s(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
@@ -8192,6 +8257,13 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_not
         
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen(
+        );
+
+        
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact(
         );
@@ -8320,6 +8392,13 @@ jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_sen
 }
 jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project(
+        );
+
+        
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeOttiriFfi::cpp_uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words(
         );
 
         

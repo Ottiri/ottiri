@@ -106,7 +106,7 @@ ios() {
     cd ios && ws=$(ls -d *.xcworkspace | head -1)
     xcodebuild -workspace "$ws" -scheme "${ws%.xcworkspace}" -configuration Debug \
       -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
-      -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -n 5'
+      -derivedDataPath ~/ottiri-ci/derived -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -n 5'
 }
 
 for p in "${parts[@]}"; do

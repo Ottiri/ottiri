@@ -2,6 +2,9 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Tone, Theme, Icons, Icon, Action } from "parts.slint";
 
+// Something that an agent needs, as its notice says it. "Done" takes it away.
+export struct Need { id: string, text: string }
+
 export struct Item {
     host: string,
     id: string,
@@ -27,6 +30,14 @@ export struct Item {
     // What the agent asks a person for, and why: a Link or Control.
     request: string,
     request-reason: string,
+    // What the user is told about it: a headline, and what is below it. Either can be empty.
+    told: string,
+    told-below: string,
+    // On one line: what the agent wrote for the user.
+    words: string,
+    // The agent needs something, and what. Only the item that is read has the list.
+    needed: bool,
+    needs: [Need],
 }
 
 // A heading, or a session below it.
@@ -78,7 +89,7 @@ component Card inherits Rectangle {
     private property <bool> asks: root.item.prompt != "";
     // Cards can move under a held button. Never open a session that was not pressed.
     private property <string> pressed-item;
-    height: 118px + (root.item.said != "" && !root.asks ? 22px : 0px) + (root.asks ? 44px : 0px);
+    height: 118px + ((root.item.said != "" || root.item.words != "") && !root.asks ? 22px : 0px) + (root.asks ? 44px : 0px);
     background: Theme.panel; border-width: 1px; border-radius: 11px;
     border-color: body.has-hover || footer.has-hover ? #536462 : Theme.line;
     accessible-role: button;
@@ -100,9 +111,9 @@ component Card inherits Rectangle {
         VerticalLayout { alignment: center; Icon { size: 14px; commands: Icons.laptop; } }
         Text { text: root.item.host-name; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
     }
-    if root.item.said != "" && !root.asks: Text {
-        x: 14px; y: 78px; width: parent.width - 28px; text: root.item.said-by + ": " + root.item.said;
-        color: #cad7d4; font-size: 12px; overflow: elide;
+    if (root.item.said != "" || root.item.words != "") && !root.asks: Text {
+        x: 14px; y: 78px; width: parent.width - 28px; text: root.item.words != "" ? root.item.words : root.item.said-by + ": " + root.item.said;
+        color: root.item.words != "" ? Theme.fg : #cad7d4; font-size: 12px; overflow: elide;
     }
     if root.asks: Rectangle {
         x: 14px; y: 82px; width: parent.width - 28px; height: 32px; border-radius: 6px; background: Theme.bg; clip: true;
@@ -112,7 +123,7 @@ component Card inherits Rectangle {
     footer := TouchArea {
         y: parent.height - 39px; height: 39px; mouse-cursor: pointer;
         pointer-event(event) => { if event.kind == PointerEventKind.down { root.pressed-item = root.item.host + root.item.id; } }
-        clicked => { if root.pressed-item == root.item.host + root.item.id { if root.asks || root.item.request != "" { root.read(); } else { root.open(); } } }
+        clicked => { if root.pressed-item == root.item.host + root.item.id { if root.asks || root.item.request != "" || root.item.needed { root.read(); } else { root.open(); } } }
         HorizontalLayout {
             padding-left: 14px; padding-right: 14px; spacing: 6px; alignment: start;
             VerticalLayout { alignment: center; Icon { size: 15px; commands: !root.item.online ? Icons.offline : root.asks ? Icons.question : root.item.tone == Tone.purple ? Icons.progress : root.item.tone == Tone.mint ? Icons.done : Icons.terminal; tint: Theme.tone(root.item.tone); } }
@@ -187,6 +198,7 @@ export component Inbox inherits Rectangle {
     callback read(string, string);
     callback answer(string, string, string, int);
     callback review(string, string);
+    callback done(string, string, string);
     callback changes(string, string);
     callback filtered();
     background: Theme.bg;
@@ -210,20 +222,21 @@ export component Inbox inherits Rectangle {
         ListView {
             x: 8px; y: 47px; width: parent.width - 17px; height: parent.height - self.y;
             for row in root.rows: Rectangle {
-                height: row.heading != "" ? 40px : 84px;
+                height: row.heading != "" ? 40px : row.item.words != "" ? 104px : 84px;
                 if row.heading != "": Text { x: 9px; y: 18px; text: row.heading; color: Theme.muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
                 if row.heading != "": Rectangle { x: parent.width / 2; y: 25px; width: parent.width / 2; height: 1px; background: Theme.line; }
                 if row.heading == "": Rectangle {
                     border-radius: 7px; clip: true;
                     background: row.selected ? #21312f : line.has-hover ? Theme.raised : transparent;
                     accessible-role: list-item;
-                    accessible-label: row.item.title + ", " + row.item.state + ", " + row.item.project + ", " + row.item.host-name;
+                    accessible-label: row.item.title + ", " + row.item.state + ", " + (row.item.words != "" ? row.item.words + ", " : "") + row.item.project + ", " + row.item.host-name;
                     if row.selected: Rectangle { x: 0; width: 3px; background: Theme.mint; }
                     Icon { x: 10px; y: 12px; size: 15px; commands: !row.item.online ? Icons.offline : row.item.tone == Tone.amber ? Icons.question : row.item.tone == Tone.purple ? Icons.progress : row.item.tone == Tone.mint ? Icons.done : Icons.terminal; tint: Theme.tone(row.item.tone); }
                     Text { x: 31px; y: 11px; width: parent.width - 130px; text: row.item.state; color: Theme.tone(row.item.tone); font-size: 12px; font-weight: 600; overflow: elide; }
                     Text { x: parent.width - 100px; y: 11px; width: 90px; text: row.item.age; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
                     Text { x: 10px; y: 32px; width: parent.width - 20px; text: row.item.title; color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; }
-                    Text { x: 10px; y: 55px; width: parent.width - 20px; text: row.item.project + " · " + row.item.host-name + " · " + (row.item.agent == "" ? "Shell" : row.item.agent); color: Theme.muted; font-size: 12px; overflow: elide; }
+                    if row.item.words != "": Text { x: 10px; y: 54px; width: parent.width - 20px; text: row.item.words; color: Theme.fg; font-size: 12.5px; overflow: elide; }
+                    Text { x: 10px; y: row.item.words != "" ? 75px : 55px; width: parent.width - 20px; text: row.item.project + " · " + row.item.host-name + " · " + (row.item.agent == "" ? "Shell" : row.item.agent); color: Theme.muted; font-size: 12px; overflow: elide; }
                     line := TouchArea {
                         private property <string> pressed-row;
                         pointer-event(event) => { if event.kind == PointerEventKind.down { self.pressed-row = row.item.host + row.item.id; } }
@@ -278,6 +291,28 @@ export component Inbox inherits Rectangle {
                             padding: 12px; spacing: 6px;
                             Text { text: root.item.request; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
                             Text { text: root.item.request-reason; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                        }
+                    }
+                    for need in root.item.needs: Rectangle {
+                        background: Theme.bg; border-radius: 6px;
+                        HorizontalLayout {
+                            padding: 12px; spacing: 12px;
+                            Text { text: need.text; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                            VerticalLayout {
+                                alignment: center;
+                                Action {
+                                    text: "Done"; icon: Icons.done; primary: root.item.prompt == "" && root.item.request == ""; about: root.item.host + root.item.id + need.id;
+                                    clicked => { root.done(root.item.host, root.item.id, need.id); }
+                                }
+                            }
+                        }
+                    }
+                    if root.item.told != "" || root.item.told-below != "": Rectangle {
+                        background: Theme.bg; border-radius: 6px;
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px;
+                            if root.item.told != "": Text { text: root.item.told; color: Theme.fg; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+                            if root.item.told-below != "": Text { text: root.item.told-below; color: root.item.told != "" ? Theme.muted : Theme.fg; font-size: 13px; wrap: word-wrap; }
                         }
                     }
                     HorizontalLayout {

@@ -45,6 +45,8 @@ pub const OPS_PER_MINUTE: u32 = 120;
 pub const SENDS_PER_MINUTE: u32 = 20;
 /// `open` per minute of one calling Terminal.
 pub const OPENS_PER_MINUTE: u32 = 10;
+/// How often an agent may tell the user something ([`AgentOp::Notify`]).
+pub const NOTIFIES_PER_MINUTE: u32 = 5;
 /// `request` per hour of one calling Terminal.
 pub const REQUESTS_PER_HOUR: u32 = 5;
 /// A request nobody answers ends `expired` this long after it was made.
@@ -737,6 +739,9 @@ pub enum AgentOp {
         /// Its role, by its name or id. Absent: none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
+        /// The id of `first_message`, as in `send`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter: Option<Uuid>,
     },
     /// Open an agent Terminal on another Host, `host` (its Ring sign key):
     /// [`Opened`]. Its own operation, never `open` with a Host: a Daemon that does not know
@@ -760,6 +765,9 @@ pub enum AgentOp {
         chosen: Option<ChosenProject>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
+        /// The id of `first_message`, as in `send`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter: Option<Uuid>,
     },
     /// Give a Terminal a role, never the caller's own: [`HasRole`].
     RoleSet {
@@ -796,7 +804,23 @@ pub enum AgentOp {
         skip_permissions: Option<bool>,
     },
     /// Type a message into an agent Terminal, under a sender line the Daemon writes: [`Sent`].
-    Send { target: TerminalArg, text: String },
+    Send {
+        target: TerminalArg,
+        text: String,
+        /// Its id as a letter ([`crate::notice::LetterRef`]), made by the sender's Host. An agent
+        /// does not choose it: the Host of the caller replaces what it says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter: Option<Uuid>,
+    },
+    /// Tell the user something in the agent's own words (an agent Terminal, on its own Host):
+    /// [`crate::notice::Notified`].
+    Notify {
+        kind: crate::notice::NotifyKind,
+        text: String,
+    },
+    /// What became of letters that the asking Host sent: [`crate::notice::Receipts`]. Only from
+    /// another Host, without a caller ([`crate::msg::ClientMsg::PeerOp`]).
+    Receipts { letters: Vec<Uuid> },
     /// Run one of the agent's own commands in an agent Terminal: [`Sent`]. A fixed list, never
     /// free text: a Link must not allow a command that changes permissions or the model. `keep`:
     /// what a compaction should keep (Claude Code only).
@@ -1027,6 +1051,8 @@ impl AgentOp {
             AgentOp::Name { .. } => "name",
             AgentOp::Relaunch { .. } => "relaunch",
             AgentOp::Send { .. } => "send",
+            AgentOp::Notify { .. } => "notify",
+            AgentOp::Receipts { .. } => "receipts",
             AgentOp::Command { .. } => "command",
             AgentOp::Read { .. } => "read",
             AgentOp::Wait { .. } => "wait",
@@ -1275,6 +1301,9 @@ pub struct Opened {
     /// The name of its role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The `letter` of `open`, when this Host keeps a receipt for it. An older one does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<Uuid>,
 }
 
 /// The answer to `role-set`.
@@ -1323,6 +1352,9 @@ pub struct Sent {
     pub status_at_ms: Option<u64>,
     /// The target's run.
     pub run: u64,
+    /// The `letter` of `send`, when this Host keeps a receipt for it. An older one does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1891,6 +1923,7 @@ mod tests {
                     first_message: Some("hi".into()),
                     shell: false,
                     skip_permissions: None,
+                    letter: None,
                 },
                 r#"{"op":"open","args":{"agent":"claude","project":"/p","params":["--model opus"],"firstMessage":"hi"}}"#,
             ),
@@ -1904,6 +1937,7 @@ mod tests {
                     first_message: None,
                     shell: true,
                     skip_permissions: Some(true),
+                    letter: None,
                 },
                 r#"{"op":"open","args":{"agent":"shell","project":"/p","shell":true,"skipPermissions":true}}"#,
             ),
@@ -1930,6 +1964,7 @@ mod tests {
                 AgentOp::Send {
                     target: arg("a"),
                     text: "Run the tests".into(),
+                    letter: None,
                 },
                 r#"{"op":"send","args":{"target":{"terminal":"a"},"text":"Run the tests"}}"#,
             ),
@@ -2169,6 +2204,7 @@ mod tests {
             params: vec![],
             first_message: Some("hi".into()),
             skip_permissions: None,
+            letter: None,
         };
         let j = r#"{"op":"open-on","args":{"host":"gkey","agent":"claude","project":"/p","firstMessage":"hi"}}"#;
         assert_eq!(serde_json::to_string(&op).unwrap(), j);

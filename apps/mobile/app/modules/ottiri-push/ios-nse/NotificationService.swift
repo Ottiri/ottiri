@@ -135,14 +135,17 @@ final class NotificationService: UNNotificationServiceExtension {
       c.body = body
     }
     c.threadIdentifier = show["threadId"] as? String ?? ""
-    if let tap = show["tap"] as? String, !tap.isEmpty {
-      c.userInfo = ["ottiri": ["tap": tap]]
-    } else {
-      c.userInfo = [:]
-    }
+    // The tap's handle, and what it tells: the app removes it once that was seen. What was seen
+    // elsewhere needs no work here: a newer push of a Host takes the place of the older one.
+    let ours = ["tap", "notice"].reduce(into: [String: String]()) { $0[$1] = show[$1] as? String }
+    c.userInfo = ours.isEmpty ? [:] : ["ottiri": ours]
+    let silent = show["silent"] as? Bool ?? false
+    // The gateway asks for no sound: it cannot know whether this one makes one.
+    c.sound = silent ? nil : .default
     if #available(iOS 15.0, *) {
       let status = show["status"] as? String
-      c.interruptionLevel = (status == "needs-you" || status == "asks-access") ? .timeSensitive : .active
+      c.interruptionLevel = silent ? .passive
+        : (status == "needs-you" || status == "asks-access") ? .timeSensitive : .active
     }
     return (c, generation)
   }

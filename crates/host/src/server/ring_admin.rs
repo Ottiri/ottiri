@@ -1137,8 +1137,6 @@ pub(crate) fn request_removal(
         at_ms: at,
     });
     super::rights::apply(d, reg, vec![(t.clone(), next)])?;
-    // It needs a person: pushed as `asks-access` like any other request.
-    d.push.notify_access(t.id, run, request);
     let removal = Removal {
         id,
         requester: t.id,

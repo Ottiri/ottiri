@@ -26,8 +26,9 @@ user to read. Its own prompts and everybody else's stay with the user.
 **Who is told.** When such a session finishes, its project manager is told and the user is not. The
 user is told of a prompt that only they can answer, also when Ottiri cannot read its options, and of
 each other report that did not reach the project manager: after a minute when it does not run, after
-ten when it is busy or its computer is out of reach, and at once when it loses its role. So every
-finish and every question is for one of the two. What a restart interrupted is reported to it too. The list shows the sessions as always.
+ten when it is busy or its computer is out of reach, and at once when it loses its role. For a question
+these times run on after it was told, until it has answered. So every question is for one of the two. A finish goes to the project manager, and the user hears the end of what
+they asked for (ADR-0021). What a restart interrupted is reported to it too. The list shows the sessions as always.
 
 **Across Hosts.** The Host of the new session decides, with its own copy of the list, and takes from
 the calling Host only which Terminal calls. An older Host knows no project manager and refuses.

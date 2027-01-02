@@ -18,9 +18,17 @@ export function useReadWhileOpen(hostKey: string, id: string, t: Terminal | null
   const unread = !!t?.unread && t.agentStatus === 'finished';
   const at = t?.statusAtMs ?? 0;
   const completionId = t?.completionAttention?.completionId;
+  // The Host says what there is to see, and tells the other devices.
+  const unseen = (t?.notices ?? []).filter((n) => !n.seen).map((n) => n.id).join(' ');
   useFocusEffect(useCallback(() => {
-    if (unread && !locked && active && !isLocked() && AppState.currentState === 'active' && navigation.isFocused()) {
+    if (locked || !active || isLocked() || AppState.currentState !== 'active' || !navigation.isFocused()) {
+      return;
+    }
+    if (unread) {
       client.markRead(hostKey, id, at, completionId);
     }
-  }, [client, hostKey, id, unread, at, completionId, locked, active, isLocked, navigation]));
+    for (const notice of unseen.split(' ').filter(Boolean)) {
+      client.noticeSeen(hostKey, id, notice, false);
+    }
+  }, [client, hostKey, id, unread, unseen, at, completionId, locked, active, isLocked, navigation]));
 }

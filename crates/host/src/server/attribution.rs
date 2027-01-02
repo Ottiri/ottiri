@@ -59,6 +59,9 @@ const TERMINALS_MAX: usize = 4096;
 /// The longest session file path kept.
 const PATH_MAX_BYTES: usize = 4096;
 
+/// What tells a text without keeping it: its length and its keyed hash.
+pub(crate) type Print = (u32, String);
+
 /// What a message is remembered by, taken when it is admitted.
 #[derive(Clone, Debug)]
 pub(crate) struct Typed {
@@ -79,6 +82,10 @@ pub(crate) struct AtEnter {
 }
 
 impl Typed {
+    pub fn print(&self) -> Print {
+        (self.len, self.mac.clone())
+    }
+
     /// Takes the session file's identity and end of complete lines now (called while the
     /// Enter's write locks are held). `None`: the target has no session file to look in, so
     /// the message is never attributed.
@@ -302,7 +309,28 @@ impl Attribution {
         }
     }
 
-    fn fingerprint(key: &[u8; 32], text: &str) -> (u32, String) {
+    /// What tells each of `texts` from others, as [`Typed::print`] does.
+    pub fn prints(&self, texts: &[String]) -> Vec<Print> {
+        if texts.is_empty() {
+            return Vec::new();
+        }
+        let key = self.lock().key;
+        let texts = texts.iter();
+        texts.map(|text| Self::fingerprint(&key, text)).collect()
+    }
+
+    pub fn print(&self, text: &str) -> Print {
+        Self::fingerprint(&self.lock().key, text)
+    }
+
+    /// Whether the Daemon typed a message with that text into `terminal`.
+    pub fn knows(&self, terminal: &Uuid, (len, mac): &Print) -> bool {
+        let st = self.lock();
+        let mut marks = st.marks.get(terminal).into_iter().flatten();
+        marks.any(|m| m.len == *len && m.mac == *mac)
+    }
+
+    fn fingerprint(key: &[u8; 32], text: &str) -> Print {
         let n = normalized(text);
         let len = u32::try_from(n.len()).unwrap_or(u32::MAX);
         (len, hex(&hmac(key, n.as_bytes())[..16]))

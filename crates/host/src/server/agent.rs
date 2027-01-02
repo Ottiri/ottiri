@@ -7,7 +7,7 @@ use super::registry::Daemon;
 use super::terminal::{Report, Terminal};
 use super::Config;
 use ottiri_core::agent_status::{AgentHooks, AgentStatus};
-use ottiri_protocol::msg::{BackgroundTask, ServerMsg};
+use ottiri_protocol::msg::{BackgroundTask, ServerMsg, TurnFacts};
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -180,6 +180,8 @@ pub(crate) struct SessionReport {
     pub background: Vec<BackgroundTask>,
     /// A subagent did it.
     pub aside: bool,
+    /// What the agent's own record says of the turn.
+    pub turn: Option<TurnFacts>,
 }
 
 /// `term.event`: a hook reports `status` for `terminal`'s process `run`. Refused for an
@@ -208,7 +210,9 @@ pub(crate) fn on_event(
         cwd,
         background,
         aside,
+        turn,
     } = report;
+    let turn = turn.unwrap_or_default();
     let link = session.map(|sid| Report {
         sid,
         reason,
@@ -234,7 +238,7 @@ pub(crate) fn on_event(
                 Value::Null
             }),
             Ok(()) => t
-                .on_agent_report(d, run, status, &background, aside)
+                .on_agent_report(d, run, status, &background, aside, &turn)
                 .inspect(|_| {
                     if let Some(l) = link {
                         // Before the request below: its read checks the link first.
@@ -248,10 +252,6 @@ pub(crate) fn on_event(
                 .map(|(changed, shown)| {
                     if (changed || shown) && !reg.frozen {
                         d.broadcast_terminals(&reg);
-                    }
-                    if changed && !reg.frozen && t.for_user() {
-                        // The agent reported it itself: a push may go out (input never pushes).
-                        d.push.notify(terminal, run, status);
                     }
                     Value::Null
                 }),

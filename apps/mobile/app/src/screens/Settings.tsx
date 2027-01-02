@@ -79,6 +79,7 @@ export function NotificationsSection() {
   const lock = useAppLock();
   const push = usePush();
   const [triggers, setTriggers] = useState<PushTriggers>(() => client.pushState().triggers);
+  const [words, setWords] = useState(() => client.pushState().agentWords !== false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const n = strings.settings.notifications;
@@ -98,6 +99,22 @@ export function NotificationsSection() {
       setTriggers(next);
       // From all off to something on: register again now.
       void push?.refresh(wasOff && anyTrigger(next));
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleWords = async (on: boolean) => {
+    if (saving || lock.isLocked()) {
+      return;
+    }
+    setSaving(true);
+    setFailed(false);
+    try {
+      await client.setAgentWords(on);
+      setWords(on);
     } catch {
       setFailed(true);
     } finally {
@@ -156,6 +173,18 @@ export function NotificationsSection() {
         />
       </View>
       <Text style={styles.hint}>{n.asksAccess.hint}</Text>
+      <View style={styles.switchRow}>
+        <Text style={styles.rowText}>{n.agentWords.label}</Text>
+        <ThemedSwitch
+          testID="push-agent-words"
+          accessibilityLabel={n.agentWords.label}
+          accessibilityHint={n.agentWords.hint}
+          value={words}
+          disabled={saving || !anyTrigger(triggers)}
+          onValueChange={(v) => void toggleWords(v)}
+        />
+      </View>
+      <Text style={styles.hint}>{n.agentWords.hint}</Text>
       {failed ? (
         <Text testID="push-save-failed" style={styles.error}>
           {n.saveFailed}

@@ -87,6 +87,10 @@ pub(crate) struct Daemon {
     pub projects: super::projects::Store,
     /// The sessions of project managers that have something to report.
     pub started: super::started::Started,
+    /// What the user is told about each session.
+    pub notices: super::notices::Notices,
+    /// What the user asked each session for, and the letters between agents.
+    pub letters: Arc<super::letters::Letters>,
     /// The user's messages to Pi Terminals.
     pub inbox: super::inbox::Inbox,
     /// The Chat View replies waiting for their Terminals, and their worker.
@@ -261,6 +265,7 @@ impl Daemon {
                 }
                 info.artifacts = super::artifacts::list(self, t);
                 info.older_agent = super::agent_updates::older(&info);
+                self.notices.tell(&mut info);
                 if super::conn::offered(&self.cfg, ottiri_protocol::cap::PROJECTS) {
                     self.projects.tell(&mut info);
                 }
@@ -289,6 +294,8 @@ impl Daemon {
         self.projects.teams(self, reg);
         // A wait of the agent surface looks again.
         self.agent_ops.waits.notify();
+        // So does what the user is told.
+        self.letters.look();
         let (desk, mob) = reg.conns.values().fold((false, false), |(d, m), p| {
             (d || p.role == Role::Desktop, m || p.role == Role::Mobile)
         });
@@ -865,6 +872,7 @@ impl Daemon {
         super::rights::sweep_restored(&reg);
         // Who typed the messages of Terminals that did not come back goes too.
         self.attribution.retain(|t| reg.terminals.contains_key(t));
+        super::letters::restored(self, &reg);
         if had > 0 || self.cfg.paths.state.exists() {
             self.persist(&reg);
         }
@@ -987,6 +995,8 @@ impl Daemon {
         // yet (an update froze the registry already: then its own path did this).
         let _settled = super::session_link::settle_all(self);
         self.push.stop();
+        // What the end of the Terminals looks like from here on is no end of any work.
+        self.letters.stop(self);
         self.last_lines.stop();
         self.prompts.stop();
         self.backgrounds.stop();

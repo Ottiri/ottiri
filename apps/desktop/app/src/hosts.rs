@@ -895,6 +895,14 @@ impl Hosts {
         }
     }
 
+    /// The user saw a notice of a session; `done`: what it needed is dealt with. Nothing waits for
+    /// the answer: [`crate::attention`] says it again while the Host still lists it as new.
+    pub fn saw(&self, (host, id): &(String, Uuid), notice: Uuid, done: bool) {
+        if let Ok(host) = self.host(host) {
+            host.notice_seen(*id, notice, done, Box::new(|_| {}));
+        }
+    }
+
     /// Stop the turn an agent works on since `status_at`. Refused when it is at something else.
     pub fn stop(
         &self,

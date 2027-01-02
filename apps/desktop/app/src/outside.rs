@@ -18,7 +18,6 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
-use uuid::Uuid;
 
 /// The Host's own limit for a dropped file.
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
@@ -225,7 +224,17 @@ fn desktop_open(what: &OsStr) -> Result<()> {
 /// Gets `None` while the desktop offers no clipboard to this window.
 type Job = Box<dyn FnOnce(Option<&mut Clipboard>) + Send>;
 
-type Clicked = Arc<dyn Fn((String, Uuid)) + Send + Sync>;
+use crate::attention::Subject;
+type Clicked = Arc<dyn Fn(Subject) + Send + Sync>;
+
+/// A notification of this desktop. The texts may hold anything.
+pub struct Text {
+    pub title: String,
+    pub body: String,
+    /// It comes with a sound.
+    pub sounds: bool,
+}
+
 #[cfg(target_os = "linux")]
 #[path = "notices.rs"]
 mod notices;
@@ -372,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_program_starter_is_not_opened() {
-        let folder = std::env::temp_dir().join(format!("ottiri-open-{}", Uuid::new_v4()));
+        let folder = std::env::temp_dir().join(format!("ottiri-open-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
         let starter = folder.join(if cfg!(target_os = "macos") {
             "Notes.Command"

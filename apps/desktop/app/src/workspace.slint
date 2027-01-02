@@ -3,7 +3,7 @@ import { AgentRow, AgentsState } from "agents.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Tone, Theme, Shortcut, Icons, Icon, Otter, Action, Buttons, Check, Dialog, Modal, Menu, MenuEntry, Deed } from "parts.slint";
-import { Board, Inbox, Views, Item, InboxRow } from "overview.slint";
+import { Board, Inbox, Views, Item, Need, InboxRow } from "overview.slint";
 import { AccessPanel, AccessRow, AccessPage } from "access.slint";
 import { Tools } from "tools.slint";
 import { FilesPanel, FileRow, FileLine } from "files.slint";
@@ -19,7 +19,7 @@ import "../fonts/inter-600.ttf";
 import "../fonts/inter-700.ttf";
 import "../fonts/nunito-900.ttf";
 
-export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, WorkRow, WorkAsk, RoleRow, RolesState }
+export { MenuEntry, Deed, TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, CellRun, CellPart, Tone, Item, Need, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, WorkRow, WorkAsk, RoleRow, RolesState }
 
 export enum Row { session, host, project }
 
@@ -120,6 +120,7 @@ export component Workspace inherits Window {
     in property <[string]> shells;
     in property <int> default-shell;
     in property <bool> notifies;
+    in property <bool> agent-words;
     in property <[ComputerRow]> computers;
     // What the window Settings shows.
     private property <Page> settings-page;
@@ -148,6 +149,7 @@ export component Workspace inherits Window {
     callback choose-default-agent(string);
     callback choose-default-shell(int);
     callback flip-notifies();
+    callback flip-agent-words();
     callback explain-update(string);
     callback update-asks(string) -> bool;
     callback update-anyway();
@@ -216,6 +218,8 @@ export component Workspace inherits Window {
     // The part of the pane that the files take.
     private property <float> files-share: 0.45;
     callback review(string, string);
+    // What an agent needed is done: session and notice.
+    callback dealt-with(string, string, string);
     callback press-access(string, int);
     callback confirm-access(bool);
     callback access-back();
@@ -474,6 +478,8 @@ export component Workspace inherits Window {
     private property <bool> ending;
     private property <bool> ending-persistent;
     out property <bool> dialog-open: root.creating || root.ending || root.ending-persistent || root.renaming || root.changing || root.access-open || root.searching || root.in-settings || root.paste-lines > 0 || root.menu-open || root.choosing-project || root.choosing-role || root.work-ask != WorkAsk.none;
+    // What was behind it is in front again.
+    changed dialog-open => { root.attend(); }
 
     callback select(string, string);
     callback step(int);
@@ -562,10 +568,10 @@ export component Workspace inherits Window {
     public function clear-selection() { root.select-cells(0, 0); }
     public function select-cells(anchor: int, extent: int) { terminal.anchor = anchor; terminal.extent = extent; }
     // Files that cover the terminal in a small window take its keys too: nobody types blindly.
-    property <bool> covered: root.side-open && !side.beside;
+    out property <bool> covered: root.side-open && !side.beside;
     private property <bool> side-open: root.has-session && (root.files-open || root.access-docked);
     function side-take-keys() { if root.access-docked { root.access-called += 1; } else { files.take-keys(); } }
-    changed covered => { if root.covered && (root.terminal-focused || talk.has-keys) && !root.dialog-open { root.side-take-keys(); } }
+    changed covered => { root.attend(); if root.covered && (root.terminal-focused || talk.has-keys) && !root.dialog-open { root.side-take-keys(); } }
     public function focus-terminal() { if root.view == 2 && root.covered { root.side-take-keys(); } else if root.view == 2 && root.conversing { talk.take-keys(); } else if root.view == 2 { terminal.focus(); } else { shortcuts.focus(); } }
     // The Conversation is in front, and something else than its box may have the focus. That can
     // be a message, which loses it without a word when it leaves the list.
@@ -830,6 +836,7 @@ export component Workspace inherits Window {
             read(host, id) => { root.read(host, id); shortcuts.focus(); }
             answer(host, id, prompt, option) => { root.answer(host, id, prompt, option); shortcuts.focus(); }
             review(host, id) => { root.review(host, id); }
+            done(host, id, notice) => { root.dealt-with(host, id, notice); shortcuts.focus(); }
             changes(host, id) => { root.review-changes(host, id); }
             filtered => { root.filtered(); shortcuts.focus(); }
         }
@@ -1207,7 +1214,7 @@ export component Workspace inherits Window {
     if root.in-settings: SettingsDialog {
         width: root.width; height: root.height; behind: root.menu-open;
         page <=> root.settings-page; sub <=> root.settings-sub; about <=> root.settings-about;
-        text-size: root.text-size; agent: root.default-agent; shells: root.shells; shell: root.default-shell; notify: root.notifies; version: root.own-build;
+        text-size: root.text-size; agent: root.default-agent; shells: root.shells; shell: root.default-shell; notify: root.notifies; agent-words: root.agent-words; version: root.own-build;
         computers: root.computers; update-waits: root.update-waits; note: root.build-note; by-hand: root.by-hand;
         several: root.several-updates; busy: root.changing-build; message: root.change-message;
         aliases: root.ssh-aliases; target <=> root.new-target; name <=> root.new-name; host-error: root.host-error;
@@ -1216,6 +1223,7 @@ export component Workspace inherits Window {
         choose-agent(id) => { root.choose-default-agent(id); }
         choose-shell(at) => { root.choose-default-shell(at); }
         flip-notify => { root.flip-notifies(); }
+        flip-agent-words => { root.flip-agent-words(); }
         explain-update(host) => { root.explain-update(host); }
         update-asks(host) => { root.update-asks(host) }
         update-anyway => { root.update-anyway(); }

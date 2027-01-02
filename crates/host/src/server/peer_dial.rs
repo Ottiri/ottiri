@@ -843,6 +843,7 @@ fn changes(msg: &ClientMsg) -> bool {
                 | O::Projects
                 | O::Read { .. }
                 | O::Wait { .. }
+                | O::Receipts { .. }
         ),
         ClientMsg::PeerForget { .. } => true,
         _ => false,

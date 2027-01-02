@@ -119,6 +119,9 @@ export const strings = {
     exited: (code: number) => `Exited (${code})`,
   },
 
+  /** What an agent needed is dealt with. */
+  told: { done: 'Done' },
+
   /** The Inbox, the Board and the Terminals: the three views of the same sessions. */
   overview: {
     refreshing: 'Refreshing',
@@ -137,6 +140,8 @@ export const strings = {
     state: {
       offline: 'Offline',
       needsInput: 'Needs input',
+      needsYou: 'Needs you',
+      stopped: 'Stopped',
       asksAccess: 'Asks for access',
       running: 'Running',
       finished: 'Finished',
@@ -767,10 +772,14 @@ export const strings = {
     notifications: {
       heading: 'Notifications',
       needsYou: 'When an agent needs you',
-      finished: 'When an agent finishes its turn',
+      finished: 'When an agent is finished',
       asksAccess: {
         label: 'When an agent asks for access',
         hint: 'Get a notification when an agent asks for a Link or Control.',
+      },
+      agentWords: {
+        label: 'Messages from agents',
+        hint: 'Show what an agent wrote for you.',
       },
       notYet: 'Not available yet',
       notYetHint: 'This version of Ottiri can’t send notifications to your phone yet. Open the Inbox to see which agents need you.',
@@ -1002,6 +1011,7 @@ export const strings = {
     body: '{project}',
     bodyWithTitle: '{project} · {title}',
     moreNeedYou: '{count} agents need you on {host}',
+    more: '{count} more on {host}',
     /** The app's display name (app config; `name` in app.json). */
     publicTitle: (appName: string) => appName,
     publicBody: 'Open Ottiri to see what happened.',

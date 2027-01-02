@@ -740,6 +740,16 @@ pub struct Client {
     _keep: Option<Stream>,
 }
 
+/// Its reader holds the stream too: without this, each client that a test is done with leaves a
+/// connection with its threads behind.
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(s) = &self._keep {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 impl Client {
     pub fn connect(socket: &Path) -> Client {
         Client::over(connect_socket(socket))

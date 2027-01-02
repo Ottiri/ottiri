@@ -425,7 +425,24 @@ pub struct FoundOption {
 pub struct Found {
     pub text: String,
     pub options: Vec<FoundOption>,
+    /// The one that Enter takes.
+    pub focus: usize,
     pub fingerprint: u64,
+}
+
+impl Found {
+    /// Whether `key` says no to it.
+    pub fn refuses(&self, key: &[u8]) -> bool {
+        let of = |it: &&FoundOption| it.keys == key;
+        let taken = match key {
+            b"\r" => self.options.get(self.focus),
+            _ => self.options.iter().find(of),
+        };
+        let word = |it: &FoundOption| it.label.split([',', ' ']).next().map(str::to_lowercase);
+        let no = ["no", "cancel", "deny", "decline"];
+        let taken = taken.and_then(word);
+        key == b"n" || taken.is_some_and(|word| no.contains(&word.as_str()))
+    }
 }
 
 /// Focus markers a selection list draws before the focused option.
@@ -821,6 +838,7 @@ fn extract_with(agent: HookAgent, rows: &[String], styles: Option<&[RowStyle]>) 
                 keys: vec![b'1' + i as u8],
             })
             .collect(),
+        focus: opts.iter().position(|o| o.0.is_some())?,
         fingerprint: fp,
     })
 }
@@ -3194,6 +3212,12 @@ mod tests {
             .text
             .starts_with("Would you like to run the following command?"));
         assert!(f.text.contains("$ ls -la /tmp"));
+        // Which key says no, and which one goes on.
+        let refuses = |f: &Found, keys: [&[u8]; 6]| keys.map(|key| f.refuses(key));
+        let keys: [&[u8]; 6] = [b"1", b"2", b"3", b"y", b"n", b"\r"];
+        assert_eq!(refuses(&f, keys), [false, false, true, false, true, false]);
+        let down = Found { focus: 2, ..f };
+        assert!(down.refuses(b"\r"));
         assert_eq!(extract(HookAgent::Claude, &rows(CODEX)), None);
         // Without its key-hint footer it is not Codex's dialog.
         let cut = CODEX.rsplit_once("\n\n").unwrap().0;

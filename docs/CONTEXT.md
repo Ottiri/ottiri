@@ -56,6 +56,25 @@ _Avoid_: activity, state
 A **Terminal** is attended while a person is at it on a **Desktop**: the window has focus, the **Terminal** is visible, and there was keyboard or pointer activity in the last 5 minutes. The **Desktop** tells the **Daemon** so, as a lease that ends by itself.
 _Avoid_: viewed, active, focused
 
+**Request**:
+What a person asks an agent **Terminal** for: a turn that read at least one message of theirs. It is over when that turn has ended and every **Letter** that came out of it is dealt with (ADR-0021).
+_Avoid_: task, job, ask
+
+**Letter**:
+A message that Ottiri delivers for an agent: to another **Terminal**, as the first message of a new one, or a note of Ottiri's own. It is read when the agent's own record shows it, not when it was typed.
+_Avoid_: mail, event
+
+**Receipt**:
+What the **Host** of the receiving **Terminal** knows of a **Letter**: whether it was read, whether the turn that read it is over, and which **Letters** came out of that. It holds no text.
+
+**Notice**:
+Something a person is told about a **Terminal**: what only they can do, that their **Request** is over or stopped, or that there is no news of it. The **Host** decides and keeps it, and every device shows the same ones.
+_Avoid_: alert, event, message
+
+**Seen**:
+A **Notice** is seen when a person had its **Terminal** open in front of them, tapped the notification or answered, on any device. The notification then goes on all of them. What needs the person stays marked until it is answered. Delivered or swiped away is not seen.
+_Avoid_: read (that is what an agent does with a **Letter**), dismissed
+
 **Permission Prompt**:
 An agent's question that blocks its turn until answered, with the options its TUI offers. Whoever answers first, on any device, wins. An answer to a prompt that is no longer current is refused. A prompt whose options cannot be read safely is shown as text only.
 _Avoid_: approval dialog, confirmation

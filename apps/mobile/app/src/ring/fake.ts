@@ -187,6 +187,10 @@ export class FakeRingClient implements RingClient {
     this.emit(emptySnapshot);
   }
 
+  noticeSeen(hostKey: string, terminalId: string, notice: string, done: boolean) {
+    this.calls.push(`noticeSeen:${hostKey}:${terminalId}:${notice}${done ? ':done' : ''}`);
+  }
+
   markRead(hostKey: string, terminalId: string, statusAtMs: number, completionId?: string) {
     this.calls.push(`markRead:${hostKey}:${terminalId}:${statusAtMs}${completionId ? `:${completionId}` : ''}`);
   }
@@ -1255,7 +1259,15 @@ export class FakeRingClient implements RingClient {
       revision: this.pushRevision,
       enrollment: this.pushEnrollment,
       triggers: { ...this.pushTriggers },
+      agentWords: this.agentWords,
     };
+  }
+
+  agentWords = true;
+
+  async setAgentWords(on: boolean) {
+    this.calls.push(`setAgentWords:${on}`);
+    this.agentWords = on;
   }
 
   async setPushTriggers(t: PushTriggers) {

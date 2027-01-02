@@ -70,9 +70,46 @@ sealedPayload = b64u(sealed)          at most 2860 characters (the gateway takes
  "seq":<n>,"needsYou":<n>}
 ```
 
+To an app whose hello lists `push.notice` (`NOTICES.md`), three more fields and the statuses `stopped`
+and `note`; and to one that also lists `push.seen`, the status `seen`:
+
+```json
+{…,"status":"needs-you","notice":{"id":"<uuid>","kind":"needed","at":<unix ms>,"text":"<words of the agent>"},
+ "others":<n>,"seen":["<uuid>",…]}
+```
+
+- `notice` is what the push tells. `status` follows from its `kind`: `question` and `needed` are
+  `needs-you`, `access` is `asks-access`, `no-news` and `still-going` are `note`. An app that cannot read
+  the notice goes by `status`.
+- While a question or a `needed` is open and not seen, each push leads with it, whatever happened last,
+  and `others` counts the rest. So a newer push never hides it.
+- `silent` (only when `true`): the notification makes no sound. The Host sets it when the leading notice
+  was seen on another device and the next one, told before, takes its place. It sends such a push to an app
+  with `push.seen` only: an iPhone gets none for that, and has the next one at the next push or when the app
+  opens. It is also set when a `note` is counted behind an open question. `note` makes no sound either.
+- `seen` names notices that were seen on another device, at most 8, the newest first. The app removes
+  their notifications, whatever else the push shows. Each push names them until the gateway
+  accepted one.
+- A push with the status `seen` has no `notice` and shows nothing. It is sent only when that Mobile got a
+  push for a notice that was not seen then, and its trigger does not matter.
+- While a person is at a Desktop (section 1, any Terminal of this Host), a `question`, `needed` or `access`
+  waits for 60 s, and goes to the Mobile when nobody has seen it by then. Until then no other push leads
+  with it or counts it. Everything else goes at once. After a restart of the Daemon the 60 s
+  begin once more.
+- The Daemon keeps with the registration which notices a push led with. Such a notice leads later pushes
+  while it is open, and is not sent once more by itself.
+- The trigger `needsYou` decides about `needed` and `question`, `asksAccess` about `access`, and
+  `finished` about `finished`, `stopped` and `note`. The Daemon keeps with the registration whether the
+  app listed `push.notice` and `push.seen`.
+- `needsYou` counts a `needed` too. An app without `push.notice` gets it as `needs-you`, with no new field,
+  `stopped` as `finished`, and no `note`. It could not show that there is more, so its push is about what is
+  new, also while an older question is open.
+
 - `host` is the Daemon's sign key; `project` the Terminal's working directory; `title`
   (optional) its title, cut to 120 bytes. If the JSON is longer than 2046 bytes, `project`
-  is shortened from the left and starts with `…`, then `title` from the right.
+  is shortened from the left and starts with `…`, then `title` from the right, then `seen` from
+  its end, then the other sessions that `notice` names go. The words of an agent (at most 600
+  bytes) are shortened last.
 - `needsYou` counts the Host's direct agent Terminals that need you now, so a replacement notification
   (the same `collapseId`) loses nothing.
 - `seq` is strictly increasing per Daemon and Mobile, written to the Daemon's disk before

@@ -255,7 +255,7 @@ fn linking_agent(spec: &LaunchSpec) -> Option<HookAgent> {
     hook_agent(spec)
 }
 
-fn agent_name(agent: HookAgent) -> &'static str {
+pub(super) fn agent_name(agent: HookAgent) -> &'static str {
     match agent {
         HookAgent::Claude => "Claude",
         HookAgent::Codex => "Codex",

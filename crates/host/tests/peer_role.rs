@@ -239,6 +239,7 @@ fn peer_allowlist_over_wire() {
                 params: vec![],
                 first_message: None,
                 skip_permissions: None,
+                letter: None,
             },
         })
         .unwrap_err();
@@ -309,6 +310,7 @@ fn a_project_manager_elsewhere_changes_no_project_here() {
                     id: id.into(),
                     known: serde_json::from_value(known).unwrap(),
                 }),
+                letter: None,
             },
         }
     };
@@ -909,6 +911,7 @@ fn a_request_in_flight_keeps_its_link_and_a_lost_one_leaves_a_change_uncertain()
     let send_text = AgentOp::Send {
         target: ottiri_protocol::agent_control::TerminalArg::new(Uuid::new_v4().to_string()),
         text: "go on".into(),
+        letter: None,
     };
     let open = AgentOp::Open {
         in_project: None,
@@ -919,6 +922,7 @@ fn a_request_in_flight_keeps_its_link_and_a_lost_one_leaves_a_change_uncertain()
         first_message: None,
         shell: false,
         skip_permissions: None,
+        letter: None,
     };
     for (op, want) in [
         (send_text, ErrorCode::Indeterminate),

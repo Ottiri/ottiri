@@ -540,6 +540,7 @@ mod tests {
                     keys: vec![b'0' + i as u8],
                 })
                 .collect(),
+            focus: 0,
             fingerprint: fp,
         }
     }

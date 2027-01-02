@@ -156,6 +156,10 @@ class OttiriPushModule : Module() {
       PushState.takeTap() ?: PushState.tapFrom(appContext.currentActivity?.intent)
     }
 
+    Function("keepNotices") { thread: String, notices: List<String> ->
+      Notifier.removeIf(context, thread) { it !in notices }
+    }
+
     Function("clearDelivered") {
       Notifier.cancelAll(context)
       PushState.clearTap()

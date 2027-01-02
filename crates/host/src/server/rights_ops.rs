@@ -9,6 +9,7 @@
 //! is the whole table of who may do what.
 
 use super::inbox::Letter;
+use super::letters::From;
 use super::outbox::Outbox;
 use super::registry::{now_ms, Daemon, Registry, SaveError};
 use super::rights::{self, is_agent};
@@ -23,8 +24,9 @@ use ottiri_protocol::agent_control::{
     ChosenProject, Closed, ErrorCode, Grantor, HasRole, Held, InProject, LinkView, Named, Opened,
     ProjectEntry, ReadPage, Relaunched, RequestedRight, RightRequest, RightsChange, SendState,
     Sent, TerminalArg, TerminalEntry, TerminalRef, Whoami, COMMAND_KEEP_MAX_BYTES,
-    OPENS_PER_MINUTE, OPS_PER_MINUTE, REASON_MAX_CHARS, REQUESTS_MAX, REQUESTS_PER_HOUR,
-    SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE, SEND_HEADER_RESERVE, TARGET_HINT_MAX_CHARS,
+    NOTIFIES_PER_MINUTE, OPENS_PER_MINUTE, OPS_PER_MINUTE, REASON_MAX_CHARS, REQUESTS_MAX,
+    REQUESTS_PER_HOUR, SENDER_NAME_MAX_CHARS, SENDS_PER_MINUTE, SEND_HEADER_RESERVE,
+    TARGET_HINT_MAX_CHARS,
 };
 use ottiri_protocol::frame::{Frame, FrameDecoder, MAX_FRAME_LEN};
 use ottiri_protocol::msg::{
@@ -32,6 +34,7 @@ use ottiri_protocol::msg::{
     CHAT_PAGE_MAX, PROMPT_ANSWERED, PROMPT_NO_OPTION, SUBMIT_MAX_BYTES, SUBMIT_NEEDS_YOU,
     SUBMIT_NOT_CHAT, SUBMIT_QUEUE_FULL,
 };
+use ottiri_protocol::notice::{Notified, NotifyKind, Told, NOTICE_TEXT_MAX_CHARS};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
@@ -71,6 +74,7 @@ enum Kind {
     Open,
     Request,
     RingApprove,
+    Notify,
 }
 
 impl Kind {
@@ -79,6 +83,7 @@ impl Kind {
             Kind::Op => (OPS_PER_MINUTE as usize, Duration::from_secs(60)),
             Kind::Send => (SENDS_PER_MINUTE as usize, Duration::from_secs(60)),
             Kind::Open => (OPENS_PER_MINUTE as usize, Duration::from_secs(60)),
+            Kind::Notify => (NOTIFIES_PER_MINUTE as usize, Duration::from_secs(60)),
             Kind::Request => (REQUESTS_PER_HOUR as usize, Duration::from_secs(3600)),
             Kind::RingApprove => (
                 ottiri_protocol::ring_admin::APPROVES_PER_10_MIN as usize,
@@ -138,6 +143,8 @@ pub(crate) struct SendRecord {
     pub run: u64,
     /// Once its Enter was written: the target's run and its `statusAtMs` right after.
     pub typed: Option<(u64, u64)>,
+    /// What tells its text from others.
+    pub print: super::attribution::Print,
     /// The target's status as Pi was handed it, and when that was stamped.
     pub handed: Option<(Option<AgentStatus>, u64)>,
     pub at: Instant,
@@ -409,6 +416,28 @@ impl AgentOps {
         });
         self.waits.notify();
         mark
+    }
+
+    /// A turn of run `run` of `target` ended, stamped `at_ms`, and the agent still has the
+    /// messages `waiting` to read: that end answers none of them, the next one does. Of messages
+    /// with one text the newest wait. Called under the target's status lock.
+    pub fn not_read(
+        &self,
+        target: Uuid,
+        run: u64,
+        waiting: &[super::attribution::Print],
+        at_ms: u64,
+    ) {
+        let mut sends = self.sends.lock().unwrap();
+        for print in waiting {
+            let same = sends.values_mut().filter(|it| {
+                it.target == target && it.typed.is_some_and(|(r, at)| r == run && at < at_ms)
+            });
+            let newest = same.filter(|it| it.print == *print).max_by_key(|it| it.at);
+            if let Some(it) = newest {
+                it.typed = Some((run, at_ms));
+            }
+        }
     }
 
     /// Pi was handed message `reply`. What it is remembered by, as [`Self::typed`].
@@ -786,6 +815,9 @@ pub(crate) fn need(op: &AgentOp) -> Need {
         AgentOp::Command { .. } => Need::Command,
         AgentOp::Send { .. } | AgentOp::Read { .. } | AgentOp::Wait { .. } => Need::Use,
         AgentOp::Answer { .. } => Need::Answer,
+        AgentOp::Notify { .. } => Need::Agent,
+        // Another Host's alone (`serve_peer_op`).
+        AgentOp::Receipts { .. } => Need::Any,
         AgentOp::RingStatus | AgentOp::RingApprove { .. } | AgentOp::RingRemove { .. } => {
             Need::Powerful
         }
@@ -1042,6 +1074,7 @@ impl Ops<'_> {
                 skip_permissions,
                 chosen,
                 role,
+                None,
             ),
             AgentOp::Open {
                 agent,
@@ -1052,6 +1085,7 @@ impl Ops<'_> {
                 skip_permissions,
                 in_project,
                 role,
+                ..
             } => {
                 let chosen = self.start_in(in_project.as_deref())?;
                 self.open(
@@ -1063,6 +1097,7 @@ impl Ops<'_> {
                     skip_permissions,
                     chosen,
                     role,
+                    None,
                 )
             }
             AgentOp::ProjectMove {
@@ -1081,7 +1116,12 @@ impl Ops<'_> {
                 params,
                 skip_permissions,
             } => self.relaunch(&terminal, params, skip_permissions),
-            AgentOp::Send { target, text } => self.send(&target, text),
+            AgentOp::Send { target, text, .. } => self.send(&target, text, None),
+            AgentOp::Notify { kind, text } => self.notify(kind, &text),
+            AgentOp::Receipts { .. } => Err(err(
+                ErrorCode::Unsupported,
+                "only another Host asks for receipts",
+            )),
             AgentOp::Command {
                 target,
                 command,
@@ -1112,6 +1152,7 @@ impl Ops<'_> {
                     timeout_s,
                     self.cancel,
                 )
+                .inspect(|it| self.d.letters.waited(reply, it.outcome))
                 .and_then(to_value)
             }
             AgentOp::Answer {
@@ -1347,6 +1388,7 @@ impl Ops<'_> {
                     let at = me.info().status_at_ms.unwrap_or(0);
                     self.d.agent_ops.accepted(*reply, me.run, at);
                 }
+                self.d.letters.settled(*reply, state);
                 super::replies::tell(self.d, me.id, *reply, state);
             }
             if !looked.1.is_empty() {
@@ -1415,6 +1457,9 @@ impl Ops<'_> {
             .d
             .inbox
             .look(me.id, me.run, taken, fresh, &may, Instant::now());
+        for m in &looked.0 {
+            self.d.letters.handed(me.id, m.reply);
+        }
         // Where the conversation ends now: the message's entry comes after.
         let marks: Vec<_> = looked
             .0
@@ -1449,6 +1494,45 @@ impl Ops<'_> {
             }
         };
         to_value(t.rights())
+    }
+
+    /// The agent tells the user something in its own words.
+    fn notify(&self, kind: NotifyKind, text: &str) -> Result<Value, AgentError> {
+        let Some(me) = self.me().filter(|t| is_agent(&t.spec())) else {
+            return Err(err(
+                ErrorCode::NotAgent,
+                "only an agent Terminal tells the user something",
+            ));
+        };
+        // Also what a reader takes for a line break, or that turns the text around.
+        let plain = |c: char| match c {
+            c if c.is_whitespace() || c.is_control() => Some(' '),
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => None,
+            c => Some(c),
+        };
+        let text: String = text.chars().filter_map(plain).collect();
+        let text = text.split(' ').filter(|it| !it.is_empty());
+        let text = text.collect::<Vec<_>>().join(" ");
+        let chars = text.chars().count();
+        if chars == 0 {
+            return Err(err(ErrorCode::BadRequest, "the text is empty"));
+        }
+        if chars > NOTICE_TEXT_MAX_CHARS {
+            return Err(err(
+                ErrorCode::TooLarge,
+                format!("the text has {chars} characters, at most {NOTICE_TEXT_MAX_CHARS}"),
+            ));
+        }
+        self.d.agent_ops.hit(me.id, Kind::Notify)?;
+        let managed = me.managed().is_some();
+        let told = match kind {
+            NotifyKind::Needed => {
+                self.d.letters.needs(me.id, text);
+                Told::User
+            }
+            NotifyKind::Done => self.d.letters.says_done(me.id, text, managed),
+        };
+        to_value(Notified { told })
     }
 
     fn request(
@@ -1591,9 +1675,6 @@ impl Ops<'_> {
         });
         rights::apply(self.d, &reg, vec![(me.clone(), next)])?;
         crate::log!("INFO", "terminal {} asks for a right (request {id})", me.id);
-        // A Mobile that asked to be told may be pushed (`asks-access`); a Terminal it is not
-        // shown never pushes (checked when it goes out).
-        self.d.push.notify_access(me.id, me.run, id);
         to_value(ottiri_protocol::agent_control::Requested {
             request: id,
             pending: true,
@@ -1786,6 +1867,7 @@ impl Ops<'_> {
         skip_permissions: Option<bool>,
         chosen: Option<ChosenProject>,
         role: Option<String>,
+        letter: Option<Uuid>,
     ) -> Result<Value, AgentError> {
         let user = self.caller.is_user();
         if shell && !user {
@@ -1884,6 +1966,38 @@ impl Ops<'_> {
             let learned = d.projects.learn(d, chosen);
             learned.map_err(|e| err(ErrorCode::SaveFailed, e))?;
         }
+        // Given to it as it starts.
+        let message = Uuid::new_v4();
+        if let Some(text) = first.as_deref() {
+            self.writes(message, id, d.attribution.print(text), letter)?;
+        }
+        let opened = self.start(id, spec, meta, first.as_deref(), message, chosen.as_ref());
+        let (t, pid, save_uncertain) = opened.inspect_err(|_| d.letters.returned(message))?;
+        d.last_lines.request(id);
+        to_value(Opened {
+            terminal: id,
+            host: d.ring.sign_key_if_any(),
+            pid,
+            existed: false,
+            save_uncertain,
+            in_project: d.projects.name_of(&t),
+            role: role.map(|it| it.name),
+            letter: letter.filter(|_| first.is_some()),
+        })
+    }
+
+    /// Starts the Terminal `id` of [`Self::open`] with `first`, which is letter `message`: it, its pid
+    /// and whether its save is uncertain.
+    fn start(
+        &self,
+        id: Uuid,
+        spec: LaunchSpec,
+        meta: Map<String, Value>,
+        first: Option<&str>,
+        message: Uuid,
+        chosen: Option<&ChosenProject>,
+    ) -> Result<(Arc<Terminal>, Option<u32>, bool), AgentError> {
+        let d = self.d;
         let mut reg = d.reg.lock().unwrap();
         if reg.frozen {
             return Err(err(
@@ -1891,19 +2005,13 @@ impl Ops<'_> {
                 "ottirid is upgrading or shutting down",
             ));
         }
-        self.may_start(&current_caller(&reg, self.caller)?, chosen.as_ref())?;
+        self.may_start(&current_caller(&reg, self.caller)?, chosen)?;
         d.check_budget(&reg, id, &spec, &meta)
             .map_err(|e| err(ErrorCode::LimitReached, e))?;
-        let t = match terminal::spawn_with(
-            d,
-            id,
-            spec,
-            meta,
-            OPEN_SIZE,
-            now_ms(),
-            first.as_deref(),
-            |_| {},
-        ) {
+        if first.is_some() {
+            d.letters.handed(id, message);
+        }
+        let t = match terminal::spawn_with(d, id, spec, meta, OPEN_SIZE, now_ms(), first, |_| {}) {
             Ok(t) => t,
             Err(e) => {
                 drop(reg);
@@ -1936,17 +2044,7 @@ impl Ops<'_> {
         };
         d.touch_idle(&mut reg);
         d.broadcast_terminals(&reg);
-        drop(reg);
-        d.last_lines.request(id);
-        to_value(Opened {
-            terminal: id,
-            host: d.ring.sign_key_if_any(),
-            pid,
-            existed: false,
-            save_uncertain,
-            in_project: d.projects.name_of(&t),
-            role: role.map(|it| it.name),
-        })
+        Ok((t, pid, save_uncertain))
     }
 
     /// The Project that this caller names, else its own.
@@ -2097,6 +2195,8 @@ impl Ops<'_> {
                 false => "another agent",
             };
             super::started::closed(self.d, &t, by);
+        } else {
+            self.d.letters.closes(self.d, &t, false);
         }
         to_value(Closed {
             closed: true,
@@ -2209,7 +2309,13 @@ impl Ops<'_> {
         }
     }
 
-    fn send(&mut self, a: &TerminalArg, text: String) -> Result<Value, AgentError> {
+    /// `letter`: the id that another Host gave the message.
+    fn send(
+        &mut self,
+        a: &TerminalArg,
+        text: String,
+        letter: Option<Uuid>,
+    ) -> Result<Value, AgentError> {
         let t = self.resolve(a)?;
         if self.me().is_some_and(|m| m.id == t.id) {
             return Err(err(
@@ -2232,7 +2338,7 @@ impl Ops<'_> {
         }
         let from = self.sender();
         let full = format!("{}\n{text}", from.line());
-        self.type_into(&t, from, full, None)
+        self.type_into(&t, from, full, letter, None)
     }
 
     /// Type one of the agent's own commands into `a`: only between two turns, and never later
@@ -2307,7 +2413,7 @@ impl Ops<'_> {
             file,
         };
         let from = self.sender();
-        let mut sent = self.type_into(&t, from, text, Some(given))?;
+        let mut sent = self.type_into(&t, from, text, None, Some(given))?;
         let reply: Uuid = serde_json::from_value(sent["reply"].clone())
             .map_err(|e| err(ErrorCode::Failed, e.to_string()))?;
         let until = Instant::now() + COMMAND_WAIT;
@@ -2366,6 +2472,7 @@ impl Ops<'_> {
         t: &Arc<Terminal>,
         from: ChatSender,
         full: String,
+        letter: Option<Uuid>,
         command: Option<Commanded>,
     ) -> Result<Value, AgentError> {
         if t.is_exited() {
@@ -2399,12 +2506,22 @@ impl Ops<'_> {
             between: command.as_ref().map(|c| c.mark),
         };
         let given = command.as_ref().map(|c| c.command);
+        if given.is_none() {
+            self.writes(reply, t.id, mark.print(), letter)?;
+        } else if !self.caller.is_user() {
+            // What comes of a command of an agent is no work of the user's.
+            let nobody = super::letters::From::Nobody;
+            self.d
+                .letters
+                .reserve(self.d, reply, nobody, t.id, mark.print());
+        }
         self.d.agent_ops.record_send(
             reply,
             SendRecord {
                 target: t.id,
                 run,
                 typed: None,
+                print: mark.print(),
                 handed: None,
                 at: Instant::now(),
                 mark: Some(mark),
@@ -2473,13 +2590,17 @@ impl Ops<'_> {
                     self.d.agent_ops.refund(me, Kind::Send);
                 }
                 self.d.agent_ops.forget_send(reply);
+                self.d.letters.returned(reply);
                 return Err(e);
             }
         };
         let (state, reason) = match state {
             ReplyState::Sent => (SendState::Sent, None),
             ReplyState::Unconfirmed => (SendState::Unconfirmed, None),
-            ReplyState::Returned { reason } => (SendState::Returned, Some(reason)),
+            ReplyState::Returned { reason } => {
+                self.d.letters.returned(reply);
+                (SendState::Returned, Some(reason))
+            }
             _ => (SendState::Queued, None),
         };
         to_value(Sent {
@@ -2489,7 +2610,28 @@ impl Ops<'_> {
             left_in_input: state == SendState::Unconfirmed,
             status_at_ms,
             run,
+            letter,
         })
+    }
+
+    /// Writes down that this caller sends message `reply` to `to`, before it leaves.
+    fn writes(
+        &self,
+        reply: Uuid,
+        to: Uuid,
+        print: super::attribution::Print,
+        letter: Option<Uuid>,
+    ) -> Result<(), AgentError> {
+        let from = match self.caller {
+            Caller::User { .. } => {
+                self.d.letters.user_sends(reply, print);
+                return Ok(());
+            }
+            Caller::Terminal { t, .. } => From::Session(t.id),
+            Caller::Peer { .. } => From::Away(letter),
+        };
+        let new = self.d.letters.reserve(self.d, reply, from, to, print);
+        new.map(|_| ()).ok_or_else(super::letters::had)
     }
 
     fn read(
@@ -2509,6 +2651,9 @@ impl Ops<'_> {
         }
         if before.is_none() && self.caller.manages(&t).is_some() {
             t.saw(info.status_at_ms);
+            if info.agent_status != Some(AgentStatus::Working) {
+                self.d.letters.reported_to_manager(&t.id);
+            }
         }
         let mut page = ReadPage {
             agent_status: info.agent_status,
@@ -2724,6 +2869,8 @@ pub(crate) fn serve_peer_op(
         | AgentOp::ArtifactList
         | AgentOp::ArtifactDelete { .. } => unsupported("an Artifact"),
         AgentOp::Inbox { .. } => unsupported("inbox"),
+        AgentOp::Notify { .. } => unsupported("notify"),
+        AgentOp::Receipts { .. } => unsupported("receipts for an agent"),
         // Ring administration is the caller's own Host's, through its Ottiri app.
         AgentOp::RingStatus
         | AgentOp::RingApprove { .. }
@@ -2780,6 +2927,7 @@ pub(crate) fn serve_peer_op(
             skip_permissions,
             chosen,
             role,
+            letter,
             ..
         } => {
             if d.ring.sign_key_if_any().as_deref() != Some(host.as_str()) {
@@ -2798,6 +2946,7 @@ pub(crate) fn serve_peer_op(
                 skip_permissions,
                 chosen,
                 role,
+                letter,
             )
         }
         AgentOp::ProjectMove {
@@ -2825,7 +2974,11 @@ pub(crate) fn serve_peer_op(
             authorize(caller, Need::Powerful, None)?;
             ops.relaunch(&peer_arg(d, terminal)?, params, skip_permissions)
         }
-        AgentOp::Send { target, text } => ops.send(&peer_arg(d, target)?, text),
+        AgentOp::Send {
+            target,
+            text,
+            letter,
+        } => ops.send(&peer_arg(d, target)?, text, letter),
         AgentOp::Command {
             target,
             command,
@@ -2847,6 +3000,7 @@ pub(crate) fn serve_peer_op(
             let t = ops.resolve(&target)?;
             authorize(caller, Need::Use, Some(&t))?;
             super::rights_wait::wait(d, caller, &t, target, reply, after, run, timeout_s, cancel)
+                .inspect(|it| d.letters.waited(reply, it.outcome))
                 .and_then(to_value)
         }
         AgentOp::Answer {

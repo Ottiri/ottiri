@@ -178,8 +178,64 @@ fn peer_caller(caller: &Caller) -> Result<Option<PeerCaller>, AgentError> {
     }
 }
 
-/// Send `op` to Host `host` for `caller` and return its answer.
+/// Send `op` to Host `host` for `caller` and return its answer. A message in it is a letter of the
+/// caller ([`super::letters`]).
 pub(crate) fn forward(
+    d: &Arc<Daemon>,
+    caller: &Caller,
+    host: &SignKey,
+    op: AgentOp,
+    cancel: &AtomicBool,
+) -> Result<Value, AgentError> {
+    send_on(d, caller, host, op, false, cancel)
+}
+
+/// [`forward`] of what Ottiri itself tells the project manager of `caller`.
+pub(crate) fn forward_note(
+    d: &Arc<Daemon>,
+    caller: &Caller,
+    host: &SignKey,
+    op: AgentOp,
+) -> Result<Value, AgentError> {
+    send_on(d, caller, host, op, true, &AtomicBool::new(false))
+}
+
+fn send_on(
+    d: &Arc<Daemon>,
+    caller: &Caller,
+    host: &SignKey,
+    mut op: AgentOp,
+    note: bool,
+    cancel: &AtomicBool,
+) -> Result<Value, AgentError> {
+    let message = match &mut op {
+        AgentOp::Send { text, letter, .. } => Some((&*text, letter)),
+        AgentOp::OpenOn {
+            first_message,
+            letter,
+            ..
+        } => first_message.as_ref().map(|text| (text, letter)),
+        _ => None,
+    };
+    let (Caller::Terminal { t, .. }, Some((text, as_letter))) = (caller, message) else {
+        return call(d, caller, host, op, cancel);
+    };
+    let letter = Uuid::new_v4();
+    *as_letter = Some(letter);
+    let print = d.attribution.print(text);
+    let to = named(&op).map(str::to_string);
+    let session = to.as_ref().and_then(|it| it.parse().ok());
+    d.letters
+        .leaves(d, t.id, letter, (host, session), print, note);
+    let mut answer = call(d, caller, host, op, cancel);
+    if answer.is_ok() && d.test_point(t.id, super::TestPoint::LetterAnswered) {
+        answer = Err(err(ErrorCode::Indeterminate, "the answer is lost"));
+    }
+    d.letters.left(t.id, letter, to, &answer);
+    answer
+}
+
+fn call(
     d: &Arc<Daemon>,
     caller: &Caller,
     host: &SignKey,

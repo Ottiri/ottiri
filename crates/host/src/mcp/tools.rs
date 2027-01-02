@@ -11,6 +11,7 @@ use crate::server::rights_ops::{may, need, Need};
 use ottiri_protocol::agent_control::{
     AgentCommand, AgentOp, Held, ProjectAction, RequestedRight, TerminalArg, TerminalRef,
 };
+use ottiri_protocol::notice::NotifyKind;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -185,6 +186,38 @@ expired). Only a person grants rights; ask with ottiri_request. Always available
         example: "{}",
     },
     ToolDef {
+        name: "ottiri_notify",
+        also: Some(Need::Agent),
+        description: "Tell the user something on all their devices, in your own words. `needed`: \
+only the user can go on, such as a login, a decision or something they have to try; it stays marked \
+until they deal with it. `done`: what they asked for is done. Leave it before your last turn ends \
+when they can now do, try or decide something: without it they only read that the work is finished. \
+A short answer in a conversation needs none. At most 200 characters, one plain sentence in the \
+user's language: what they can do now, and where. Do not use it for progress. A question that your \
+own program shows is announced without it. `told` in the answer says who hears it: the user now, \
+the user when everything they asked for is over, your project manager, both of them, or nobody but \
+the agent that asked you (`asker`), which reads your last answer.",
+        schema: || {
+            schema(
+                json!({
+                    "kind": {"type": "string", "enum": ["needed", "done"]},
+                    "text": prop("string", "what the user reads, at most 200 characters"),
+                }),
+                &["kind", "text"],
+            )
+        },
+        to_op: |a| {
+            let kind = match str_arg(a, "kind")?.as_str() {
+                "needed" => NotifyKind::Needed,
+                "done" => NotifyKind::Done,
+                _ => return Err("kind is needed or done".into()),
+            };
+            let text = str_arg(a, "text")?;
+            Ok(AgentOp::Notify { kind, text })
+        },
+        example: r#"{"kind":"needed","text":"Please accept the licence in Xcode, then the build goes on."}"#,
+    },
+    ToolDef {
         name: "ottiri_rights",
         also: Some(Need::Powerful),
         description: "Show the Links and Control another Terminal holds. Needs Control. Your \
@@ -308,6 +341,7 @@ Never opens a shell or skips permissions.",
                     in_project: opt_str(a, "inProject")?,
                     role: opt_str(a, "role")?,
                     chosen: None,
+                    letter: None,
                 },
                 None => AgentOp::Open {
                     agent: str_arg(a, "agent")?,
@@ -318,6 +352,7 @@ Never opens a shell or skips permissions.",
                     skip_permissions: None,
                     in_project: opt_str(a, "inProject")?,
                     role: opt_str(a, "role")?,
+                    letter: None,
                 },
             })
         },
@@ -500,6 +535,7 @@ submitted and waits in the target's input box: tell the user, and do not send ke
             Ok(AgentOp::Send {
                 target: term(a, "target")?,
                 text: str_arg(a, "text")?,
+                letter: None,
             })
         },
         example: r#"{"target":"a41d0000","text":"run the tests"}"#,
@@ -856,7 +892,7 @@ pub fn list(h: &Held) -> Vec<Value> {
                 "ottiri_artifact_publish" => {
                     tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
                 }
-                "ottiri_send" => {
+                "ottiri_send" | "ottiri_notify" => {
                     tool["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
                 }
                 // Where a project manager may start one, and that it may, the user decided too.

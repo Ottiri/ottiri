@@ -2,9 +2,13 @@
 use crate::{
     access,
     sessions::ago,
-    workspace::{InboxRow, Item, kind, state_line},
+    workspace::{InboxRow, Item, Need, clock, kind, state_line},
 };
-use ottiri_protocol::msg::{AgentStatus, Speaker, TerminalInfo};
+use ottiri_protocol::{
+    msg::{AgentStatus, Speaker, TerminalInfo},
+    notice::{Notice, NoticeKind},
+    notice_text,
+};
 use slint::Model;
 
 /// Where a session belongs. The order is that of the Inbox sections.
@@ -32,14 +36,87 @@ pub struct Entry {
     pub item: Item,
 }
 
+/// What its agent said that it needs, each until the person answers or says "Done".
+fn needed(info: &TerminalInfo) -> impl DoubleEndedIterator<Item = &Notice> {
+    let all = info.notices.iter();
+    all.filter(|it| it.kind == NoticeKind::Needed)
+}
+
+/// The same for the Inbox, the oldest first: a new one moves no button.
+pub fn needs(info: &TerminalInfo) -> Vec<Need> {
+    let need = |it: &Notice| Need {
+        id: it.id.to_string().into(),
+        text: match notice_text::line(it, true, clock) {
+            Some(text) => crate::label(&text).into(),
+            None => "It needs you".into(),
+        },
+    };
+    needed(info).map(need).collect()
+}
+
+/// It ended or failed before what the person asked for was over, and nobody looked at it yet.
+pub fn stopped(info: &TerminalInfo) -> bool {
+    let stopped = |it: &Notice| it.kind == NoticeKind::Stopped && !it.seen;
+    info.notices.iter().any(stopped)
+}
+
+/// On one line: what the agent wrote for the person that still counts.
+pub fn words(info: &TerminalInfo, online: bool) -> Option<String> {
+    if !online {
+        return None;
+    }
+    // The newest first: the line can be cut.
+    let said = needed(info).rev();
+    let said: Vec<_> = said
+        .filter_map(|it| notice_text::line(it, true, clock))
+        .collect();
+    let waits = info.waits_for.as_ref().and_then(|it| it.text.as_deref());
+    let said = match said.is_empty() {
+        true => waits?.to_owned(),
+        false => said.join(" · "),
+    };
+    let words = crate::label(&said);
+    (!words.is_empty()).then_some(words)
+}
+
+/// On one line: what the agent of a session that is ready said about it, while the Host tells it.
+fn result(info: &TerminalInfo) -> Option<String> {
+    let mut all = info.notices.iter().rev();
+    let notice = all.find(|it| it.kind == NoticeKind::Finished)?;
+    let words = crate::label(&notice_text::line(notice, true, clock)?);
+    (!words.is_empty()).then_some(words)
+}
+
+/// What the person is told about it, in full, unless the state or the prompt says all of it.
+fn told(info: &TerminalInfo, title: &str) -> (String, String) {
+    let says = |it: &&Notice| match it.kind {
+        // These have their own places.
+        NoticeKind::Question | NoticeKind::Access | NoticeKind::Needed => false,
+        NoticeKind::Finished => it.text.is_some() || it.why.is_some(),
+        _ => true,
+    };
+    if let Some(notice) = info.notices.iter().rev().find(says) {
+        let words = notice_text::words(notice, (title, info.spec.direct_agent()), true, clock);
+        let below: Vec<_> = words.below.iter().map(|it| crate::label(it)).collect();
+        return (crate::label(&words.title), below.join("\n"));
+    }
+    let waits = info.waits_for.as_ref().and_then(|it| it.text.as_deref());
+    (String::new(), waits.map(crate::label).unwrap_or_default())
+}
+
 pub fn lane(info: &TerminalInfo, online: bool) -> Lane {
+    let asks = |it: &Notice| it.kind.needs_user();
     match info.agent_status {
         // Nobody can answer an agent on a computer that is off. Its Host says that it is offline.
-        _ if !online || info.exit_code.is_some() => Lane::Other,
+        _ if !online => Lane::Other,
+        _ if stopped(info) => Lane::Attention,
+        _ if info.exit_code.is_some() => Lane::Other,
+        _ if info.notices.iter().any(asks) => Lane::Attention,
         _ if info.permission_prompt.is_some() => Lane::Attention,
         Some(AgentStatus::NeedsYou) => Lane::Attention,
         _ if access::waiting(info).is_some() => Lane::Attention,
         Some(AgentStatus::Working) => Lane::Running,
+        Some(AgentStatus::Finished) if info.waits_for.is_some() => Lane::Running,
         Some(AgentStatus::Finished) => Lane::Ready,
         Some(AgentStatus::Ended) | None => Lane::Other,
     }
@@ -50,7 +127,7 @@ pub fn entry(
     (host_name, project): (&str, &str),
     info: &TerminalInfo,
     title: String,
-    (online, unseen): (bool, bool),
+    (online, unseen, agent_words): (bool, bool, bool),
     request: Option<(String, String)>,
     now: u64,
 ) -> Entry {
@@ -74,8 +151,15 @@ pub fn entry(
         };
         crate::label(&short)
     });
+    let lane = lane(info, online);
+    let ready = agent_words && lane == Lane::Ready;
+    let words = words(info, online).or_else(|| result(info).filter(|_| ready));
+    let (told, told_below) = match online {
+        true => told(info, &title),
+        false => Default::default(),
+    };
     Entry {
-        lane: lane(info, online),
+        lane,
         since,
         item: Item {
             host: host.into(),
@@ -113,6 +197,11 @@ pub fn entry(
                 .unwrap_or_default()
                 .into(),
             request: request.map(|it| it.0).unwrap_or_default().into(),
+            told: told.into(),
+            told_below: told_below.into(),
+            words: words.unwrap_or_default().into(),
+            needed: online && needed(info).next().is_some(),
+            needs: Default::default(),
         },
     }
 }
@@ -195,12 +284,13 @@ pub fn counts(entries: &[Entry]) -> [i32; 4] {
     ]
 }
 
-/// Whether two items show the same. Their option lists are separate models.
+/// Whether two items show the same. Their lists are separate models.
 pub fn same(a: &Item, b: &Item) -> bool {
-    let options = |item: &Item| item.options.iter().collect::<Vec<_>>();
-    options(a) == options(b)
+    a.options.iter().eq(b.options.iter())
+        && a.needs.iter().eq(b.needs.iter())
         && Item {
             options: b.options.clone(),
+            needs: b.needs.clone(),
             ..a.clone()
         } == *b
 }
@@ -234,7 +324,7 @@ mod tests {
                     ("Tulip", "river"),
                     info,
                     "T".into(),
-                    (*online, true),
+                    (*online, true, true),
                     None,
                     121_000,
                 )
@@ -263,6 +353,72 @@ mod tests {
         ] {
             assert_eq!(lane(&info(1, extra.clone()), online), expected, "{extra}");
         }
+    }
+
+    /// What needs the person stays marked until it is dealt with, also when it was seen; what is over
+    /// only until then; and a session that waits for others is not ready.
+    #[test]
+    fn notices_decide_where_a_session_is_and_what_its_row_says() {
+        let notice = |kind: &str, seen: bool, text: Option<&str>| {
+            let id = uuid::Uuid::from_u128(9);
+            json!({"id": id, "kind": kind, "at": 1, "seen": seen, "text": text})
+        };
+        let waits = json!({"name": "Tester", "more": 1, "text": "All green."});
+        let row = |state: &str, notices, waits: Option<&serde_json::Value>| {
+            let info = info(
+                1,
+                json!({"agentStatus": state, "notices": [notices], "waitsFor": waits}),
+            );
+            let entry = entries(&[(info, true)]).remove(0);
+            (
+                entry.lane,
+                entry.item.state.to_string(),
+                entry.item.words.to_string(),
+            )
+        };
+        for seen in [false, true] {
+            let needed = row("working", notice("needed", seen, Some("Accept it.")), None);
+            let wanted = (Lane::Attention, "Needs you".into(), "Accept it.".into());
+            assert_eq!(needed, wanted);
+            let stopped = row("finished", notice("stopped", seen, None), None);
+            let lane = if seen { Lane::Ready } else { Lane::Attention };
+            assert_eq!(stopped.0, lane);
+            let waiting = row("finished", notice("no-news", seen, None), Some(&waits));
+            let state = "Waits for Tester and 1 more";
+            assert_eq!(waiting, (Lane::Running, state.into(), "All green.".into()));
+            // Words from before the last result, and what is missing in it.
+            let mut lost = notice("finished", seen, Some("It works."));
+            lost["why"] = "closed".into();
+            lost["who"] = json!({"name": "Tester"});
+            lost["textAt"] = 1.into();
+            let lost = row("finished", lost, None).2;
+            let qualified = lost.starts_with("Work finished, but Tester was closed before. ");
+            assert!(qualified && lost.ends_with(": It works."), "{lost}");
+            let over = row(
+                "finished",
+                notice("finished", seen, Some("It works.")),
+                None,
+            );
+            assert_eq!((over.0, over.2.as_str()), (Lane::Ready, "It works."));
+        }
+    }
+
+    /// Each has its own "Done".
+    #[test]
+    fn all_that_an_agent_needs_is_shown() {
+        let need = |id: u128, text: &str| json!({"id": uuid::Uuid::from_u128(id), "kind": "needed", "at": id, "text": text});
+        let list = json!({"notices": [need(1, "Accept the licence."), need(2, "Plug it in.")]});
+        let info = info(1, list);
+        let shown = needs(&info).into_iter();
+        let shown: Vec<_> = shown.map(|it| (it.id, it.text.to_string())).collect();
+        let id = |id| uuid::Uuid::from_u128(id).to_string().into();
+        let all = [
+            (id(1), "Accept the licence.".to_owned()),
+            (id(2), "Plug it in.".to_owned()),
+        ];
+        assert_eq!(shown, all);
+        let line = words(&info, true);
+        assert_eq!(line.as_deref(), Some("Plug it in. · Accept the licence."));
     }
 
     #[test]

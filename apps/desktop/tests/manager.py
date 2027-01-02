@@ -95,8 +95,11 @@ def manager(desk):
     # The report starts a turn of its own.
     got('finished its turn', 'the report that it finished', seconds=60)
     it = info(worker)
-    assert it.get('quiet') and not info(lead).get('quiet'), it
+    assert it.get('quiet') and not it.get('notices'), it
     assert it['meta'].get('role') == 'programmer', it['meta']
+    # The user hears the end once, from the one they asked, when it has read the report.
+    wait_for(lambda: [n['kind'] for n in info(lead).get('notices', [])] == ['finished'], 'the end for the user', desk.window)
+    assert not info(lead).get('quiet') and not info(worker).get('notices'), info(lead)
     time.sleep(2)
     say(FIRST, 'fetchit please')
     answered('runs again from Monday', 'the result')

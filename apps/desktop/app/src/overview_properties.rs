@@ -52,7 +52,7 @@ fn info(session: &Session) -> TerminalInfo {
 }
 
 fn shown(session: &Session) -> Entry {
-    let states = (session.online, false);
+    let states = (session.online, false, true);
     entry(
         "h",
         ("Tulip", "river"),

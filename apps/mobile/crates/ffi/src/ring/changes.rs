@@ -225,6 +225,7 @@ impl Core {
         self.bump_push_revision();
         self.st().push = crate::push::PushSt {
             triggers: (true, true, true),
+            agent_words: true,
             ..Default::default()
         };
         self.store.finish_set_aside(marker)?;

@@ -103,6 +103,22 @@ public class OttiriPushModule: Module {
       PushState.shared.takeTap()
     }
 
+    Function("keepNotices") { (thread: String, notices: [String]) in
+      let center = UNUserNotificationCenter.current()
+      center.getDeliveredNotifications { shown in
+        let gone = shown.map(\.request).filter { r in
+          guard r.content.threadIdentifier == thread,
+                let ours = r.content.userInfo["ottiri"] as? [String: Any],
+                let notice = ours["notice"] as? String
+          else { return false }
+          return !notices.contains(notice)
+        }
+        if !gone.isEmpty {
+          center.removeDeliveredNotifications(withIdentifiers: gone.map(\.identifier))
+        }
+      }
+    }
+
     Function("clearDelivered") {
       UNUserNotificationCenter.current().removeAllDeliveredNotifications()
       PushState.shared.clearTap()

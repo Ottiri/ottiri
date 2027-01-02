@@ -2,11 +2,11 @@
 use crate::{
     access::{self, World},
     attended::{Attended, Watched},
-    attention::{self, Attention, What},
+    attention::{self, Attention, Front, What},
     clipboard::Found,
     hosts::{Hosts, Reach, Wake},
     label,
-    outside::{self, Notices, Outside, Surroundings},
+    outside::{self, Notices, Outside, Surroundings, Text},
     overview::{self, Lane},
     projects::{self, NONE},
     ring::{self, Doing, Ring, Standing},
@@ -64,6 +64,8 @@ mod settings;
 use ottiri_protocol::{
     artifact::meant,
     msg::{AgentStatus, OpenReply, TerminalInfo},
+    notice::NoticeKind,
+    notice_text,
     roles::Role,
     startup_params::Refusal,
     terminal_meta::persistent,
@@ -71,7 +73,7 @@ use ottiri_protocol::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Row, Project, PastRow, Tone, Item, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun, WorkRow, WorkAsk, RoleRow, RolesState } from "src/workspace.slint";
+    export { TalkRow, TalkCommand, TalkKind, TalkLook, TalkState, TalkIcon, Workspace, TreeRow, HostRow, MenuEntry, Deed, Row, Project, PastRow, Tone, Item, Need, InboxRow, RingState, Icons, RingStanding, RingDoing, GivenRow, AccessRow, AccessPage, FileRow, FileLine, FoundRow, ComputerRow, Interruption, AgentRow, AgentsState, CellRun, WorkRow, WorkAsk, RoleRow, RolesState } from "src/workspace.slint";
 }
 
 /// A session is its Host and its ID. Two Hosts never share one.
@@ -179,6 +181,8 @@ struct App {
     saving: Cell<bool>,
     /// A look at settling events is already due.
     settling: Cell<bool>,
+    /// When the person last said that something is done.
+    dealt: Cell<Option<Instant>>,
     state: RefCell<State>,
     tree: Rc<VecModel<TreeRow>>,
     menu_rows: Rc<VecModel<MenuEntry>>,
@@ -317,15 +321,25 @@ pub fn condition(info: &TerminalInfo, online: bool, unseen: bool) -> (&'static s
     if !online {
         return ("Offline", Tone::Amber);
     }
+    if overview::stopped(info) {
+        return ("Stopped", Tone::Amber);
+    }
     if info.exit_code.is_some() {
         return ("Ended", Tone::Muted);
     }
+    let told = |kind| info.notices.iter().any(|it| it.kind == kind);
     match info.agent_status {
         // Claude reports its question some seconds after it shows it.
         _ if info.permission_prompt.is_some() => ("Needs input", Tone::Amber),
         Some(AgentStatus::NeedsYou) => ("Needs input", Tone::Amber),
-        _ if access::waiting(info).is_some() => ("Asks for access", Tone::Amber),
+        _ if told(NoticeKind::Question) => ("Needs input", Tone::Amber),
+        _ if access::waiting(info).is_some() || told(NoticeKind::Access) => {
+            ("Asks for access", Tone::Amber)
+        }
+        _ if told(NoticeKind::Needed) => ("Needs you", Tone::Amber),
         Some(AgentStatus::Working) => ("Running", Tone::Purple),
+        // Not over: what the person asked for goes on elsewhere.
+        Some(AgentStatus::Finished) if info.waits_for.is_some() => ("Waits", Tone::Purple),
         Some(AgentStatus::Finished) if unseen => ("Finished", Tone::Mint),
         Some(AgentStatus::Finished) => ("Ready", Tone::Muted),
         Some(AgentStatus::Ended) => ("Agent ended", Tone::Muted),
@@ -336,6 +350,9 @@ pub fn condition(info: &TerminalInfo, online: bool, unseen: bool) -> (&'static s
 /// [`condition`] with what the agent left running: what it waits for, or what stays on.
 pub fn state_line(info: &TerminalInfo, online: bool, unseen: bool) -> (String, Tone) {
     let (text, tone) = condition(info, online, unseen);
+    if let ("Waits", Some(waits)) = (text, &info.waits_for) {
+        return (label(&notice_text::waits_for(waits)), tone);
+    }
     let shown = info.background.as_ref().filter(|_| {
         // Not beside a question, or for one that is offline.
         matches!(text, "Running" | "Finished" | "Ready")
@@ -350,6 +367,12 @@ pub fn state_line(info: &TerminalInfo, online: bool, unseen: bool) -> (String, T
     };
     let stays = if background.works { "" } else { " running" };
     (format!("{text} · {what}{more}{stays}"), tone)
+}
+
+/// A time of day on this computer.
+pub fn clock(at: u64) -> String {
+    let at = chrono::DateTime::from_timestamp_millis(at as i64).unwrap_or_default();
+    at.with_timezone(&chrono::Local).format("%H:%M").to_string()
 }
 
 fn connection(status: &HostStatus) -> (&'static str, Tone) {
@@ -664,7 +687,7 @@ impl App {
                 let title = title(id, info, &state.titles);
                 let unseen = marks.unseen(&key, info, online);
                 finished += usize::from(unseen && overview::lane(info, online) == Lane::Ready);
-                let shown = (online, unseen);
+                let shown = (online, unseen, look.agent_words);
                 let request = access::waiting(info).filter(|_| online);
                 let request = request.and_then(|_| access::latest(&world, &key));
                 let called = work.called(id, info);
@@ -684,13 +707,12 @@ impl App {
                     host: id.into(),
                     id: info.terminal.to_string().into(),
                     title: title.into(),
-                    detail: detail(
-                        info,
-                        &called,
-                        look.by_project.then_some(&*name),
-                        work.role(&key.0, info),
-                    )
-                    .into(),
+                    detail: overview::words(info, online)
+                        .unwrap_or_else(|| {
+                            let host = look.by_project.then_some(&*name);
+                            detail(info, &called, host, work.role(&key.0, info))
+                        })
+                        .into(),
                     state: text.into(),
                     tone,
                     selected: state.active.as_ref() == Some(&key),
@@ -1001,13 +1023,17 @@ impl App {
         let filter = ui.get_inbox_filter();
         let reading = {
             let mut state = self.state.borrow_mut();
-            let current = state.reading.take();
-            let current = current.map(|(host, id)| (host, id.to_string()));
+            let before = state.reading.take();
+            let current = before.clone().map(|(host, id)| (host, id.to_string()));
             let opened = std::mem::take(&mut state.choose);
             let chosen = overview::choose(&entries, filter, current, opened);
             state.reading = chosen.and_then(|(host, id)| Some((host, Uuid::parse_str(&id).ok()?)));
             // The Hosts of a new window have not answered yet.
             state.choose = opened && state.reading.is_none();
+            if state.reading.is_some() && state.reading != before {
+                // That one is in front of the person now: what it says was seen.
+                post(|app| app.refresh());
+            }
             state.reading.clone()
         };
         let id = reading.as_ref().map(|key| key.1.to_string());
@@ -1046,15 +1072,17 @@ impl App {
             .find(|item| selected == Some((item.host.as_str(), item.id.as_str())))
             .cloned()
             .unwrap_or_default();
-        let prompt = key.and_then(|(host, id)| {
+        let info = key.and_then(|(host, id)| {
             let host = hosts
                 .iter()
                 .find(|snapshot| snapshot.status.host == *host)?;
             let mut list = host.terminals.iter().flatten();
-            list.find(|info| info.terminal == *id)?
-                .permission_prompt
-                .as_ref()
+            list.find(|info| info.terminal == *id)
         });
+        if let Some(info) = info.filter(|_| item.needed) {
+            item.needs = model(overview::needs(info));
+        }
+        let prompt = info.and_then(|info| info.permission_prompt.as_ref());
         if let Some(prompt) = prompt.filter(|_| !item.prompt_id.is_empty() && !item.cut) {
             item.options = model(
                 prompt
@@ -1140,7 +1168,8 @@ impl App {
     fn attend(&self, hosts: &[HostSnapshot]) {
         let watching = self.ui.get_view() == TERMINALS
             && match self.conversing() {
-                true => self.has_focus() && !self.ui.get_dialog_open(),
+                // Something over it keeps the phone in charge.
+                true => self.has_focus() && !self.ui.get_dialog_open() && !self.ui.get_covered(),
                 false => self.ui.get_terminal_focused(),
             };
         let mut state = self.state.borrow_mut();
@@ -1166,35 +1195,37 @@ impl App {
         window.with_winit_window(|window| window.has_focus()) == Some(true)
     }
 
-    /// The session a person has in front of them in this window.
-    fn looking(&self) -> Option<Key> {
+    /// What a person has in front of them in this window.
+    fn front(&self, hosts: &[HostSnapshot]) -> Front {
         let state = self.state.borrow();
-        if !state.attended.present(Instant::now()) {
-            return None;
+        if !self.has_focus() || !state.attended.present(Instant::now()) {
+            return Front::Nothing;
         }
-        // Beside the terminal it is about the session on the screen anyway.
-        if let Some(key) = self.reviewed().filter(|_| self.ui.get_access_open()) {
-            return Some(key);
+        let ui = &self.ui;
+        // In front of everything, or over the terminal where a small window has no room beside it.
+        let access = ui.get_access_open() && !ui.get_menu_open();
+        let beside = ui.get_access_docked() && ui.get_view() == TERMINALS && !ui.get_dialog_open();
+        if access || beside && ui.get_covered() {
+            let request = self.reviewed_request(hosts);
+            return request.map_or(Front::Nothing, |(key, id)| Front::Request(key, id));
         }
-        let beside =
-            || self.ui.get_access_docked() && self.has_focus() && !self.ui.get_dialog_open();
-        match self.ui.get_view() {
-            TERMINALS if self.conversing() && self.has_focus() => state.active.clone(),
-            TERMINALS
-                if self.ui.get_terminal_focused() || self.ui.get_files_focused() || beside() =>
-            {
-                state.active.clone()
-            }
-            INBOX => state.reading.clone().filter(|_| self.has_focus()),
+        let shown = match ui.get_view() {
+            _ if ui.get_dialog_open() => None,
+            TERMINALS if !ui.get_covered() => state.active.clone(),
+            INBOX => state.reading.clone(),
             _ => None,
-        }
+        };
+        shown.map_or(Front::Nothing, Front::Session)
     }
 
     /// Tell the desktop what happened in sessions that nobody looks at.
     fn announce(&self, hosts: &[HostSnapshot]) {
-        let looking = self.looking();
+        let front = self.front(hosts);
         let mut attention = self.attention.borrow_mut();
-        let change = attention.update(hosts, looking.as_ref(), Instant::now());
+        let change = attention.update(hosts, &front, Instant::now());
+        for (key, notice, done) in change.saw {
+            self.hosts.saw(&key, notice, done);
+        }
         for key in change.settled {
             self.notices.close(key);
         }
@@ -1207,7 +1238,7 @@ impl App {
             });
         }
         let state = self.state.borrow();
-        for (key, what) in change.tell {
+        for ((key, notice), what) in change.tell {
             let mut lists = hosts.iter().filter(|host| host.status.host == key.0);
             let list = lists.next().and_then(|host| host.terminals.as_ref());
             let Some(info) = list.and_then(|list| list.iter().find(|it| it.terminal == key.1))
@@ -1217,17 +1248,50 @@ impl App {
             if !self.look.borrow().notify {
                 continue;
             }
-            let heading = match what {
-                What::Finished => format!("{} finished", kind(info)),
-                What::Asks => format!("{} needs your input", kind(info)),
-                What::Access => format!("{} asks for access", kind(info)),
-            };
             let name = title(&key.0, info, &state.titles);
+            let (heading, mut below) = match &what {
+                What::Finished => (format!("{} finished", kind(info)), vec![name]),
+                What::Asks => (format!("{} needs your input", kind(info)), vec![name]),
+                What::Access => (format!("{} asks for access", kind(info)), vec![name]),
+                What::Notice(notice) => {
+                    let own = self.look.borrow().agent_words;
+                    let words =
+                        notice_text::words(notice, (&name, info.spec.direct_agent()), own, clock);
+                    let below = words.below.iter().map(|it| label(it)).collect();
+                    (label(&words.title), below)
+                }
+            };
             let place = label(place::name(&info.spec.cwd));
             let host = label(&self.hosts.name(&key.0));
-            self.notices
-                .show(key, heading, &format!("{name}\n{place} · {host}"));
+            below.push(format!("{place} · {host}"));
+            let text = Text {
+                title: heading,
+                body: below.join("\n"),
+                sounds: !matches!(&what, What::Notice(it) if !it.kind.sounds()),
+            };
+            self.notices.show((key, notice), text);
         }
+    }
+
+    /// The person clicked a notification.
+    fn follow_notice(&self, (key, notice): attention::Subject) {
+        if let Some(notice) = notice {
+            self.attention.borrow_mut().saw(&key, notice, false);
+        }
+        self.come_to(key);
+    }
+
+    /// What an agent needed is done.
+    fn dealt_with(&self, key: &Key, notice: Uuid) {
+        self.activity();
+        // The next one moves under the pointer: a double click is not for it.
+        let now = Instant::now();
+        let before = self.dealt.replace(Some(now));
+        if before.is_some_and(|before| now.duration_since(before) < SETTLE) {
+            return;
+        }
+        self.attention.borrow_mut().saw(key, notice, true);
+        self.refresh();
     }
 
     /// Show a session and bring the window to the front.
@@ -1245,8 +1309,15 @@ impl App {
     fn activity(&self) {
         let away = self.state.borrow_mut().attended.activity(Instant::now());
         if away {
-            self.attend(&self.hosts.snapshot());
+            self.front_changed();
         }
+    }
+
+    /// What is in front of the person changed, or they are back: no Host says anything about that.
+    fn front_changed(&self) {
+        let hosts = self.hosts.snapshot();
+        self.attend(&hosts);
+        self.announce(&hosts);
     }
 
     fn show(&self, view: i32) {
@@ -2792,7 +2863,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         computer_rows: Rc::default(),
         interrupt_rows: Rc::default(),
         attention: RefCell::new(Attention::new(root)),
-        notices: Notices::new(Arc::new(|key| post(move |app| app.come_to(key)))),
+        notices: Notices::new(Arc::new(|key| post(move |app| app.follow_notice(key)))),
         surroundings: RefCell::new(Surroundings::new()),
         away: RefCell::default(),
         pasting: RefCell::default(),
@@ -2801,6 +2872,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
         settled: Cell::default(),
         saving: Cell::default(),
         settling: Cell::default(),
+        dealt: Cell::default(),
         state: RefCell::new(State {
             wanted,
             choose: true,
@@ -2968,6 +3040,11 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
             app.open_access((host.to_string(), id));
         }
     });
+    on!(on_dealt_with, |app, host, id, notice| {
+        if let (Ok(id), Ok(notice)) = (Uuid::parse_str(&id), Uuid::parse_str(&notice)) {
+            app.dealt_with(&(host.to_string(), id), notice);
+        }
+    });
     on!(on_open_search, |app| app.open_search());
     on!(on_close_search, |app| app.close_search());
     on!(on_search_changed, |app| app.search_changed());
@@ -3127,6 +3204,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_choose_default_agent, |app, id| app.choose_agent(&id));
     on!(on_choose_default_shell, |app, at| app.choose_shell(at));
     on!(on_flip_notifies, |app| app.flip_notifies());
+    on!(on_flip_agent_words, |app| app.flip_agent_words());
     on!(on_explain_update, |app, host| app.explain_update(&host));
     let weak = Rc::downgrade(&app);
     ui.on_update_asks(move |host| {
@@ -3139,7 +3217,7 @@ pub fn run(root: &Path) -> Result<Option<PathBuf>> {
     on!(on_zoom, |app, by| app.zoom(by));
     on!(on_paste_wanted, |app| app.begin_paste());
     on!(on_paste_other, |app| app.other_image());
-    on!(on_attend, |app| app.attend(&app.hosts.snapshot()));
+    on!(on_attend, |app| app.front_changed());
     on!(on_paste, |app, text| app.deliver_window(text.into()));
     on!(on_decide_paste, |app, paste| app.decide_paste(paste));
     on!(on_selection, |app, start, end| {

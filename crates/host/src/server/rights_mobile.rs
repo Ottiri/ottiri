@@ -35,6 +35,7 @@ use ottiri_protocol::agent_control::{
     RequestedRight, RightRequest, RightsChange, TerminalRef, TerminalRights, SENDER_LINE_OTHER,
 };
 use ottiri_protocol::msg::{ChatEntry, ChatItem, LastLine, TerminalInfo};
+use ottiri_protocol::notice::{Notice, NoticeSession};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -217,9 +218,34 @@ impl Shown {
         if let Some(l) = i.last_line.as_mut() {
             self.last_line(l);
         }
+        i.notices.iter_mut().for_each(|it| self.notice(it));
+        if let Some(w) = i.waits_for.as_mut() {
+            self.session(&mut w.who);
+        }
         // An automatic title is a session's first prompt: it may begin with a sender line.
         if let Some(Value::String(t)) = i.meta.get_mut("title") {
             self.text(t);
+        }
+    }
+
+    /// A notice as a Mobile is shown it, in the list and in a push.
+    pub fn notice(&self, n: &mut Notice) {
+        for it in [n.belongs_to.as_mut(), n.who.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            self.session(it);
+        }
+    }
+
+    /// One on another Host has no name when that Host says that a Mobile does not see it.
+    fn session(&self, s: &mut NoticeSession) {
+        let here = s.terminal.as_ref().filter(|it| it.is_local());
+        if here.is_some_and(|it| !self.terminal(it)) {
+            *s = NoticeSession::default();
+        }
+        if let Some(name) = &mut s.name {
+            self.text(name);
         }
     }
 

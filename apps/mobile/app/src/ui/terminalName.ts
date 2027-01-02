@@ -26,11 +26,20 @@ export function agentAndRole(t: Terminal, between = ' · '): string {
 
 /** The status a row shows. */
 export function statusLabel(t: Terminal): string {
+  if (t.notices?.some((n) => n.kind === 'stopped' && !n.seen)) {
+    return strings.overview.state.stopped;
+  }
   if (t.exitCode !== undefined && t.exitCode !== null) {
     return strings.inbox.exited(t.exitCode);
   }
   if (t.prompt && t.agentStatus !== 'ended') {
     return strings.agent['needs-you'];
+  }
+  if (t.agentStatus !== 'needs-you' && t.notices?.some((n) => n.kind === 'needed')) {
+    return strings.overview.state.needsYou;
+  }
+  if (t.agentStatus === 'finished' && t.waitsFor) {
+    return t.waitsFor;
   }
   return withBackground(t, t.agentStatus ? strings.agent[t.agentStatus] : strings.agent.none);
 }

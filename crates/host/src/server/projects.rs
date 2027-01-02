@@ -296,6 +296,17 @@ impl Store {
         state.role(&info.spec.cwd, &info.meta, place.as_ref(), t.id)
     }
 
+    /// [`Self::role`] as far as it is known without a look at the disk.
+    pub fn role_known(&self, t: &Terminal) -> Option<Role> {
+        let (spec, meta) = t.record();
+        let state = self.lock();
+        let place = match Started::of(&meta, &spec.cwd) {
+            Some(started) => started.place,
+            None => state.places.get(&spec.cwd).cloned().flatten(),
+        };
+        state.role(&spec.cwd, &meta, place.as_ref(), t.id)
+    }
+
     /// A person gave `t` the role of the project manager, or another one or none.
     pub fn set_manager(&self, d: &Daemon, t: &Terminal, on: bool) -> Result<(), String> {
         let Some((id, _)) = self.of(t) else {

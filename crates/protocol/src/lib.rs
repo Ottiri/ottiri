@@ -15,6 +15,8 @@ pub mod launch;
 pub mod link;
 pub mod msg;
 pub mod negotiate;
+pub mod notice;
+pub mod notice_text;
 pub mod peer;
 pub mod projects;
 #[cfg(feature = "ring")]
@@ -78,6 +80,7 @@ pub const CAPABILITIES: &[&str] = &[
     cap::ROLES,
     cap::MANAGER,
     cap::AGENT_PI,
+    cap::NOTICE,
 ];
 
 /// The names in [`CAPABILITIES`], so peers gate on a constant instead of a string literal.
@@ -227,6 +230,16 @@ pub mod cap {
     /// Listed in a Mobile's hello: the app reads the push status `asks-access`, so its
     /// `push.register` may turn on `triggers.asksAccess`. Never in a Daemon's hello.
     pub const PUSH_ASKS_ACCESS: &str = "push.asks-access";
+    /// The Host decides what the user is told ([`crate::notice`]): `TerminalInfo.notices` and
+    /// `TerminalInfo.waitsFor`, and `notice.seen`, for a Desktop and a Mobile. Without it a device
+    /// decides from the Agent Status.
+    pub const NOTICE: &str = "notice";
+    /// Listed in a Mobile's hello: the app reads `notice`, `others` and `seen` in a push, and the
+    /// push statuses `stopped` and `note`. Never in a Daemon's hello.
+    pub const PUSH_NOTICE: &str = "push.notice";
+    /// Listed in a Mobile's hello: a push with the status `seen` removes notifications there and
+    /// shows none. Never in a Daemon's hello.
+    pub const PUSH_SEEN: &str = "push.seen";
     /// Listed in the hello of an agent-surface client (`ottirid mcp`), never
     /// in a Daemon's: the connection carries `agent.op` only, and is sent nothing else.
     pub const AGENT_SURFACE: &str = "agent.surface";

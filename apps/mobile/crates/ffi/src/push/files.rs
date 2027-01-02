@@ -52,6 +52,8 @@ pub struct Texts {
     pub body: String,
     pub body_with_title: String,
     pub more_need_you: String,
+    #[serde(default = "default_more")]
+    pub more: String,
     pub public_title: String,
     pub public_body: String,
     pub dropped: String,
@@ -71,6 +73,10 @@ pub struct Texts {
 pub const DEFAULT_ASKS_ACCESS: &str = "{agent} asks for access";
 /// Its Android channel's name when the snapshot has none.
 pub const DEFAULT_CHANNEL_ASKS_ACCESS: &str = "Access requests";
+
+fn default_more() -> String {
+    "{count} more on {host}".into()
+}
 
 fn default_asks_access() -> String {
     DEFAULT_ASKS_ACCESS.into()
@@ -115,6 +121,9 @@ pub struct PushFile {
     pub texts: Option<Texts>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lost: bool,
+    /// The user does not want to see what agents write in a notification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_words: bool,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
@@ -146,6 +155,9 @@ pub struct TapEntry {
     /// in a table written before it was kept (the Chat View).
     #[serde(default)]
     pub status: String,
+    /// What it told: a tap says that the user saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +407,7 @@ mod tests {
             daemons: vec![],
             texts: None,
             lost: false,
+            hide_words: false,
             other: Default::default(),
         }
     }

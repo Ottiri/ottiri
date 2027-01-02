@@ -624,7 +624,8 @@ fn live_shell_terminal_is_never_shown() {
 #[test]
 fn completion_attention_raw_observation_is_not_replaced_and_controls_do_not_handle() {
     use ottiri_protocol::msg::AgentStatus;
-    let w = World::new();
+    // A Host before the notices: with them, the open session says that it was seen.
+    let w = World::with_daemon(|c| c.hide_capabilities = vec!["notice".into()]);
     let cwd = live_project(&w, "attention");
     let (mut d, id) = desktop_at_100x30(&w, &cwd);
     let (phone, host) = connected(&w, &id);

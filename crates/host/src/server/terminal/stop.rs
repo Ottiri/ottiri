@@ -136,6 +136,7 @@ impl Terminal {
         write: &mut WriteNow<'_>,
     ) -> Result<std::io::Result<usize>, String> {
         self.reply_life()?;
+        let managed = self.managed().is_some();
         let g = self.screen.lock().unwrap();
         let p = self.prompt.lock().unwrap();
         let mut c = self.status.lock().unwrap();
@@ -152,8 +153,9 @@ impl Terminal {
         if !matches!(r, Ok(n) if n > 0) {
             return Ok(r);
         }
+        self.user_stops();
         let changed = c.tracker.on_input(b"\x1b");
-        let changed = c.stamp(changed, now_ms()).then(|| c.listed());
+        let changed = self.stamped(d, &mut c, changed, How::Stopped, managed);
         drop(c);
         drop(p);
         drop(g);
@@ -220,7 +222,7 @@ impl Terminal {
                 return;
             }
             let changed = c.tracker.on_resumed();
-            let changed = c.stamp(changed, now_ms()).then(|| c.listed());
+            let changed = self.stamped(d, &mut c, changed, How::Seen, false);
             drop((c, p, g));
             *watch = None;
             drop(watch);

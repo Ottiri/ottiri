@@ -284,6 +284,7 @@ impl Env {
                 AgentOp::Send {
                     target: TerminalArg::new(to.id.to_string()),
                     text: text.into(),
+                    letter: None,
                 },
             )
             .unwrap();
@@ -335,6 +336,7 @@ impl Env {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
             .unwrap();
     }
@@ -609,6 +611,7 @@ fn a_message_not_typed_is_never_attributed() {
                 op: AgentOp::Send {
                     target: TerminalArg::new(b2.to_string()),
                     text: "returned".into(),
+                    letter: None,
                 },
             })
         });
@@ -639,6 +642,7 @@ fn a_message_not_typed_is_never_attributed() {
             op: AgentOp::Send {
                 target: TerminalArg::new(b2.to_string()),
                 text: "fenced".into(),
+                letter: None,
             },
         })
     });

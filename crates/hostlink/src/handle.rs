@@ -2014,6 +2014,22 @@ impl HostHandle {
         );
     }
 
+    /// `notice.seen`: the user saw notice `notice` of `terminal`; `done`: what it needed is dealt
+    /// with. It can be said again, and late.
+    pub fn notice_seen(&self, terminal: Uuid, notice: Uuid, done: bool, w: Waiter) {
+        self.gated(
+            ClientMsg::NoticeSeen {
+                terminal,
+                notice,
+                done,
+            },
+            &[ottiri_protocol::cap::NOTICE],
+            "this Daemon does not keep notices",
+            None,
+            w,
+        );
+    }
+
     /// Stop the turn of the agent in `terminal` whose working status is stamped `status_at_ms`.
     /// The Daemon refuses when the agent is not at that any more.
     pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
@@ -2709,6 +2725,8 @@ pub(crate) mod tests {
 
     pub fn info(t: Uuid) -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             completion_attention: None,
             terminal: t,

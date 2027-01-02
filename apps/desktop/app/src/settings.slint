@@ -87,6 +87,7 @@ export component SettingsDialog inherits Dialog {
     in property <[string]> shells;
     in property <int> shell;
     in property <bool> notify;
+    in property <bool> agent-words;
     // This window's own build.
     in property <string> version;
     in property <[ComputerRow]> computers;
@@ -114,6 +115,7 @@ export component SettingsDialog inherits Dialog {
     callback choose-agent(string);
     callback choose-shell(int);
     callback flip-notify();
+    callback flip-agent-words();
     callback explain-update(string);
     // An empty name: every computer that is offered. Whether it asks first.
     callback update-asks(string) -> bool;
@@ -254,6 +256,7 @@ export component SettingsDialog inherits Dialog {
                 }
                 Rectangle { height: 1px; background: Theme.line; }
                 Check { text: "Notifications"; detail: "When a session you are not looking at finishes or needs you"; checked: root.notify; controlled: true; flipped => { root.flip-notify(); } }
+                Check { text: "Messages from agents"; detail: "Show what an agent wrote for you"; checked: root.agent-words; enabled: root.notify; controlled: true; flipped => { root.flip-agent-words(); } }
                 Rectangle { height: 1px; background: Theme.line; }
                 Note { text: "Ottiri " + root.version; }
             }

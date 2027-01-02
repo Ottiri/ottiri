@@ -3,6 +3,7 @@
 use super::super::outbox::Outbox;
 use super::super::property_kit::{agent, bench, few, id, list, record, shell, ROOT};
 use super::super::terminal::{ended, UNRESOLVED_EXIT};
+use super::super::OPTIONAL_FIELDS_BYTES;
 use super::*;
 use crate::server::TestHook;
 use ottiri_core::terminal::state::{Leader, PersistedTerminal};
@@ -90,8 +91,8 @@ proptest! {
     fn the_list_of_terminals_can_always_be_sent(
         steps in prop::collection::vec((0usize..4, 0usize..60_000), 1..16),
     ) {
-        const ONE: usize = 40_000;
-        const ALL: usize = 90_000;
+        const ONE: usize = 20_000 + OPTIONAL_FIELDS_BYTES;
+        const ALL: usize = 65_000 + 4 * OPTIONAL_FIELDS_BYTES;
         let mut b = bench();
         b.cfg().max_terminal_bytes = ONE;
         b.cfg().max_list_bytes = ALL;

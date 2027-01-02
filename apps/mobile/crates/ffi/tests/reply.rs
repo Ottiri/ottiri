@@ -706,6 +706,7 @@ fn a_message_left_in_the_input_is_told_to_a_conversation_opened_later() {
     let sent = user(AgentOp::Send {
         target: target.clone(),
         text: "deploy it".into(),
+        letter: None,
     })
     .expect("send");
     let reply = sent["reply"].as_str().unwrap().to_string();
@@ -1447,7 +1448,7 @@ fn completion_attention_send_and_photo_keep_observation_through_queued_await() {
         let has_photo = photo.is_some();
         let hold = Arc::new(Mutex::new(()));
         let h2 = hold.clone();
-        let mut e = env_with_phone(&[], move |c| c.channel_hold = Some(h2));
+        let mut e = env_with_phone(&["notice"], move |c| c.channel_hold = Some(h2));
         let t = e.open("claude", "web");
         let finish = |e: &mut Env| {
             e.status(&t, AgentStatus::Working);

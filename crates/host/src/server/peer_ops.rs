@@ -48,6 +48,7 @@ fn reads(op: &AgentOp) -> bool {
             | AgentOp::Rights { .. }
             | AgentOp::Read { .. }
             | AgentOp::Wait { .. }
+            | AgentOp::Receipts { .. }
             | AgentOp::Whoami
     )
 }
@@ -63,11 +64,24 @@ pub(crate) fn serve_peer(
     gate: &Arc<PeerGate>,
     target: &mut String,
 ) -> Result<Value, AgentError> {
+    let mut op = op;
+    if !super::conn::offered(&d.cfg, ottiri_protocol::cap::NOTICE) {
+        // As an older Host.
+        match &mut op {
+            AgentOp::Send { letter, .. } | AgentOp::OpenOn { letter, .. } => *letter = None,
+            AgentOp::Receipts { .. } => {
+                return Err(err(ErrorCode::BadRequest, "invalid peer.op: bad fields"))
+            }
+            _ => {}
+        }
+    }
     let Some(pc) = caller else {
         // The user on the other Host: nothing of this Host's is theirs to use from there.
         return match op {
             AgentOp::Terminals => to_value(TerminalList::default()),
             AgentOp::Projects => to_value(ProjectList::default()),
+            // The other Host itself asks (`ottiri_protocol::notice`).
+            AgentOp::Receipts { letters } => to_value(super::letters_away::receipts(d, letters)),
             _ => Err(err(
                 ErrorCode::PersonOnly,
                 format!(

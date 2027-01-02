@@ -20,6 +20,8 @@ export function TerminalTitle({ children }: { children: string }) {
  */
 export function TerminalHeader({ terminal: t, host, children }: { terminal: Terminal; host: string; children?: ReactNode }) {
   const { palette } = useAppearance();
+  // Opening it is seeing it: here it stays said as long as the reason is shown below.
+  const stopped = t.notices?.some((n) => n.kind === 'stopped');
   return (
     // Not one accessible block: a child such as the skip-permissions badge must stay its own element.
     <View testID="terminal-header" style={[styles.header, { borderBottomColor: palette.border }]}>
@@ -28,8 +30,8 @@ export function TerminalHeader({ terminal: t, host, children }: { terminal: Term
       </Text>
       <View style={styles.statusRow}>
         {/* Already read in the line above's label. */}
-        <Text testID="terminal-header-status" accessible={false} style={[styles.status, { color: groupColors(palette)[groupOf(t)] }]}>
-          {statusLabel(t)}
+        <Text testID="terminal-header-status" accessible={false} style={[styles.status, { color: groupColors(palette)[stopped ? 'stopped' : groupOf(t)] }]}>
+          {stopped ? strings.overview.state.stopped : statusLabel(t)}
         </Text>
         {t.persistent ? (
           <View testID="terminal-header-persistent" style={styles.persistent}>

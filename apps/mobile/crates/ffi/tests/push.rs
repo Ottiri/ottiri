@@ -8,10 +8,12 @@ use common::*;
 use ottiri_ffi::push::files::{PushDir, PUSH_FILE, SEEN_FILE};
 use ottiri_ffi::push::open::{open_notification, Outcome};
 use ottiri_ffi::{FfiError, HostView, PushHostState, PushTexts, RingSnapshot};
-use ottiri_protocol::msg::AgentStatus;
+use ottiri_protocol::msg::{AgentStatus, ClientMsg};
 use ottiri_protocol::ring::relay::fake_gateway::{FakeGateway, Reply};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 /// How long "no push" is waited for.
 const QUIET: Duration = Duration::from_millis(1500);
@@ -23,6 +25,7 @@ fn texts() -> PushTexts {
         body: "{project}".into(),
         body_with_title: "{project} · {title}".into(),
         more_need_you: "{count} agents need you on {host}".into(),
+        more: "{count} more on {host}".into(),
         public_title: "Ottiri".into(),
         public_body: "Open the app to check for updates.".into(),
         dropped: "Couldn't show the notification details.".into(),
@@ -190,9 +193,9 @@ fn registers_on_every_session_and_push_opens() {
     }
     match open_on(&phone, &sealed) {
         Outcome::Show(v) => {
-            assert_eq!(v.title, "Claude Code needs you");
+            assert_eq!(v.title, format!("{title} needs your input"));
             assert_eq!(v.subtitle, the_host(&phone.rec.last().unwrap()).member.name);
-            assert_eq!(v.body, format!("{project} · {title}"));
+            assert_eq!(v.body, project);
             assert_eq!(v.thread_id, r["collapseId"].as_str().unwrap());
         }
         o => panic!("{o:?}"),
@@ -940,7 +943,7 @@ fn an_access_request_pushes_asks_access() {
             assert_eq!(v.status, "asks-access");
             assert_eq!(v.channel, "asks-access");
             assert_eq!(v.channel_name, "Access requests");
-            assert_eq!(v.title, "Claude Code asks for access");
+            assert_eq!(v.title, "Fix the login asks for access");
             let tap = phone
                 .h
                 .take_push_tap(v.tap.expect("a tap"))
@@ -1001,4 +1004,69 @@ fn access_only_triggers_survive_a_restart() {
             asks_access: true,
         }
     );
+}
+
+/// What the Host tells the user reaches the phone with the same words and sound. What was seen
+/// elsewhere goes, and what is left is shown without a sound.
+#[test]
+fn a_notice_opens_as_the_host_sealed_it() {
+    let gw = FakeGateway::start();
+    let w = world(&gw, |c| c.test_notices = true);
+    let phone = registered(&w, "opb1.phone-one");
+    let (mut d, first, _) = agent_titled(&w, "web", "Import");
+    let (_other, second, _) = agent_titled(&w, "api", "Tester");
+    let (one, two, three) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut pushes = 0;
+    let mut next = || {
+        pushes += 1;
+        open_on(&phone, &sealed_of(&gw.wait_requests(pushes, T)[pushes - 1]))
+    };
+    let tell = |d: &mut Desk, terminal: &str, notice: serde_json::Value| {
+        let params = json!({"terminal": terminal, "notices": [notice]});
+        let method = "test_notices".into();
+        d.request(&ClientMsg::Call { method, params }).unwrap();
+    };
+    let seen = |d: &mut Desk, terminal: &str, notice: Uuid| {
+        let terminal = terminal.parse().unwrap();
+        let done = false;
+        d.request(&ClientMsg::NoticeSeen {
+            terminal,
+            notice,
+            done,
+        })
+        .unwrap();
+    };
+    let shows = |o: Outcome, title: &str, words: &str, silent: bool, notice: Uuid| match o {
+        Outcome::Show(v) => {
+            assert_eq!((v.title.as_str(), v.silent), (title, silent));
+            assert!(v.body.starts_with(words), "{}", v.body);
+            assert_eq!(v.notice, Some(notice.to_string()));
+        }
+        o => panic!("{o:?}"),
+    };
+    tell(
+        &mut d,
+        &first,
+        json!({"id": one, "kind": "finished", "at": 1, "text": "It works."}),
+    );
+    shows(next(), "Import", "It works.", false, one);
+    tell(
+        &mut d,
+        &second,
+        json!({"id": two, "kind": "needed", "at": 2, "text": "Accept it."}),
+    );
+    shows(next(), "Tester needs you", "Accept it.", false, two);
+    seen(&mut d, &second, two);
+    shows(next(), "Import", "It works.", true, one);
+    seen(&mut d, &first, one);
+    match next() {
+        Outcome::Seen(gone) => assert!(gone.notices.contains(&one.to_string()), "{gone:?}"),
+        o => panic!("{o:?}"),
+    }
+    tell(
+        &mut d,
+        &first,
+        json!({"id": three, "kind": "no-news", "at": 3}),
+    );
+    shows(next(), "Import: no news for 30 minutes", "", true, three);
 }

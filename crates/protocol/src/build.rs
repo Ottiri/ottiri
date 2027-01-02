@@ -35,6 +35,30 @@ fn prefix_at(bytes: &[u8]) -> bool {
             .all(|(b, p)| b.wrapping_add(1) == p)
 }
 
+/// How far the search for the prefix goes on when the last byte it looked at is the index: to where
+/// that byte comes last in the prefix, or past it.
+const SKIPS: [usize; 256] = {
+    let mut skips = [PREFIX_SHIFTED.len(); 256];
+    let mut i = 0;
+    while i + 1 < PREFIX_SHIFTED.len() {
+        skips[(PREFIX_SHIFTED[i] - 1) as usize] = PREFIX_SHIFTED.len() - 1 - i;
+        i += 1;
+    }
+    skips
+};
+
+/// Where the next prefix is, from `at` on. A program has many megabytes, and a debug build reads
+/// each byte slowly: this looks only at every 18th when it can.
+fn find_prefix(bytes: &[u8], mut at: usize) -> Option<usize> {
+    while let Some(last) = bytes.get(at + PREFIX_SHIFTED.len() - 1) {
+        if prefix_at(&bytes[at..]) {
+            return Some(at);
+        }
+        at += SKIPS[*last as usize];
+    }
+    None
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildId {
@@ -124,8 +148,7 @@ pub fn parse_stamp(s: &str) -> Result<Option<BuildId>, String> {
 pub fn scan_stamp(bytes: &[u8]) -> Result<Option<BuildId>, String> {
     let mut found: Option<Option<BuildId>> = None;
     let mut i = 0;
-    while let Some(off) = (i..bytes.len()).position(|j| prefix_at(&bytes[j..])) {
-        let at = i + off;
+    while let Some(at) = find_prefix(bytes, i) {
         match match_at(bytes, at) {
             Some((b, len)) => {
                 match &found {
@@ -261,6 +284,22 @@ mod tests {
             scan_stamp(b"@@OTTIRI-BUILD-V1:85ee920a1b2c+d.3f9a01c2b4e5:5@@"),
             Ok(Some(id("85ee920a1b2c", Some("3f9a01c2b4e5"), 5)))
         );
+    }
+
+    /// A stamp is found wherever it lies, whatever part of a prefix comes before it.
+    #[test]
+    fn scan_finds_a_stamp_after_anything() {
+        let stamp = b"@@OTTIRI-BUILD-V1:85ee920a1b2c:5@@";
+        let found = Ok(Some(id("85ee920a1b2c", None, 5)));
+        for from in 0..18 {
+            for to in from..=18 {
+                for more in 0..20 {
+                    let junk = [&stamp[from..to], &vec![b'x'; more]].concat();
+                    let bytes = [&junk[..], stamp].concat();
+                    assert_eq!(scan_stamp(&bytes), found, "{from}..{to} and {more}");
+                }
+            }
+        }
     }
 
     #[test]

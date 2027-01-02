@@ -164,6 +164,8 @@ pub struct Look {
     pub text_size: f32,
     /// Whether the desktop shows notifications.
     pub notify: bool,
+    /// Whether they say what an agent wrote for the user.
+    pub agent_words: bool,
     /// What the New session dialog offers first. Empty for a shell.
     pub agent: String,
     /// The program that a shell of this computer starts. Empty for the usual one.
@@ -193,6 +195,7 @@ impl Default for Look {
         Self {
             text_size: 14.,
             notify: true,
+            agent_words: true,
             agent: "claude".into(),
             shell: String::new(),
             parameters: BTreeMap::new(),

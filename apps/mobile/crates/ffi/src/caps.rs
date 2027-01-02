@@ -58,6 +58,11 @@ pub(crate) const MOBILE_CAPABILITIES: &[&str] = &[
     cap::ROLES,
     cap::MANAGER,
     cap::AGENT_PI,
+    cap::PUSH_NOTICE,
+    // An iPhone shows a text for each push and cannot take one that just removes. The tests on a
+    // computer stand for Android.
+    #[cfg(not(target_os = "ios"))]
+    cap::PUSH_SEEN,
 ];
 
 /// The Mobile features a Host's Daemon supports, from the capabilities in its `hello`. One
@@ -126,6 +131,9 @@ pub struct HostFeatures {
     /// Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
     /// it a Terminal of Pi has the Terminal View only.
     pub pi: bool,
+    /// The Host says what the user is told about its sessions, and hears what they saw (`notice`).
+    /// Without it the app goes by the Agent Status.
+    pub notices: bool,
 }
 
 impl HostFeatures {
@@ -158,6 +166,7 @@ impl HostFeatures {
             roles: has(cap::ROLES),
             manager: has(cap::MANAGER),
             pi: has(cap::AGENT_PI),
+            notices: has(cap::NOTICE),
         }
     }
 
@@ -178,6 +187,7 @@ impl HostFeatures {
             cap::ROLES => self.roles,
             cap::MANAGER => self.manager,
             cap::AGENT_PI => self.pi,
+            cap::NOTICE => self.notices,
             TERM_SUBMIT => self.reply,
             cap::PROJECT_SESSIONS => self.past_sessions,
             TERM_SUBMIT_FILES => self.photo,
@@ -219,6 +229,8 @@ mod tests {
             let known = ottiri_protocol::CAPABILITIES.contains(c)
                 // A Mobile's own: never in a Daemon's hello.
                 || *c == cap::PUSH_ASKS_ACCESS
+                || *c == cap::PUSH_NOTICE
+                || *c == cap::PUSH_SEEN
                 || *c == TERM_FIRST_MESSAGE
                 || *c == TERM_SUBMIT
                 || *c == TERM_SUBMIT_FILES;
@@ -480,6 +492,10 @@ mod tests {
             }
             // The push status `asks-access` opens and formats (push/open.rs).
             cap::PUSH_ASKS_ACCESS => Consumer::Reads(crate::push::open::formats_asks_access),
+            // The words of a notice in a notification (push/open.rs).
+            cap::PUSH_NOTICE => Consumer::Reads(crate::push::open::formats_a_notice),
+            // The notification that goes (push/open.rs).
+            cap::PUSH_SEEN => Consumer::Reads(crate::push::open::removes_what_was_seen),
             // The pages agents made (artifact.rs).
             cap::ARTIFACT => Consumer::Feature(|f| f.artifacts),
             // Project lists for a new chat.
@@ -510,6 +526,8 @@ mod tests {
 
     fn info() -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             terminal: uuid::Uuid::nil(),
             spec: LaunchSpec {

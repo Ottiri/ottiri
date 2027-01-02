@@ -42,6 +42,7 @@ jest.mock('../ring/context', () => {
   const client = {
     snapshot: () => mockWorld.snapshot,
     markRead: (...a: unknown[]) => mockWorld.read.push(a),
+    noticeSeen: (...a: unknown[]) => mockWorld.read.push(a),
     stopAgent: (_h: string, _t: string, at: number, epoch: number) =>
       new Promise((done, fail) => mockWorld.stops.push({ at, epoch, done, fail })),
   };
@@ -146,17 +147,21 @@ it('Stop has one press under way, and its own answer or its time ends it', async
 
 // Bug: a finished turn stayed unread although its Terminal was on screen, or it was marked as
 // read behind the lock, in the background, or under another screen.
-it('a finished turn is read exactly when it is seen', () => {
-  const at = fc.record({ unread: fc.boolean(), agentStatus: fc.constantFrom('finished' as const, 'working' as const, 'needs-you' as const), statusAtMs: fc.nat(3) });
+it('a finished turn and a notice are read exactly when they are seen', () => {
+  const at = fc.record({ unread: fc.boolean(), told: fc.constantFrom(undefined, false, true), agentStatus: fc.constantFrom('finished' as const, 'working' as const, 'needs-you' as const), statusAtMs: fc.nat(3) });
   fc.assert(
     fc.property(at, fc.boolean(), fc.boolean(), fc.boolean(), fc.constantFrom('active', 'background', 'inactive'), (over, locked, shownLocked, focused, app) => {
       Object.assign(mockWorld, { locked, shownLocked, focused, read: [], snapshot: snap([]) });
       state(app);
-      const t: Terminal = terminal('t', over);
+      const notice = { id: 'n', kind: 'needed' as const, atMs: 1, title: 'Import needs you', below: [] };
+      const t: Terminal = terminal('t', { ...over, notices: over.told === undefined ? [] : [{ ...notice, seen: over.told }] });
       const { rerender, unmount } = renderHook(() => useReadWhileOpen('key-h', 't', t));
       rerender({});
-      const seen = over.unread && over.agentStatus === 'finished' && !locked && !shownLocked && focused && app === 'active';
-      expect(mockWorld.read).toEqual(seen ? [['key-h', 't', over.statusAtMs, undefined]] : []);
+      const open = !locked && !shownLocked && focused && app === 'active';
+      const finished = over.unread && over.agentStatus === 'finished';
+      expect(mockWorld.read).toEqual(
+        open ? [...(finished ? [['key-h', 't', over.statusAtMs, undefined]] : []), ...(over.told === false ? [['key-h', 't', 'n', false]] : [])] : [],
+      );
       unmount();
     }),
     { numRuns: 200 },

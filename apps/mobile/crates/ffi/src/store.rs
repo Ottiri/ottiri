@@ -142,6 +142,9 @@ struct ReadsFile {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     completion_reads: BTreeMap<String, uuid::Uuid>,
+    /// Notices that were seen here and that their Host may not know yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    notices: BTreeMap<String, Vec<crate::notices::Mark>>,
 }
 
 /// `projects.json` and `roles.json`.
@@ -179,6 +182,9 @@ pub struct Prefs {
     /// Push when an agent asks for access (a Link or Control; absent: on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_asks_access: Option<bool>,
+    /// A notification shows what an agent wrote (absent: on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_agent_words: Option<bool>,
     /// The offered Startup Parameters per agent (`claude`, `codex`, `pi`, …), each list in
     /// the order first seen or added. Read leniently: a non-object is empty; an entry that
     /// is not a string, breaks the shared rules or repeats is dropped, never the file.
@@ -469,13 +475,30 @@ impl Store {
             .unwrap_or_default()
     }
 
+    pub fn load_notices(&self) -> crate::notices::Kept {
+        let file = read_opt(&self.dir.join(READS_FILE)).ok().flatten();
+        let file = file.and_then(|b| serde_json::from_slice::<ReadsFile>(&b).ok());
+        let marks = file.filter(|f| f.v == 1).map(|f| f.notices);
+        let marks = marks.into_iter().flatten().filter_map(|(k, marks)| {
+            let (host, terminal) = k.split_once(' ')?;
+            Some(((SignKey::parse(host).ok()?, terminal.to_string()), marks))
+        });
+        crate::notices::Kept(marks.collect())
+    }
+
     pub fn save_reads(
         &self,
         reads: &Reads,
         completion_reads: &CompletionReads,
+        notices: &crate::notices::Kept,
     ) -> Result<(), FfiError> {
         let f = ReadsFile {
             v: 1,
+            notices: notices
+                .0
+                .iter()
+                .map(|((h, t), marks)| (format!("{} {t}", h.to_b64()), marks.clone()))
+                .collect(),
             completion_reads: completion_reads
                 .iter()
                 .map(|((h, t), id)| (format!("{} {t}", h.to_b64()), *id))

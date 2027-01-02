@@ -106,6 +106,8 @@ The harness reads commands from its standard input. The head of `dev_desktop.rs`
 | `v [h]` | Opens a live session for the Terminal View |
 | `y [h] claude` | Shows a permission prompt in that live session |
 | `R [h]` | Opens a session that takes replies and photos |
+| `N H I JSON`, `NS H I K [done]` | With `--notices`: what session `I` of Host `H` tells the user, and that its notice `K` was seen |
+| `E H I SECS` | A person is at the Desktop, in session `I`: a question of another session waits before it is pushed |
 | `d [h]`, `s [h]` | Stops a Host, starts it again |
 | `p` | Makes a new pairing code |
 | `q` | Quits |

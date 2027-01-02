@@ -70,6 +70,8 @@ pub(crate) struct PushSt {
     pub(crate) seal_key: Option<String>,
     /// `(needs_you, finished, asks_access)`.
     pub(crate) triggers: (bool, bool, bool),
+    /// A notification shows what an agent wrote.
+    pub(crate) agent_words: bool,
 }
 
 /// The `daemon` members of a Roster, as the snapshot lists them.
@@ -98,12 +100,14 @@ pub(crate) fn daemons_of(chain: &RosterChain) -> Vec<DaemonEntry> {
 /// What `core` keeps on disk about push, read at open.
 pub(crate) fn load(core_store: &crate::store::Store, dir: &PushDir) -> PushSt {
     let snap = dir.load_push().ok().flatten();
+    let prefs = core_store.load_prefs();
     PushSt {
+        agent_words: prefs.push_agent_words.unwrap_or(true),
         reg: core_store.load_push_reg(),
         seal_key: snap
             .filter(|s| !s.lost)
             .and_then(|s| s.seals.first().map(|x| x.key.clone())),
-        triggers: core_store.load_prefs().push_triggers(),
+        triggers: prefs.push_triggers(),
     }
 }
 
@@ -344,6 +348,7 @@ fn seal_setup(
                     daemons: daemons.clone(),
                     texts,
                     lost: false,
+                    hide_words: false,
                     other: Default::default(),
                 },
                 SealChange::Fresh,
@@ -364,6 +369,7 @@ fn seal_setup(
     if let Some(t) = texts {
         snap.texts = Some(t);
     }
+    snap.hide_words = !core.st().push.agent_words;
     drop(daemons);
     core.hook(crate::ring::Phase::PushPublish);
     // The members are the head's as it is now, under the publication lock the Roster is
@@ -564,6 +570,7 @@ pub(crate) fn state(core: &Core) -> PushStateView {
             finished,
             asks_access,
         },
+        agent_words: st.push.agent_words,
     }
 }
 
@@ -656,12 +663,37 @@ pub(crate) fn set_triggers(
     Ok(())
 }
 
+/// Stores whether a notification shows what an agent wrote (on the operation queue).
+pub(crate) fn set_agent_words(core: &Core, on: bool) -> Result<(), FfiError> {
+    if core.st().chain.is_none() {
+        return Err(FfiError::NotPaired);
+    }
+    let dir = &core.push_dir;
+    let lock = dir.lock(LOCK_TIMEOUT).map_err(lock_err)?;
+    // The opener's first: a switch that shows "off" hides them.
+    if let Ok(Some(mut snap)) = dir.load_push() {
+        snap.hide_words = !on;
+        dir.save_push(&lock, &snap).map_err(FfiError::storage)?;
+    }
+    let mut p = core.store.load_prefs();
+    p.push_agent_words = Some(on);
+    core.store.save_prefs(&p)?;
+    core.st().push.agent_words = on;
+    core.changed();
+    Ok(())
+}
+
 /// Takes the tap behind `handle`, once.
-pub(crate) fn take_tap(core: &Core, handle: &str) -> Option<PushTapView> {
+/// A tap says that the user saw it.
+pub(crate) fn take_tap(core: &Arc<Core>, handle: &str) -> Option<PushTapView> {
     if handle.is_empty() || handle.len() > 64 {
         return None;
     }
-    open::take_tap(&core.push_dir, handle, LOCK_TIMEOUT).map(|e| PushTapView {
+    let e = open::take_tap(&core.push_dir, handle, LOCK_TIMEOUT)?;
+    if let Some(notice) = &e.notice {
+        crate::notices::seen(core, &e.host, &e.terminal, notice, false);
+    }
+    Some(PushTapView {
         host: e.host,
         terminal: e.terminal,
         status: e.status,

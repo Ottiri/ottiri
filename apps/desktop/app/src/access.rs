@@ -944,6 +944,16 @@ pub struct Question {
     pub offers_answers: bool,
 }
 
+impl Question {
+    /// The request that it answers.
+    pub fn request(&self) -> Option<Uuid> {
+        match &self.wish {
+            Wish::Control { request } | Wish::Link { request, .. } => *request,
+            Wish::Answers { .. } => None,
+        }
+    }
+}
+
 /// The question for `wish` as things are now, for the session `key`.
 pub fn question(world: &World, key: &Key, wish: Wish) -> Result<Question, String> {
     if let Some(why) = world.unavailable(key) {

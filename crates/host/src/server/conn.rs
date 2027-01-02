@@ -106,8 +106,7 @@ struct Conn {
     /// in-process one, the pid its transport reported): who [`super::rights_person`] checks.
     peer_pid: Option<u32>,
     /// A Mobile whose hello lists `push.asks-access`: its app reads that push status.
-    reads_asks_access: bool,
-    reads_pi: bool,
+    reads: super::push::Reads,
     /// A Mobile that negotiated `term.rights.mobile` (offered here, listed in its hello):
     /// only then may it change rights.
     rights_mobile: bool,
@@ -381,15 +380,7 @@ pub(crate) fn handle_from(
 
     // Only an app that says it reads `asks-access` may turn it on, in its `push.register`
     //; a hello alone changes no registration.
-    let reads_asks_access = role == Role::Mobile
-        && theirs
-            .capabilities
-            .iter()
-            .any(|c| c == ottiri_protocol::cap::PUSH_ASKS_ACCESS);
-    let reads_pi = theirs
-        .capabilities
-        .iter()
-        .any(|c| c == ottiri_protocol::cap::AGENT_PI);
+    let reads = super::push::Reads::of(&theirs.capabilities);
     let rights_mobile = role == Role::Mobile
         && offered(&d.cfg, ottiri_protocol::cap::TERM_RIGHTS_MOBILE)
         && theirs
@@ -401,8 +392,7 @@ pub(crate) fn handle_from(
         id,
         role,
         peer,
-        reads_asks_access,
-        reads_pi,
+        reads,
         rights_mobile,
         ingress,
         ob: ob.clone(),
@@ -565,10 +555,16 @@ impl Conn {
         if t.is_exited() {
             return Err("terminal has exited".into());
         }
+        if files.is_empty() && super::letters::is_message(&letter.text) {
+            self.d
+                .letters
+                .user_sends(rid, self.d.attribution.print(&letter.text));
+        }
         let state = self
             .d
             .inbox
-            .submit(t.id, t.run, rid, letter, Instant::now())?;
+            .submit(t.id, t.run, rid, letter, Instant::now())
+            .inspect_err(|_| self.d.letters.returned(rid))?;
         self.d.agent_ops.waits.notify();
         accepted(state)
     }
@@ -1203,6 +1199,24 @@ impl Conn {
                 };
                 reply(&self.ob, id, r);
             }
+            ClientMsg::NoticeSeen {
+                terminal,
+                notice,
+                done,
+            } => {
+                // An agent does not say for the user that they saw it. A Mobile has its own way in.
+                let person = {
+                    let reg = d.reg.lock().unwrap();
+                    super::rights_person::check(&reg, self.ingress, self.peer_pid)
+                };
+                let t = person.map_err(|e| e.wire());
+                let t = t.and_then(|()| self.terminal(&terminal));
+                let r = t.map(|t| {
+                    super::notices::seen(&d, t.id, notice, done);
+                    Value::Null
+                });
+                reply(&self.ob, id, r);
+            }
             ClientMsg::TermCommands { terminal } => match self.terminal(&terminal) {
                 Ok(t) if ottiri_core::chat::inbox_agent(&t.spec()).is_some() => {
                     let list = serde_json::to_value(d.inbox.commands(terminal));
@@ -1244,6 +1258,11 @@ impl Conn {
                     // grace after the reply's final state.
                     let (paths, held) = d.drops.reserve(&d.ctx, &files)?;
                     let typing = terminal::Typing::reply(&paths, text.as_deref());
+                    // With a file the agent names another text than this: its hook says which.
+                    let message = text.as_deref().filter(|it| super::letters::is_message(it));
+                    if let Some(text) = message.filter(|_| files.is_empty()) {
+                        d.letters.user_sends(rid, d.attribution.print(text));
+                    }
                     let observed = offered(&d.cfg, ottiri_protocol::cap::TERM_COMPLETION_ATTENTION)
                         .then_some(handled_completion_id)
                         .flatten();
@@ -1260,7 +1279,11 @@ impl Conn {
                 };
                 let mobile = role::sees(Role::Mobile, &t.spec());
                 let ob = self.ob.clone();
-                d.replies.submit(&d, &t, rid, mobile, check, |r| {
+                let letters = d.letters.clone();
+                d.replies.submit(&d, &t, rid, mobile, check, move |r| {
+                    if r.is_err() {
+                        letters.returned(rid);
+                    }
                     let r = r.and_then(|state| {
                         serde_json::to_value(SubmitAccepted { state }).map_err(|e| e.to_string())
                     });
@@ -1298,7 +1321,11 @@ impl Conn {
                 let r = self.reply_queue(&terminal).and_then(|listed| {
                     let state = if listed {
                         let pi = d.inbox.cancel(terminal, rid);
-                        pi.unwrap_or_else(|| d.replies.cancel(terminal, rid))
+                        let state = pi.unwrap_or_else(|| d.replies.cancel(terminal, rid));
+                        if matches!(state, ReplyState::Returned { .. }) {
+                            d.letters.settled(rid, &state);
+                        }
+                        state
                     } else {
                         ReplyState::Unknown
                     };
@@ -1319,6 +1346,7 @@ impl Conn {
                 session_cwd,
                 background,
                 aside,
+                turn,
             } => agent::on_event(
                 &d,
                 &self.ob,
@@ -1335,6 +1363,7 @@ impl Conn {
                     cwd: session_cwd,
                     background,
                     aside,
+                    turn,
                 },
             ),
             // From the `BROWSER` helper of a Terminal on this Host: never over the
@@ -1363,14 +1392,9 @@ impl Conn {
                 triggers,
             } => {
                 let peer = self.peer.as_ref().filter(|_| self.role == Role::Mobile);
-                let r = d.push.register(
-                    peer,
-                    &blob,
-                    &seal_key,
-                    triggers,
-                    self.reads_asks_access,
-                    self.reads_pi,
-                );
+                let r = d
+                    .push
+                    .register(peer, &blob, &seal_key, triggers, self.reads);
                 reply(&self.ob, id, r)
             }
             // Answered by the session-stream worker.
@@ -1629,6 +1653,7 @@ pub(super) fn close_listed(
                 d.replies.closed(terminal);
                 d.inbox.closed(terminal);
                 d.attribution.forget(terminal);
+                super::notices::closed(d, terminal, t.run);
                 close_saved(terminal, r)
             }
         }

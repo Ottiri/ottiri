@@ -30,6 +30,11 @@ export interface OttiriPushModule {
   takeTokenChanged(): boolean;
   /** The opaque handle of a notification tap that has not been taken yet. */
   takeTap(): string | null;
+  /**
+   * Of the notifications of `thread` (a Host), only the one that tells one of `notices` stays:
+   * the others were seen, or are over. One that tells no notice stays too.
+   */
+  keepNotices(thread: string, notices: string[]): void;
   /** Removes this app's delivered notifications and any queued tap. */
   clearDelivered(): void;
   /** Opens the phone's notification settings for this app. */

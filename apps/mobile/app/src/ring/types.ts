@@ -228,6 +228,27 @@ export interface Terminal {
   sessionId?: string;
   /** Its rights (Links, Control, access requests), as its Host shows them; absent: none. */
   rights?: Rights;
+  /** What the user is told about it (a Host with `features.notices`). */
+  notices?: Notice[];
+  /** "Waits for Tester and 1 more": what the user asked for goes on in other sessions. */
+  waitsFor?: string;
+  /** What the agent said about the result already, while it waits. */
+  waitsText?: string;
+}
+
+/** Something the user is told about a session. The Rust core has the texts. */
+export interface Notice {
+  id: string;
+  kind: 'question' | 'access' | 'needed' | 'finished' | 'stopped' | 'no-news' | 'still-going';
+  atMs: number;
+  /** The user saw it, on any device. */
+  seen: boolean;
+  title: string;
+  below: string[];
+  /** What a list says of it on one line: what is missing in the result, and the agent's words, older ones with their time. */
+  text?: string;
+  /** The work is over, but not all of it ended well. */
+  gap?: boolean;
 }
 
 export interface NamedProject {
@@ -300,6 +321,8 @@ export interface HostFeatures {
   push: boolean;
   /** Exact completion tokens; absence in older adapters means unsupported. */
   completionAttention?: boolean;
+  /** The Host says what the user is told, and hears what they saw (`notice`). */
+  notices?: boolean;
   /**
    * Rename a Terminal and restore its automatic name (`term.custom-title.mobile`).
    * Absent or false: an older computer, the actions are not offered.
@@ -380,6 +403,8 @@ export interface Host {
   rightsRevision?: number;
   /** This phone's push registration with the Host (absent: off). */
   push?: PushHostState;
+  /** What its notifications are kept together by. */
+  pushThread?: string;
 }
 
 export interface Snapshot {
@@ -940,6 +965,8 @@ export interface PushSyncState {
   revision: number;
   enrollment?: PushEnrollment;
   triggers: PushTriggers;
+  /** Notifications show what an agent wrote. Absent counts as on. */
+  agentWords?: boolean;
 }
 
 /** The notification templates (strings.push), formatted in Rust when a push opens. */
@@ -949,6 +976,7 @@ export interface PushTexts {
   body: string;
   bodyWithTitle: string;
   moreNeedYou: string;
+  more: string;
   publicTitle: string;
   publicBody: string;
   dropped: string;
@@ -1000,6 +1028,11 @@ export interface RingClient {
    * absent). A newer finish stays unread.
    */
   markRead(hostKey: string, terminalId: string, statusAtMs: number, completionId?: string): void;
+  /**
+   * The user saw this notice; `done`: what the agent needed is dealt with. It counts at once and
+   * goes to the Host now or with the next connection. Never throws.
+   */
+  noticeSeen(hostKey: string, terminalId: string, notice: string, done: boolean): void;
   acknowledgeInput(hostKey: string, terminalId: string, completionId: string, sessionEpoch: number): Promise<void>;
   /**
    * Follows the conversation of an agent Terminal (the Chat View) until close(): its state,
@@ -1276,6 +1309,8 @@ export interface RingClient {
    * registered again. Throws a RingError (`not-paired`, `internal`).
    */
   setPushTriggers(t: PushTriggers): Promise<void>;
+  /** Whether notifications show what an agent wrote. Throws like `setPushTriggers`. */
+  setAgentWords(on: boolean): Promise<void>;
   /**
    * Commits a Push Gateway registration and registers with the Ready Hosts. Throws a
    * RingError: `stale` (`enrollment`) when the Ring, identity or revision moved on since

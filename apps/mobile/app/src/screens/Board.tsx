@@ -25,11 +25,12 @@ export default function Board() {
   const textSize = useTextSizeKey();
   const now = useNow();
   const { refreshControl } = usePull();
-  const { snapshot } = useRing();
+  const { client, snapshot } = useRing();
   const { project, query } = useOverview();
   const { open, canReviewAccess } = useOpenSession();
   const [closed, setClosed] = useState<ReadonlySet<Lane>>(() => new Set());
-  const all = useMemo(() => inboxRows(snapshot), [snapshot]);
+  const agentWords = client.pushState().agentWords !== false;
+  const all = useMemo(() => inboxRows(snapshot, agentWords), [snapshot, agentWords]);
   const lanes = useMemo(() => boardLanes(shownRows(all, { project, query })), [all, project, query]);
   const o = strings.overview;
   const toggle = (lane: Lane) => setClosed((current) => {

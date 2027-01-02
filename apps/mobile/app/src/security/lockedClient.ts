@@ -42,6 +42,11 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
         c.markRead(h, t, at, id);
       }
     },
+    noticeSeen: (h, t, notice, done) => {
+      if (!locked()) {
+        c.noticeSeen(h, t, notice, done);
+      }
+    },
     acknowledgeInput: guard((h, t, id, epoch) => c.acknowledgeInput(h, t, id, epoch)),
     openChat: (h, t, cb) => c.openChat(h, t, cb),
     listProjects: (h, signal) => c.listProjects(h, signal),
@@ -106,6 +111,7 @@ export function lockGuardedClient(c: RingClient, locked: () => boolean): RingCli
     setForeground: (on) => c.setForeground(on),
     pushState: () => c.pushState(),
     setPushTriggers: guard((t) => c.setPushTriggers(t)),
+    setAgentWords: guard((on) => c.setAgentWords(on)),
     setPushEnrollment: guard((e) => c.setPushEnrollment(e)),
     clearPushEnrollment: guard(() => c.clearPushEnrollment()),
     checkDeviceCode: (text) => c.checkDeviceCode(text),

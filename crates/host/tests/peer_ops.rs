@@ -728,6 +728,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         AgentOp::Send {
             target: arg(g.id),
             text: "x".into(),
+            letter: None,
         },
     )
     .unwrap_err();
@@ -741,6 +742,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         AgentOp::Send {
             target: arg(g.id),
             text: "x".into(),
+            letter: None,
         },
     )
     .unwrap_err();
@@ -756,6 +758,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         params,
         first_message: None,
         skip_permissions: skip,
+        letter: None,
     };
     let e = op(&mut p, Some(me), None, open(None, vec![])).unwrap_err();
     assert_eq!(code(&e), "no_right", "{e}");
@@ -808,6 +811,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         AgentOp::Send {
             target: arg(shell),
             text: "x".into(),
+            letter: None,
         },
         AgentOp::Close {
             terminal: arg(shell),
@@ -847,6 +851,7 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
             first_message: None,
             shell: true,
             skip_permissions: None,
+            letter: None,
         },
     )
     .unwrap_err();
@@ -900,16 +905,14 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
     assert_eq!(code(&e), "no_right", "{e}");
     // The sender line: this Host's Roster name for the Peer ("dev"), the name cleaned, the
     // agent only when known.
-    op(
-        &mut p,
-        Some(me),
-        None,
-        AgentOp::Send {
-            target: arg(g.id),
-            text: "hi there".into(),
-        },
-    )
-    .unwrap();
+    let letter = Some(Uuid::new_v4());
+    let hi = AgentOp::Send {
+        target: arg(g.id),
+        text: "hi there".into(),
+        letter,
+    };
+    let sent = op(&mut p, Some(me), None, hi.clone()).unwrap();
+    assert_eq!(sent["letter"], json!(letter));
     let id8 = &me.simple().to_string()[..8];
     assert!(
         g.input_has(&format!(
@@ -919,6 +922,11 @@ fn the_receiving_host_enforces_every_rule_by_itself() {
         "{:?}",
         g.file("input.bin")
     );
+    // The answer was lost: the same letter again is refused and types nothing.
+    let again = op(&mut p, Some(me), None, hi).unwrap_err();
+    assert_eq!(code(&again), "reply_lost", "{again}");
+    let input = g.file("input.bin");
+    assert_eq!(input.matches("hi there").count(), 1, "{input}");
 
     // peer.forget and peer.links reach only this member's records: a Link of another
     // Daemon member's Terminal, given here by a person, stays.
@@ -1151,6 +1159,7 @@ fn a_cut_sessions_queued_message_is_never_typed() {
         AgentOp::Send {
             target: arg(g.id),
             text: "queued text".into(),
+            letter: None,
         },
     )
     .unwrap();
@@ -1556,6 +1565,7 @@ fn answer_prompts_across_hosts() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     })
     .unwrap();
     let prompt = {
@@ -1637,6 +1647,7 @@ fn open_on_a_known_project_succeeds() {
             params: vec![],
             first_message: None,
             skip_permissions: None,
+            letter: None,
         },
     )
     .unwrap();
@@ -1725,6 +1736,7 @@ fn a_queued_message_is_not_typed_after_its_link_is_removed() {
         AgentOp::Send {
             target: arg(g.id),
             text: "queued text".into(),
+            letter: None,
         },
     )
     .unwrap();
@@ -1771,6 +1783,7 @@ fn a_project_reaches_across_hosts_by_the_switch_of_the_target() {
     let send = |t: Uuid| AgentOp::Send {
         target: arg(t),
         text: "queued text".into(),
+        letter: None,
     };
     let none = [None, Some("one"), Some("two"), Some("old"), Some("")];
     let mut set = |list: &Projects| {
@@ -1880,6 +1893,7 @@ fn a_project_manager_works_on_another_computer() {
         in_project: None,
         role: Some("Programmer".into()),
         chosen: None,
+        letter: None,
     };
     // The other computer was told that it is somebody else, or one of its own with this name.
     set(&mut desk_b, &mut desk_a, Some(name(pm.id, &t.kb)), false);
@@ -1919,6 +1933,7 @@ fn a_project_manager_works_on_another_computer() {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         })
         .unwrap();
     };

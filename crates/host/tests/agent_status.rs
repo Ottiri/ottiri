@@ -14,8 +14,11 @@ use common::*;
 use ottiri_core::agent_status::{posix_quote, AgentStatus};
 use ottiri_core::claude::encode_project_name;
 use ottiri_core::launch::LaunchSpec;
+use ottiri_core::letters::Limits;
 use ottiri_host::server::{Role, ServerHandle, TestHook, TestPoint};
-use ottiri_protocol::msg::{ClientMsg, LastLine, Speaker, TerminalInfo};
+use ottiri_protocol::agent_control::{AgentOp, CallerClaim};
+use ottiri_protocol::msg::{ClientMsg, Hello, LastLine, Speaker, TerminalInfo};
+use ottiri_protocol::notice::{Notice, NoticeKind, NoticeWhy, NotifyKind};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -322,7 +325,13 @@ fn pi_lifecycle_status_viewers_initial_idle_restore_and_run_fencing() {
     e.run("printf 'Working...\\033]9;Approval requested\\007'");
     e.type_in(t, "hello\r");
     assert_eq!(e.now(t), None);
-    pi_event(&e, "needs-you", 1);
+    // A dialog of an extension at the start needs the user, and nothing is finished after it.
+    pi_event(&e, "needs-you", 0);
+    e.wait(t, Some(NeedsYou));
+    assert_eq!(e.notices(t, 1)[0].kind, NoticeKind::Question);
+    pi_event(&e, "finished", 0);
+    e.wait(t, None);
+    assert_eq!(e.notices(t, 0), []);
     pi_event(&e, "working", 0);
     let working = e.wait(t, Some(Working));
     assert!(working.status_at_ms.is_some());
@@ -459,7 +468,7 @@ fn claude_hook_settings_match_the_verified_shape() {
 fn claude_turn_ending_on_an_api_error_is_finished() {
     let mut e = env();
     let t = e.open("claude", Some(SID));
-    e.claude_hook_in("UserPromptSubmit", SID);
+    e.claude_reads("16a32105-b350-43f2-ada4-0e11386643c3", "Import the data.");
     e.wait(t, Some(Working));
     // The hook input as 2.1.337 sent it (paths shortened).
     let input = serde_json::json!({"session_id": SID, "cwd": e.cwd,
@@ -477,8 +486,51 @@ fn claude_turn_ending_on_an_api_error_is_finished() {
         posix_quote(&input.to_string())
     ));
     e.wait(t, Some(Finished));
+    // The user hears that it stopped, not that it is done.
+    let told = e.notices(t, 1);
+    assert_eq!(told[0].kind, NoticeKind::Stopped);
+    assert_eq!(told[0].why, Some(NoticeWhy::Failed));
     e.claude_hook_in("UserPromptSubmit", SID);
     e.wait(t, Some(Working));
+}
+
+/// Work that gives no sign of life is told once as "no news", and work that does not end once as
+/// "still going". A conversation that gets longer is a sign of life, also without a hook.
+#[test]
+fn long_work_is_told_once() {
+    for grows in [false, true] {
+        let mut e = env_with(|c| {
+            c.slow = Limits {
+                silent: 3_000,
+                offline: 3_000,
+                long: 9_000,
+            }
+        });
+        let t = e.open("claude", Some(SID));
+        claude_history(&e.h, &e.cwd, SID);
+        e.claude_reads("16a32105-b350-43f2-ada4-0e11386643c3", "Import the data.");
+        e.wait(t, Some(Working));
+        let end = Instant::now() + Duration::from_secs(13);
+        while Instant::now() < end {
+            if grows {
+                claude_history(&e.h, &e.cwd, SID);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let told = e.notices(t, 1);
+        let (kind, why) = match grows {
+            true => (NoticeKind::StillGoing, None),
+            false => (NoticeKind::NoNews, Some(NoticeWhy::Silent)),
+        };
+        assert_eq!((told[0].kind, told[0].why), (kind, why));
+        e.claude_hook("Stop");
+        e.wait(t, Some(Finished));
+        let end = Instant::now() + T;
+        while e.notices(t, 1)[0].kind != NoticeKind::Finished {
+            assert!(Instant::now() < end, "the true end still comes");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 #[test]
@@ -532,6 +584,149 @@ fn codex_osc9_approval_is_needs_you() {
     e.codex_notify_with(r#"{"type":"agent-turn-complete"}"#);
     e.wait(t, Some(Finished));
     assert_eq!(e.now(t), Some(Finished));
+}
+
+/// Only Esc, ^C, a Stop or an answer is the user's own end of a turn. Whatever they type beside that, one
+/// that breaks has stopped, and they are told.
+#[test]
+fn a_turn_of_codex_that_breaks_has_stopped() {
+    use ottiri_protocol::notice::{NoticeKind, NoticeWhy};
+    let mut e = env();
+    let t = e.open("codex", None);
+    let says = |e: &Env, states: &[&str]| {
+        let says = |state: &&str| match *state {
+            "asks" => r"\033]9;Approval requested: ls\007".to_string(),
+            state => format!(r"\033]7501;state={state}:app=codex\033\\"),
+        };
+        let all: String = states.iter().map(says).collect();
+        e.run(&format!("printf '{all}'"));
+    };
+    let works: &[&str] = &["working"];
+    for (begins, key, ends, told) in [
+        (works, "\x1b", &["error"][..], true),
+        (works, "a", &["idle"], true),
+        (works, "\x1b", &["idle"], false),
+        // A yes to its question ends nothing, and a no does, also when Codex is as fast as the key.
+        (&["working", "asks"], "y", &["idle"], true),
+        (&["working", "asks"], "n", &["idle"], false),
+        (&["working", "asks"], "n", &["working", "idle"], false),
+        // All of the turn in one moment.
+        (&[], "", &["working", "error"], true),
+    ] {
+        if !begins.is_empty() {
+            says(&e, begins);
+            let asks = begins.contains(&"asks");
+            e.wait(t, Some(if asks { NeedsYou } else { Working }));
+        }
+        if !key.is_empty() {
+            e.type_in(t, key);
+        }
+        says(&e, ends);
+        e.wait(t, Some(Finished));
+        let stopped = || {
+            let all = e.info(t).notices;
+            let why = |it: &ottiri_protocol::notice::Notice| (it.kind, it.why);
+            all.iter().map(why).collect::<Vec<_>>()
+        };
+        let wanted = [(NoticeKind::Stopped, Some(NoticeWhy::Failed))];
+        let deadline = Instant::now() + if told { T } else { Duration::from_secs(3) };
+        while stopped() != wanted && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            stopped() == wanted,
+            told,
+            "{ends:?} after {key:?}: {:?}",
+            stopped()
+        );
+    }
+}
+
+/// Only its `notify` says which messages a turn of Codex has read. The answer to what it needed, which
+/// came while it worked, is over with that turn, whether the report comes before the end on the screen or
+/// long after it, and whether the Host typed the answer or the user.
+#[test]
+fn what_codex_read_during_its_turn_is_over_with_it() {
+    for (late, typed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut e = env();
+        let t = e.open("codex", None);
+        let caller = e.claim(t);
+        e.c.attach(t);
+        e.c.send(
+            &ClientMsg::TermResize {
+                terminal: t,
+                cols: 100,
+                rows: 30,
+            },
+            None,
+        );
+        // Its input box is there and takes a paste.
+        let screen = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/prompts/codex-composer-idle.raw");
+        e.run(&format!(
+            r"stty -icanon -echo </dev/tty; cat '{}'; printf '\033[?2004h'",
+            screen.display()
+        ));
+        let says = |e: &Env, state: &str| {
+            e.run(&format!(
+                r"printf '\033]7501;state={state}:app=codex\033\\'"
+            ));
+        };
+        says(&e, "working");
+        e.wait(t, Some(Working));
+        let needs = ClientMsg::AgentOp {
+            caller: Some(caller),
+            op: AgentOp::Notify {
+                kind: NotifyKind::Needed,
+                text: "Plug in the phone.".into(),
+            },
+        };
+        let mut agent = Client::in_process_raw(&e.srv, Role::Desktop);
+        let hello = Hello {
+            protocol: range(1, 1),
+            version: "test".into(),
+            capabilities: vec!["agent.surface".into()],
+            build: None,
+        };
+        agent.send(&ClientMsg::Hello(hello), None);
+        agent.request(&needs).unwrap();
+        let until = |e: &Env, done: &dyn Fn(&[Notice]) -> bool| {
+            let deadline = Instant::now() + T;
+            while !done(&e.info(t).notices) {
+                assert!(Instant::now() < deadline, "late: {late}, typed: {typed}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let needed = |all: &[Notice]| all.iter().any(|it| it.kind == NoticeKind::Needed);
+        until(&e, &needed);
+        if typed {
+            e.type_in(t, "It is plugged in.\r");
+        } else {
+            let sent = e.c.request(&ClientMsg::TermSubmit {
+                terminal: t,
+                text: "It is plugged in.".into(),
+                reply: Uuid::new_v4(),
+                files: Vec::new(),
+                handled_completion_id: None,
+            });
+            sent.unwrap();
+            // The answer is there.
+            until(&e, &|all| !needed(all));
+        }
+        let payload = serde_json::json!({"type": "agent-turn-complete", "thread-id": "x",
+            "turn-id": "1", "input-messages": ["Test it.", "It is plugged in."]});
+        if late {
+            says(&e, "done");
+            e.wait(t, Some(Finished));
+        }
+        e.codex_notify_with(&payload.to_string());
+        if !late {
+            says(&e, "done");
+        }
+        until(&e, &|all| {
+            !needed(all) && all.iter().any(|it| it.kind == NoticeKind::Finished)
+        });
+    }
 }
 
 #[test]
@@ -605,6 +800,7 @@ fn event_for_raw_shell_rejected() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     });
     assert_eq!(r, Err("not an agent terminal".into()));
     // A Terminal's environment names the socket: no --socket needed.
@@ -650,6 +846,7 @@ fn relaunch_resets_status() {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         }),
         Err("stale run".into())
     );
@@ -1276,7 +1473,7 @@ fn a_fallback_title_becomes_the_sessions_title_and_names_stay() {
 fn full_list_with_widest_last_lines_fits_the_queue() {
     use ottiri_protocol::msg::{encode_msg, OpenSpec, ServerMsg, LAST_LINE_MAX_CHARS};
     // Room for a handful of entries, each reserving its optional fields.
-    const LIST: usize = 40_000;
+    const LIST: usize = 120_000;
     let mut e = env_with(|c| {
         c.max_list_bytes = LIST;
         c.conn_total_cap = LIST;
@@ -1490,6 +1687,17 @@ impl Env {
         self.codex_notify_with(&payload.to_string());
     }
 
+    /// What the newest launch, in `t`, names itself with.
+    fn claim(&self, t: Uuid) -> CallerClaim {
+        let env = fs::read_to_string(self.cwd.join("env.log")).unwrap();
+        let key = |l: &str| Some(l.strip_prefix("OTTIRI_TERMINAL_KEY=")?.to_string());
+        CallerClaim {
+            terminal: t,
+            run: self.run_id(),
+            key: env.lines().rev().find_map(key).unwrap(),
+        }
+    }
+
     /// The newest launch's run.
     fn run_id(&self) -> u64 {
         self.terminal_id_env()
@@ -1514,6 +1722,7 @@ impl Env {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         })
     }
 
@@ -1804,7 +2013,7 @@ fn codex_link_survives_relaunch_and_ignores_older_run() {
 /// A link the list budget refuses is not the agent's: the Desktop may still link.
 #[test]
 fn codex_link_refused_by_budget_is_not_the_agents() {
-    const BUDGET: usize = 12_000;
+    const BUDGET: usize = 5000 + ottiri_host::server::OPTIONAL_FIELDS_BYTES;
     let (mut e, links) = env_links_with(|c| c.max_terminal_bytes = BUDGET);
     let t = e.open("codex", None);
     let run = e.run_id();
@@ -1927,6 +2136,7 @@ impl Env {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
             .unwrap();
     }
@@ -2210,6 +2420,28 @@ impl Env {
         self.claude_hook_reads(event, &input);
     }
 
+    /// Claude Code begins turn `id` with what the user typed.
+    fn claude_reads(&self, id: &str, prompt: &str) {
+        let input = serde_json::json!({"session_id": SID, "hook_event_name": "UserPromptSubmit",
+            "cwd": self.cwd, "transcript_path": "/ignored", "prompt_id": id, "prompt": prompt});
+        self.claude_hook_reads("UserPromptSubmit", &input);
+    }
+
+    /// What the user is told about `t`, once these are `n`.
+    fn notices(&self, t: Uuid, n: usize) -> Vec<Notice> {
+        let end = Instant::now() + T;
+        loop {
+            let mut c = Client::connect(&self.srv.socket);
+            let list = c.hello(range(1, 1)).1;
+            let it = list.into_iter().find(|i| i.terminal == t).expect("listed");
+            if it.notices.len() == n {
+                return it.notices;
+            }
+            assert!(Instant::now() < end, "{:?}", it.notices);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Fire the Claude Code hook for `event` with `input` on its stdin.
     fn claude_hook_reads(&self, event: &str, input: &Value) {
         let v = self.claude_settings();
@@ -2221,6 +2453,35 @@ impl Env {
             posix_quote(&input.to_string())
         ));
     }
+}
+
+/// A message that comes in the last moment of a turn gets a turn of its own, which no hook begins
+/// (#102): the hooks and the transcript as Claude Code 2.1.358 wrote them. Its end is an end.
+#[test]
+fn a_turn_that_no_hook_began_has_an_end_of_its_own() {
+    let mut e = env();
+    let t = e.open("claude", Some(SID));
+    let transcript = e.cwd.join("transcript.jsonl");
+    let hook = |e: &Env, event: &str, turn: &str| {
+        let input = serde_json::json!({"session_id": SID, "hook_event_name": event, "cwd": e.cwd,
+            "transcript_path": transcript, "prompt_id": turn, "prompt": "two", "background_tasks": []});
+        e.claude_hook_reads(event, &input);
+    };
+    hook(&e, "UserPromptSubmit", "turn-a");
+    e.wait(t, Some(Working));
+    hook(&e, "UserPromptSubmit", "turn-a");
+    hook(&e, "Stop", "turn-a");
+    let first = e.wait(t, Some(Finished));
+    // The same end, told again.
+    hook(&e, "Stop", "turn-a");
+    let same = e.info(t);
+    assert_eq!(same.status_at_ms, first.status_at_ms);
+    assert_eq!(same.completion_attention, first.completion_attention);
+    hook(&e, "Stop", "turn-b");
+    let second = e.info(t);
+    assert_eq!(second.agent_status, Some(Finished));
+    assert!(second.status_at_ms > first.status_at_ms);
+    assert_ne!(second.completion_attention, first.completion_attention);
 }
 
 /// `/new` inside a Claude Terminal: the next hook names the new session, and the Terminal's

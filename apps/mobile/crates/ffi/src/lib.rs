@@ -24,6 +24,7 @@ mod history;
 mod hosts;
 mod live;
 mod newchat;
+pub mod notices;
 mod offered;
 mod photo;
 mod projects;
@@ -277,6 +278,27 @@ impl RingHandle {
             .enqueue(move |core| push::set_triggers(core, needs_you, finished, asks_access))
             .await
             .map_err(FfiError::internal)?
+    }
+
+    /// Whether a notification shows what an agent wrote ("Messages from agents", on by default).
+    /// Resolves once written. `NotPaired` without a Ring, `Storage` when the write failed.
+    pub async fn set_agent_words(&self, on: bool) -> Result<(), FfiError> {
+        self.core
+            .enqueue(move |core| push::set_agent_words(core, on))
+            .await
+            .map_err(FfiError::internal)?
+    }
+
+    /// The user saw this notice of a session; `done`: what the agent needed is dealt with. It
+    /// counts here at once and goes to the Host now or with the next connection.
+    pub fn notice_seen(
+        &self,
+        host_sign_key: String,
+        terminal_id: String,
+        notice: String,
+        done: bool,
+    ) {
+        notices::seen(&self.core, &host_sign_key, &terminal_id, &notice, done);
     }
 
     /// Commits the Push Gateway's answer: the push blob `blob` (expiring at `expires_at_s`)

@@ -14,7 +14,7 @@ impl Server {
         title: String,
         body: String,
         actions: Vec<String>,
-        _hints: std::collections::HashMap<String, OwnedValue>,
+        hints: std::collections::HashMap<String, OwnedValue>,
         _timeout: i32,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> u32 {
@@ -22,7 +22,7 @@ impl Server {
         state.1 += 1;
         let id = if replaces == 0 { state.1 } else { replaces };
         let call = serde_json::json!({"show": id, "app": app, "title": title, "body": body, "actions": actions,
-            "from": header.sender().map(ToString::to_string)});
+            "silent": hints.contains_key("suppress-sound"), "from": header.sender().map(ToString::to_string)});
         writeln!(state.0, "{call}").unwrap();
         id
     }

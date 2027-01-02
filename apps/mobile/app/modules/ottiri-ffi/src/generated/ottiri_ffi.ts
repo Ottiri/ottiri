@@ -2366,7 +2366,12 @@ export type HostFeatures = {
      * Pi as the other agents (`agent.pi`): its Chat View, a new chat, past sessions. Without
      * it a Terminal of Pi has the Terminal View only.
      */
-    pi: boolean
+    pi: boolean,
+    /**
+     * The Host says what the user is told about its sessions, and hears what they saw (`notice`).
+     * Without it the app goes by the Agent Status.
+     */
+    notices: boolean
 }
 
 /**
@@ -2411,7 +2416,8 @@ const FfiConverterTypeHostFeatures = (() => {
                 projects: FfiConverterBool.readFromCursor(c), 
                 roles: FfiConverterBool.readFromCursor(c), 
                 manager: FfiConverterBool.readFromCursor(c), 
-                pi: FfiConverterBool.readFromCursor(c)
+                pi: FfiConverterBool.readFromCursor(c), 
+                notices: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -2437,6 +2443,7 @@ const FfiConverterTypeHostFeatures = (() => {
             FfiConverterBool.writeIntoCursor(value.roles, c);
             FfiConverterBool.writeIntoCursor(value.manager, c);
             FfiConverterBool.writeIntoCursor(value.pi, c);
+            FfiConverterBool.writeIntoCursor(value.notices, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.chatView) +
@@ -2460,7 +2467,8 @@ const FfiConverterTypeHostFeatures = (() => {
              FfiConverterBool.allocationSize(value.projects) +
              FfiConverterBool.allocationSize(value.roles) +
              FfiConverterBool.allocationSize(value.manager) +
-             FfiConverterBool.allocationSize(value.pi);
+             FfiConverterBool.allocationSize(value.pi) +
+             FfiConverterBool.allocationSize(value.notices);
             
         }
     };
@@ -3897,6 +3905,92 @@ const FfiConverterTypeRightsView = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * Something the user is told about a session.
+ */
+export type NoticeView = {
+    id: string,
+    /**
+     * `question`, `access`, `needed`, `finished`, `stopped`, `no-news` or `still-going`.
+     */
+    kind: string,
+    atMs: bigint,
+    /**
+     * The user saw it, on any device.
+     */
+    seen: boolean,
+    /**
+     * What it says beside the name of its session, and the lines below it.
+     */
+    title: string,
+    below: Array<string>,
+    /**
+     * What a list says of it on one line: what is missing in the result, and the agent's words, older
+     * ones with their time.
+     */
+    text?: string,
+    /**
+     * The work is over, but not all of it ended well.
+     */
+    gap: boolean
+}
+
+/**
+ * Generated factory for {@link NoticeView} record objects.
+ */
+export const NoticeView = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<NoticeView, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<NoticeView>,
+    });
+})();
+
+const FfiConverterTypeNoticeView = (() => {
+    type TypeName = NoticeView;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            return {
+                id: FfiConverterString.readFromCursor(c), 
+                kind: FfiConverterString.readFromCursor(c), 
+                atMs: FfiConverterUInt64.readFromCursor(c), 
+                seen: FfiConverterBool.readFromCursor(c), 
+                title: FfiConverterString.readFromCursor(c), 
+                below: FfiConverterSequenceString.readFromCursor(c), 
+                text: FfiConverterOptionalString.readFromCursor(c), 
+                gap: FfiConverterBool.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            FfiConverterString.writeIntoCursor(value.id, c);
+            FfiConverterString.writeIntoCursor(value.kind, c);
+            FfiConverterUInt64.writeIntoCursor(value.atMs, c);
+            FfiConverterBool.writeIntoCursor(value.seen, c);
+            FfiConverterString.writeIntoCursor(value.title, c);
+            FfiConverterSequenceString.writeIntoCursor(value.below, c);
+            FfiConverterOptionalString.writeIntoCursor(value.text, c);
+            FfiConverterBool.writeIntoCursor(value.gap, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.id) +
+             FfiConverterString.allocationSize(value.kind) +
+             FfiConverterUInt64.allocationSize(value.atMs) +
+             FfiConverterBool.allocationSize(value.seen) +
+             FfiConverterString.allocationSize(value.title) +
+             FfiConverterSequenceString.allocationSize(value.below) +
+             FfiConverterOptionalString.allocationSize(value.text) +
+             FfiConverterBool.allocationSize(value.gap);
+            
+        }
+    };
+    return new FFIConverter();
+})();
+
 export type TerminalView = {
     id: string,
     /**
@@ -4012,7 +4106,20 @@ export type TerminalView = {
     /**
      * The pages its agent made (capability `artifact`), the newest change first.
      */
-    artifacts: Array<ArtifactView>
+    artifacts: Array<ArtifactView>,
+    /**
+     * What the user is told about it, from Daemons with `notice`.
+     */
+    notices: Array<NoticeView>,
+    /**
+     * "Waits for Tester and 1 more": what the user asked for goes on in other sessions, so this one
+     * is not ready although its agent has finished.
+     */
+    waitsFor?: string,
+    /**
+     * What the agent said about the result already, while it waits.
+     */
+    waitsText?: string
 }
 
 /**
@@ -4068,7 +4175,10 @@ const FfiConverterTypeTerminalView = (() => {
                 takesReplies: FfiConverterBool.readFromCursor(c), 
                 sessionId: FfiConverterOptionalString.readFromCursor(c), 
                 rights: FfiConverterOptionalTypeRightsView.readFromCursor(c), 
-                artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c)
+                artifacts: FfiConverterSequenceTypeArtifactView.readFromCursor(c), 
+                notices: FfiConverterSequenceTypeNoticeView.readFromCursor(c), 
+                waitsFor: FfiConverterOptionalString.readFromCursor(c), 
+                waitsText: FfiConverterOptionalString.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -4105,6 +4215,9 @@ const FfiConverterTypeTerminalView = (() => {
             FfiConverterOptionalString.writeIntoCursor(value.sessionId, c);
             FfiConverterOptionalTypeRightsView.writeIntoCursor(value.rights, c);
             FfiConverterSequenceTypeArtifactView.writeIntoCursor(value.artifacts, c);
+            FfiConverterSequenceTypeNoticeView.writeIntoCursor(value.notices, c);
+            FfiConverterOptionalString.writeIntoCursor(value.waitsFor, c);
+            FfiConverterOptionalString.writeIntoCursor(value.waitsText, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.id) +
@@ -4139,7 +4252,10 @@ const FfiConverterTypeTerminalView = (() => {
              FfiConverterBool.allocationSize(value.takesReplies) +
              FfiConverterOptionalString.allocationSize(value.sessionId) +
              FfiConverterOptionalTypeRightsView.allocationSize(value.rights) +
-             FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts);
+             FfiConverterSequenceTypeArtifactView.allocationSize(value.artifacts) +
+             FfiConverterSequenceTypeNoticeView.allocationSize(value.notices) +
+             FfiConverterOptionalString.allocationSize(value.waitsFor) +
+             FfiConverterOptionalString.allocationSize(value.waitsText);
             
         }
     };
@@ -4435,7 +4551,11 @@ export type HostView = {
     /**
      * This phone's push registration with the Host.
      */
-    push: PushHostState
+    push: PushHostState,
+    /**
+     * What its notifications are kept together by.
+     */
+    pushThread: string
 }
 
 /**
@@ -4469,7 +4589,8 @@ const FfiConverterTypeHostView = (() => {
                 sessionEpoch: FfiConverterUInt64.readFromCursor(c), 
                 listRevision: FfiConverterUInt64.readFromCursor(c), 
                 rightsRevision: FfiConverterUInt64.readFromCursor(c), 
-                push: FfiConverterTypePushHostState.readFromCursor(c)
+                push: FfiConverterTypePushHostState.readFromCursor(c), 
+                pushThread: FfiConverterString.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -4484,6 +4605,7 @@ const FfiConverterTypeHostView = (() => {
             FfiConverterUInt64.writeIntoCursor(value.listRevision, c);
             FfiConverterUInt64.writeIntoCursor(value.rightsRevision, c);
             FfiConverterTypePushHostState.writeIntoCursor(value.push, c);
+            FfiConverterString.writeIntoCursor(value.pushThread, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeMemberView.allocationSize(value.member) +
@@ -4496,7 +4618,8 @@ const FfiConverterTypeHostView = (() => {
              FfiConverterUInt64.allocationSize(value.sessionEpoch) +
              FfiConverterUInt64.allocationSize(value.listRevision) +
              FfiConverterUInt64.allocationSize(value.rightsRevision) +
-             FfiConverterTypePushHostState.allocationSize(value.push);
+             FfiConverterTypePushHostState.allocationSize(value.push) +
+             FfiConverterString.allocationSize(value.pushThread);
             
         }
     };
@@ -5388,7 +5511,11 @@ export type PushStateView = {
      */
     revision: bigint,
     enrollment?: PushEnrollmentView,
-    triggers: PushTriggersView
+    triggers: PushTriggersView,
+    /**
+     * Notifications show what an agent wrote.
+     */
+    agentWords: boolean
 }
 
 /**
@@ -5416,7 +5543,8 @@ const FfiConverterTypePushStateView = (() => {
                 identity: FfiConverterOptionalString.readFromCursor(c), 
                 revision: FfiConverterUInt64.readFromCursor(c), 
                 enrollment: FfiConverterOptionalTypePushEnrollmentView.readFromCursor(c), 
-                triggers: FfiConverterTypePushTriggersView.readFromCursor(c)
+                triggers: FfiConverterTypePushTriggersView.readFromCursor(c), 
+                agentWords: FfiConverterBool.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -5425,13 +5553,15 @@ const FfiConverterTypePushStateView = (() => {
             FfiConverterUInt64.writeIntoCursor(value.revision, c);
             FfiConverterOptionalTypePushEnrollmentView.writeIntoCursor(value.enrollment, c);
             FfiConverterTypePushTriggersView.writeIntoCursor(value.triggers, c);
+            FfiConverterBool.writeIntoCursor(value.agentWords, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterOptionalString.allocationSize(value.ringId) +
              FfiConverterOptionalString.allocationSize(value.identity) +
              FfiConverterUInt64.allocationSize(value.revision) +
              FfiConverterOptionalTypePushEnrollmentView.allocationSize(value.enrollment) +
-             FfiConverterTypePushTriggersView.allocationSize(value.triggers);
+             FfiConverterTypePushTriggersView.allocationSize(value.triggers) +
+             FfiConverterBool.allocationSize(value.agentWords);
             
         }
     };
@@ -5502,6 +5632,10 @@ export type PushTexts = {
     body: string,
     bodyWithTitle: string,
     moreNeedYou: string,
+    /**
+     * "{count} more on {host}".
+     */
+    more: string,
     publicTitle: string,
     publicBody: string,
     dropped: string,
@@ -5542,6 +5676,7 @@ const FfiConverterTypePushTexts = (() => {
                 body: FfiConverterString.readFromCursor(c), 
                 bodyWithTitle: FfiConverterString.readFromCursor(c), 
                 moreNeedYou: FfiConverterString.readFromCursor(c), 
+                more: FfiConverterString.readFromCursor(c), 
                 publicTitle: FfiConverterString.readFromCursor(c), 
                 publicBody: FfiConverterString.readFromCursor(c), 
                 dropped: FfiConverterString.readFromCursor(c), 
@@ -5559,6 +5694,7 @@ const FfiConverterTypePushTexts = (() => {
             FfiConverterString.writeIntoCursor(value.body, c);
             FfiConverterString.writeIntoCursor(value.bodyWithTitle, c);
             FfiConverterString.writeIntoCursor(value.moreNeedYou, c);
+            FfiConverterString.writeIntoCursor(value.more, c);
             FfiConverterString.writeIntoCursor(value.publicTitle, c);
             FfiConverterString.writeIntoCursor(value.publicBody, c);
             FfiConverterString.writeIntoCursor(value.dropped, c);
@@ -5575,6 +5711,7 @@ const FfiConverterTypePushTexts = (() => {
              FfiConverterString.allocationSize(value.body) +
              FfiConverterString.allocationSize(value.bodyWithTitle) +
              FfiConverterString.allocationSize(value.moreNeedYou) +
+             FfiConverterString.allocationSize(value.more) +
              FfiConverterString.allocationSize(value.publicTitle) +
              FfiConverterString.allocationSize(value.publicBody) +
              FfiConverterString.allocationSize(value.dropped) +
@@ -11299,6 +11436,11 @@ export interface RingHandleLike {
  */
     noteOwnEntitlement(ringId: string, signKey: string, entitlement: OwnEntitlement | undefined, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
+ * The user saw this notice of a session; `done`: what the agent needed is dealt with. It
+ * counts here at once and goes to the Host now or with the next connection.
+ */
+    noticeSeen(hostSignKey: string, terminalId: string, notice: string, done: boolean): void;
+/**
  * Fetches Artifact `id` of Host `host_sign_key` and answers the address that shows it: on
  * this phone, for the WebView only, and it works once. Needs the Host's `artifact`. A
  * deleted Artifact, or one of a session that is closed, answers `Daemon`.
@@ -11437,6 +11579,11 @@ export interface RingHandleLike {
  * `part` ([`ProjectInfo::parts`]) is on its own again.
  */
     separateProject(part: string) /*throws*/: void;
+/**
+ * Whether a notification shows what an agent wrote ("Messages from agents", on by default).
+ * Resolves once written. `NotPaired` without a Ring, `Storage` when the write failed.
+ */
+    setAgentWords(on: boolean, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 /**
  * Sets the App lock's timeout: one of 0, 60, 300, 900 or 3600 seconds. Resolves once it
  * is written; `NotPaired` without a Ring, `Storage` when the write failed.
@@ -12652,6 +12799,23 @@ private constructor(pointer: UniffiHandle) {
     }
     
 /**
+ * The user saw this notice of a session; `done`: what the agent needed is dealt with. It
+ * counts here at once and goes to the Host now or with the next connection.
+ */
+    noticeSeen(hostSignKey: string, terminalId: string, notice: string, done: boolean): void {uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_notice_seen(
+                uniffiTypeRingHandleObjectFactory.clonePointer(this),
+        FfiConverterString.lower(hostSignKey, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(terminalId, nativeModule().rustbuffer_alloc),
+        FfiConverterString.lower(notice, nativeModule().rustbuffer_alloc),
+        FfiConverterBool.lower(done, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    }
+    
+/**
  * Fetches Artifact `id` of Host `host_sign_key` and answers the address that shows it: on
  * this phone, for the WebView only, and it works once. Needs the Host's `artifact`. A
  * deleted Artifact, or one of a session that is closed, answers `Daemon`.
@@ -13315,6 +13479,37 @@ private constructor(pointer: UniffiHandle) {
             },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
+    }
+    
+/**
+ * Whether a notification shows what an agent wrote ("Messages from agents", on by default).
+ * Resolves once written. `NotPaired` without a Ring, `Storage` when the write failed.
+ */
+    async setAgentWords(on: boolean, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_ottiri_ffi_fn_method_ringhandle_set_agent_words(
+                    uniffiTypeRingHandleObjectFactory.clonePointer(this),FfiConverterBool.lower(on, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_ottiri_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
     }
     
 /**
@@ -14003,6 +14198,9 @@ const FfiConverterOptionalTypeRightsView = new FfiConverterOptional(FfiConverter
 // FfiConverter for Array<ArtifactView>
 const FfiConverterSequenceTypeArtifactView = new FfiConverterArray(FfiConverterTypeArtifactView);
 
+// FfiConverter for Array<NoticeView>
+const FfiConverterSequenceTypeNoticeView = new FfiConverterArray(FfiConverterTypeNoticeView);
+
 // FfiConverter for Array<TerminalView>
 const FfiConverterSequenceTypeTerminalView = new FfiConverterArray(FfiConverterTypeTerminalView);
 
@@ -14274,6 +14472,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement() !== 28446) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_note_own_entitlement");
     }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen() !== 40320) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_notice_seen");
+    }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact() !== 62319) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_open_artifact");
     }
@@ -14330,6 +14531,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project() !== 19109) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_separate_project");
+    }
+    if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words() !== 21386) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_set_agent_words");
     }
     if (nativeModule().ubrn_uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s() !== 26109) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_ottiri_ffi_checksum_method_ringhandle_set_app_lock_after_s");
@@ -14432,6 +14636,7 @@ export default Object.freeze({
     FfiConverterTypeMachineView,
     FfiConverterTypeMemberView,
     FfiConverterTypeNamedProject,
+    FfiConverterTypeNoticeView,
     FfiConverterTypeOfferPreview,
     FfiConverterTypeOfferedParameters,
     FfiConverterTypeOpOutcome,

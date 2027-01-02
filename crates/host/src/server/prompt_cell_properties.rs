@@ -14,6 +14,7 @@ fn found(n: u64) -> Found {
             label: "Yes".into(),
             keys: vec![b'1'],
         }],
+        focus: 0,
         fingerprint: n,
     }
 }

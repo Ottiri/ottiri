@@ -365,6 +365,7 @@ enum Ask {
     ControlSent,
     Answer,
     Stop,
+    NoticeSeen,
     Commands,
     Page,
     Submit,
@@ -387,6 +388,7 @@ impl Ask {
             Ask::ControlRemoved | Ask::ControlSent => cap::TERM_CONTROL_DEBT,
             Ask::Answer => cap::AGENT_PROMPT,
             Ask::Stop => cap::TERM_STOP,
+            Ask::NoticeSeen => cap::NOTICE,
             Ask::Commands => cap::TERM_COMMANDS,
             Ask::Page | Ask::Follow => cap::SESSION_STREAM,
             Ask::Submit | Ask::SubmitStatus | Ask::SubmitCancel => cap::TERM_SUBMIT,
@@ -422,6 +424,7 @@ impl Ask {
             Ask::ControlSent => h.term_control_sent(t, "k".into(), 1, tell(tx)),
             Ask::Answer => h.term_answer(t, 1, 1, tell(tx)),
             Ask::Stop => h.term_stop(t, 1, tell(tx)),
+            Ask::NoticeSeen => h.notice_seen(t, t, false, tell(tx)),
             Ask::Commands => h.term_commands(t, tell(tx)),
             Ask::Page => h.conversation_page(t, 1, 1, tell(tx)),
             Ask::Follow => h.conversation_follow(t, t, Arc::new(Deaf), tell(tx)),
@@ -442,7 +445,7 @@ impl Ask {
     }
 }
 
-const ASKS: [Ask; 17] = [
+const ASKS: [Ask; 18] = [
     Ask::Relaunch,
     Ask::Rights,
     Ask::RingControl,
@@ -451,6 +454,7 @@ const ASKS: [Ask; 17] = [
     Ask::ControlSent,
     Ask::Answer,
     Ask::Stop,
+    Ask::NoticeSeen,
     Ask::Commands,
     Ask::Page,
     Ask::Follow,

@@ -1,0 +1,157 @@
+{
+  "done": {
+    "done": true,
+    "id": 8,
+    "notice": "00000000-0000-0000-0000-000000000005",
+    "t": "notice.seen",
+    "terminal": "00000000-0000-0000-0000-000000000007"
+  },
+  "notices": [
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000001",
+      "kind": "finished",
+      "text": "The import is ready to try.",
+      "tookMs": 2280000,
+      "worked": 2
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000002",
+      "kind": "finished",
+      "more": 1,
+      "seen": true,
+      "text": "The import is ready to try.",
+      "textAt": 1798799000000,
+      "tookMs": 2280000,
+      "who": {
+        "name": "Tester",
+        "terminal": {
+          "terminal": "00000000-0000-0000-0000-000000000008"
+        }
+      },
+      "why": "unchecked",
+      "worked": 3
+    },
+    {
+      "at": 1798800000000,
+      "for": {
+        "name": "Import",
+        "terminal": {
+          "terminal": "00000000-0000-0000-0000-000000000007"
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000003",
+      "kind": "question"
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000004",
+      "kind": "no-news",
+      "who": {},
+      "why": "offline"
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000005",
+      "kind": "needed",
+      "text": "Please accept the licence in Xcode."
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000006",
+      "kind": "access"
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000007",
+      "kind": "stopped"
+    },
+    {
+      "at": 1798800000000,
+      "id": "00000000-0000-0000-0000-000000000008",
+      "kind": "still-going"
+    }
+  ],
+  "notified": [
+    {
+      "told": "user"
+    },
+    {
+      "told": "user-at-the-end"
+    },
+    {
+      "told": "manager"
+    },
+    {
+      "told": "manager-and-user"
+    },
+    {
+      "told": "asker"
+    }
+  ],
+  "notify": {
+    "args": {
+      "kind": "needed",
+      "text": "Please accept the licence in Xcode."
+    },
+    "id": 9,
+    "op": "notify",
+    "t": "agent.op"
+  },
+  "receipts": {
+    "args": {
+      "letters": [
+        "00000000-0000-0000-0000-00000000000a",
+        "00000000-0000-0000-0000-00000000000d"
+      ]
+    },
+    "id": 10,
+    "op": "receipts",
+    "t": "peer.op"
+  },
+  "receiptsAnswer": {
+    "receipts": [
+      {
+        "letter": "00000000-0000-0000-0000-00000000000a",
+        "needsYou": true,
+        "sent": [
+          {
+            "letter": "00000000-0000-0000-0000-00000000000b"
+          },
+          {
+            "host": "<sign key>",
+            "letter": "00000000-0000-0000-0000-00000000000c"
+          }
+        ],
+        "session": {
+          "name": "Programmer",
+          "terminal": {
+            "terminal": "00000000-0000-0000-0000-000000000008"
+          }
+        },
+        "silentMs": 1000,
+        "state": "lost",
+        "why": "closed"
+      },
+      {
+        "letter": "00000000-0000-0000-0000-00000000000d",
+        "state": "unknown"
+      }
+    ]
+  },
+  "seen": {
+    "id": 7,
+    "notice": "00000000-0000-0000-0000-000000000005",
+    "t": "notice.seen",
+    "terminal": "00000000-0000-0000-0000-000000000007"
+  },
+  "waitsFor": {
+    "more": 1,
+    "name": "Programmer",
+    "terminal": {
+      "terminal": "00000000-0000-0000-0000-000000000008"
+    },
+    "text": "The import is ready to try."
+  }
+}

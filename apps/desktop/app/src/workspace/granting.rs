@@ -72,6 +72,24 @@ impl App {
             .map(|dialog| dialog.of.clone())
     }
 
+    /// The request for access that the page shows: the latest in the list, or the one that is being
+    /// answered.
+    pub(super) fn reviewed_request(&self, hosts: &[HostSnapshot]) -> Option<(Key, Uuid)> {
+        let dialog = self.access.borrow();
+        let dialog = dialog.as_ref()?;
+        let request = match &dialog.page {
+            Page::List => {
+                let host = hosts.iter().find(|it| it.status.host == dialog.of.0)?;
+                let mut list = host.terminals.iter().flatten();
+                let info = list.find(|it| it.terminal == dialog.of.1)?;
+                access::waiting(info)?.id
+            }
+            Page::Choose(request) => (*request)?,
+            Page::Confirm(question) => question.request()?,
+        };
+        Some((dialog.of.clone(), request))
+    }
+
     fn world<T>(&self, run: impl FnOnce(&World) -> T) -> T {
         let (hosts, known) = (self.hosts.snapshot(), self.hosts.known());
         let apart = self.apart(&hosts);

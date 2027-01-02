@@ -1,5 +1,5 @@
 //! Desktop notifications of Linux, over D-Bus.
-use super::Clicked;
+use super::{Clicked, Subject, Text};
 use std::{
     collections::HashMap,
     sync::{
@@ -9,21 +9,20 @@ use std::{
     thread,
     time::Duration,
 };
-use uuid::Uuid;
 use zbus::{
     blocking::{Connection, Proxy},
     zvariant::Value,
 };
 
 /// The notifications on the screen, by the number the desktop gave them.
-type Shown = Arc<Mutex<HashMap<u32, (String, Uuid)>>>;
+type Shown = Arc<Mutex<HashMap<u32, Subject>>>;
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const OBJECT: &str = "/org/freedesktop/Notifications";
 
 enum Notice {
-    Show((String, Uuid), String, String),
-    Close((String, Uuid)),
+    Show(Subject, Text),
+    Close(Subject),
 }
 
 /// Desktop notifications, on their own thread: the desktop may answer late or never.
@@ -53,16 +52,16 @@ impl Notices {
         Self(sender)
     }
 
-    /// `body` may hold any text.
-    pub fn show(&self, key: (String, Uuid), title: String, body: &str) {
-        let escaped = body
+    pub fn show(&self, key: Subject, mut text: Text) {
+        text.body = text
+            .body
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;");
-        let _ = self.0.send(Notice::Show(key, title, escaped));
+        let _ = self.0.send(Notice::Show(key, text));
     }
 
-    pub fn close(&self, key: (String, Uuid)) {
+    pub fn close(&self, key: Subject) {
         let _ = self.0.send(Notice::Close(key));
     }
 }
@@ -99,11 +98,12 @@ fn deliver(connection: &Connection, shown: &Shown, notice: Notice) -> zbus::Resu
         .find(|(_, other)| **other == key)
         .map(|(number, _)| *number);
     match notice {
-        Notice::Show(_, title, body) => {
-            let hints = HashMap::from([
-                ("desktop-entry", Value::from("ottiri")),
-                ("sound-name", Value::from("message-new-instant")),
-            ]);
+        Notice::Show(_, text) => {
+            let sound = match text.sounds {
+                true => ("sound-name", Value::from("message-new-instant")),
+                false => ("suppress-sound", Value::from(true)),
+            };
+            let hints = HashMap::from([("desktop-entry", Value::from("ottiri")), sound]);
             let reply = connection.call_method(
                 Some(SERVICE),
                 OBJECT,
@@ -113,8 +113,8 @@ fn deliver(connection: &Connection, shown: &Shown, notice: Notice) -> zbus::Resu
                     "Ottiri",
                     before.unwrap_or(0),
                     "",
-                    &title,
-                    &body,
+                    &text.title,
+                    &text.body,
                     &["default", "Open"][..],
                     &hints,
                     -1i32,

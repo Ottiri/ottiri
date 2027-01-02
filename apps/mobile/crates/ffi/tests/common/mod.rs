@@ -718,6 +718,7 @@ impl Desk {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         })
         .expect("term.event");
     }

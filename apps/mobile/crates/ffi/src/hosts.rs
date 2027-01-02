@@ -155,6 +155,7 @@ impl Host {
             session_epoch: self.epoch,
             list_revision: self.lists,
             rights_revision: self.rights_rev,
+            push_thread: String::new(),
             push: match self.daemon.as_ref().map(|_| self.features()) {
                 None => PushHostState::Off,
                 Some(f) if !f.push => PushHostState::Unsupported,
@@ -377,6 +378,7 @@ pub(crate) fn reconcile(core: &Arc<Core>) {
             core.replies.fail_host(k);
             st.reads.retain(|(host, _), _| *host != k);
             st.completion_reads.retain(|(host, _), _| *host != k);
+            st.notices.only(|host| *host != k);
             st.carrier.gone(&k.to_b64());
         }
         for k in daemons {
@@ -542,6 +544,9 @@ impl Ctx {
                 Some(h) if h.worker.as_ref().is_some_and(|w| w.id == self.id) => {
                     h.install_list(list, now_ms());
                     h.said = said;
+                    // A Host before the notices lists none: that says nothing about them.
+                    let tells = h.features().notices;
+                    let seen = tells && st.notices.listed(self.key, &h.terminals);
                     let before = st.reads.len() + st.completion_reads.len();
                     st.reads.retain(|(host, t), _| {
                         *host != self.key || h.terminals.iter().any(|v| v.id == *t)
@@ -549,7 +554,7 @@ impl Ctx {
                     st.completion_reads.retain(|(host, t), _| {
                         *host != self.key || h.terminals.iter().any(|v| v.id == *t)
                     });
-                    st.reads.len() + st.completion_reads.len() != before
+                    seen || st.reads.len() + st.completion_reads.len() != before
                 }
                 _ => return,
             }
@@ -558,6 +563,7 @@ impl Ctx {
             core.save_reads();
         }
         core.changed();
+        crate::notices::send(&core, self.key);
         core.note_seen_parameters();
         core.chats.listed(self.key);
         core.lives.listed(self.key);
@@ -972,6 +978,9 @@ mod tests {
             background: None,
             completion_attention: None,
             last_line: None,
+            notices: vec![],
+            waits_for: None,
+            waits_text: None,
             artifacts: Vec::new(),
             unread: false,
             exit_code: None,

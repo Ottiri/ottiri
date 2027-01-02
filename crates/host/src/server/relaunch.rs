@@ -252,7 +252,7 @@ fn run(
         Ok(next) => {
             // Guarded writes resolve the listed Terminal: none runs while it changes.
             let fence = d.agent_ops.fence.change();
-            t.hand_over(&next);
+            t.hand_over(d, &next);
             let pid = next.info().pid;
             let mut staged = d.stage_settings();
             staged.remember(&next.spec());

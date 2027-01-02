@@ -11,6 +11,7 @@ use ottiri_core::agent_status::AgentStatus;
 use ottiri_core::launch::LaunchSpec;
 use ottiri_host::server::{Config, PushHooks, PushPoint, Role};
 use ottiri_protocol::msg::{BackgroundTask, ClientMsg, PushTriggers};
+use ottiri_protocol::notice::NoticeKind;
 use ottiri_protocol::ring::push::{self, collapse_id, PushAgent, PushPayload, PushStatus};
 use ottiri_protocol::ring::relay::contract::{self, FakeGateway, RawConn, Reply};
 use ottiri_protocol::ring::relay::test_relay::{Fault, TestRelay, TestRelayOptions};
@@ -28,6 +29,8 @@ use AgentStatus::*;
 
 /// The push window in these tests.
 const W: Duration = Duration::from_millis(1000);
+/// How long a question waits for a person at a Desktop.
+const HOLD: Duration = Duration::from_millis(1400);
 /// Long enough to be sure nothing more comes.
 const QUIET: Duration = Duration::from_millis(1600);
 
@@ -72,6 +75,7 @@ fn tweak(c: &mut Config) {
     c.push_window = W;
     c.push_timeout = Duration::from_secs(4);
     c.push_retry = Duration::from_millis(400);
+    c.push_hold = Duration::ZERO;
 }
 
 /// A phone with its seal secret.
@@ -215,6 +219,7 @@ impl P {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
             .expect("term.event");
     }
@@ -240,6 +245,14 @@ impl P {
             .filter(|v| v["blob"] == phone.blob.as_str())
             .map(|v| open(phone, &self.ring_id(), v).1)
             .collect()
+    }
+
+    /// The Host ends and is there again, as [`telling`] has it.
+    fn restarts(&mut self) {
+        self.s.srv.stopper().shutdown();
+        assert!(self.s.srv.wait_timeout(T).is_some(), "it did not end");
+        self.s.srv = start(&self.s.h, telling_config);
+        self.desk = Client::in_process(&self.s.srv, Role::Desktop);
     }
 
     fn cwd(&self, name: &str) -> String {
@@ -347,6 +360,7 @@ fn link_only_report_never_pushes() {
             session_cwd: Some(p.cwd("app")),
             background: Vec::new(),
             aside: false,
+            turn: None,
         })
         .expect("term.event");
     p.exactly(0);
@@ -438,8 +452,8 @@ fn burst_on_one_host_collapses() {
     // comes, so without this wait a slow machine could skip a change gone stale).
     p.gw.wait_requests(1, T);
     p.event(b, NeedsYou);
-    p.event(a, Finished);
-    p.event(b, Finished);
+    p.event(a, Working);
+    p.event(b, Working);
     p.event(a, NeedsYou);
     let got = p.exactly(2);
     assert_eq!(got[0]["collapseId"], got[1]["collapseId"]);
@@ -609,6 +623,7 @@ fn what_a_project_manager_started_is_quiet() {
         skip_permissions: None,
         in_project: None,
         role: None,
+        letter: None,
     };
     let caller = Some(caller);
     let opened = c.request(&ClientMsg::AgentOp { caller, op }).unwrap();
@@ -723,6 +738,7 @@ fn an_agent_that_waits_for_its_own_work_pushes_once_when_that_is_over() {
                 command: Some("cargo build".into()),
             }],
             aside: false,
+            turn: None,
         })
         .expect("term.event");
     std::thread::sleep(Duration::from_millis(600));
@@ -958,6 +974,7 @@ fn relay_without_push_cap_gets_no_push_frames() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     })
     .unwrap();
     std::thread::sleep(QUIET);
@@ -1005,8 +1022,8 @@ fn slow_gateway_keeps_the_pipeline_current() {
     p.gw.wait_requests(2, T);
     // While both sends are out, more changes come in and are still taken.
     p.event(b, NeedsYou);
-    p.event(a, Finished);
-    p.event(b, Finished);
+    p.event(a, Working);
+    p.event(b, Working);
     p.event(b, NeedsYou);
     let got = p.gw.wait_requests(4, Duration::from_secs(8));
     assert_eq!(got.len(), 4, "{got:#?}");
@@ -1278,6 +1295,7 @@ fn a_seq_that_cannot_be_saved_is_never_sent() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     })
     .unwrap();
     let got = gw.wait_requests(2, T);
@@ -1340,6 +1358,7 @@ fn shutdown_waits_for_a_held_save() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     })
     .unwrap();
     assert_eq!(gw.wait_requests(1, T).len(), 1);
@@ -1440,7 +1459,7 @@ fn attendance_runs_out_and_a_dropped_event_is_never_sent_late() {
     let mut viewer = desktop(&p);
     // A Desktop that then goes silent (asleep, hung): the lease ends by itself.
     attend(&mut viewer, &[t.0], 700);
-    p.event(t, Finished);
+    p.event(t, NeedsYou);
     // Well past the lease and the push window: the dropped event stays dropped although
     // the Terminal still shows it.
     std::thread::sleep(Duration::from_millis(700) + QUIET);
@@ -1538,7 +1557,7 @@ fn an_attempt_dropped_at_submission_does_not_start_the_window() {
     attend(&mut viewer, &[], 0);
     let before = Instant::now();
     p.event(t, Working);
-    p.event(t, Finished);
+    p.event(t, NeedsYou);
     let got = p.gw.wait_requests(1, T);
     assert_eq!(got.len(), 1);
     assert!(
@@ -1873,4 +1892,260 @@ fn pi_pushes_to_an_app_that_knows_it() {
         let (_, payload) = open(&p.phone, &p.ring_id(), &got[0]);
         assert_eq!(payload.agent, PushAgent::Claude);
     }
+}
+
+// ---- Notices -------------------------------------------------------------------------
+
+/// A Host that lists what the test says, with a phone whose app lists `caps`. What the agents
+/// report announces nothing here, so no test sends an event.
+fn telling_config(c: &mut Config) {
+    tweak(c);
+    c.test_notices = true;
+    c.push_hold = HOLD;
+}
+
+fn telling(caps: &[&str]) -> P {
+    let p = harness_with(TestRelayOptions::default(), telling_config, false);
+    register_access(&p, true, caps).unwrap();
+    p
+}
+
+const ANDROID: &[&str] = &["push.asks-access", "push.notice", "push.seen"];
+const IPHONE: &[&str] = &["push.asks-access", "push.notice"];
+
+/// The user is told exactly this about `t` from now on: notices of these kinds that became true at
+/// these moments. The id of one is made from its moment.
+fn tell(p: &mut P, t: Uuid, notices: &[(NoticeKind, u64)]) {
+    let one = |(kind, at): &(NoticeKind, u64)| json!({"id": told(*at), "kind": kind, "at": at, "text": "In its words."});
+    let list: Vec<Value> = notices.iter().map(one).collect();
+    p.desk
+        .request(&ClientMsg::Call {
+            method: "test_notices".into(),
+            params: json!({"terminal": t, "notices": list}),
+        })
+        .expect("test_notices");
+}
+
+fn told(at: u64) -> Uuid {
+    Uuid::from_u128(at as u128)
+}
+
+fn see(p: &mut P, t: Uuid, at: u64) {
+    p.desk
+        .request(&ClientMsg::NoticeSeen {
+            terminal: t,
+            notice: told(at),
+            done: false,
+        })
+        .expect("notice.seen");
+}
+
+/// What each push said: its status, the notice, how many more, what was seen, and without a sound.
+type Said = (PushStatus, Option<u64>, u32, Vec<u64>, bool);
+
+fn said(p: &P) -> Vec<Said> {
+    let at = |id: &Uuid| id.as_u128() as u64;
+    let one = |it: &PushPayload| {
+        let notice = it.notice.as_ref().map(|it| at(&it.id));
+        let seen = it.seen.iter().map(at).collect();
+        (it.status, notice, it.others, seen, it.silent)
+    };
+    p.opened(&p.phone).iter().map(one).collect()
+}
+
+/// An open question leads every push, and what was seen on another device goes: the next one takes
+/// its place without a sound, and after the last one nothing is left. Also when the app registered
+/// again since it showed that, with another address.
+#[test]
+fn a_push_leads_with_an_open_question_and_goes_when_that_was_seen() {
+    let mut p = telling(ANDROID);
+    let (a, b) = (p.open("a", "claude").0, p.open("b", "claude").0);
+    tell(&mut p, a, &[(NoticeKind::Needed, 1)]);
+    p.exactly(1);
+    tell(&mut p, b, &[(NoticeKind::Finished, 2)]);
+    p.exactly(2);
+    let text = p.opened(&p.phone)[0].notice.clone().unwrap().text;
+    assert_eq!(text.as_deref(), Some("In its words."));
+    let mut all = said(&p);
+    p.phone.blob = "opb1.test.again".into();
+    register_access(&p, true, ANDROID).unwrap();
+    see(&mut p, a, 1);
+    p.exactly(3);
+    see(&mut p, b, 2);
+    p.exactly(4);
+    let want: Vec<Said> = vec![
+        (PushStatus::NeedsYou, Some(1), 0, vec![], false),
+        // The sound is for what is new.
+        (PushStatus::NeedsYou, Some(1), 1, vec![], false),
+        (PushStatus::Finished, Some(2), 0, vec![1], true),
+        (PushStatus::Seen, None, 0, vec![2], false),
+    ];
+    all.extend(said(&p));
+    assert_eq!(all, want);
+    // Seen before it was sent, and told again: nothing.
+    see(&mut p, a, 1);
+    tell(&mut p, b, &[(NoticeKind::Finished, 2)]);
+    p.exactly(4);
+    // What the gateway does not take stays to be removed: tried again, and then with the next push.
+    tell(&mut p, a, &[(NoticeKind::Needed, 5)]);
+    p.exactly(5);
+    p.gw.respond(Reply::refusal(503, "reconcile_pending"));
+    p.gw.respond(Reply::refusal(503, "reconcile_pending"));
+    see(&mut p, a, 5);
+    p.exactly(7);
+    tell(&mut p, b, &[(NoticeKind::Finished, 6)]);
+    p.exactly(8);
+    tell(
+        &mut p,
+        b,
+        &[(NoticeKind::Finished, 6), (NoticeKind::Stopped, 7)],
+    );
+    p.exactly(9);
+    let want: Vec<Said> = vec![
+        (PushStatus::Seen, None, 0, vec![5], false),
+        (PushStatus::Seen, None, 0, vec![5], false),
+        (PushStatus::Finished, Some(6), 0, vec![5], false),
+        (PushStatus::Stopped, Some(7), 1, vec![], false),
+    ];
+    // The new address has had three before these.
+    assert_eq!(said(&p)[3..], want);
+}
+
+/// An iPhone would show a text for it: it gets the next push only when there is news.
+#[test]
+fn an_iphone_hears_of_what_was_seen_with_the_next_push() {
+    let mut p = telling(IPHONE);
+    let (a, b) = (p.open("a", "claude").0, p.open("b", "claude").0);
+    tell(&mut p, a, &[(NoticeKind::Question, 1)]);
+    p.exactly(1);
+    see(&mut p, a, 1);
+    p.exactly(1);
+    tell(&mut p, b, &[(NoticeKind::StillGoing, 2)]);
+    p.exactly(2);
+    assert_eq!(said(&p)[1], (PushStatus::Note, Some(2), 0, vec![1], false));
+}
+
+/// An app from before notices gets the statuses that it knows, at the same moment, and no field
+/// that it cannot read.
+#[test]
+fn an_older_app_gets_only_what_it_knows() {
+    let mut p = telling(&["push.asks-access"]);
+    let a = p.open("a", "claude").0;
+    for (n, kind, status) in [
+        (1, NoticeKind::Needed, PushStatus::NeedsYou),
+        (2, NoticeKind::Access, PushStatus::AsksAccess),
+        (3, NoticeKind::Stopped, PushStatus::Finished),
+    ] {
+        tell(&mut p, a, &[(kind, n)]);
+        p.exactly(n as usize);
+        assert_eq!(said(&p)[n as usize - 1], (status, None, 0, vec![], false));
+    }
+    tell(&mut p, a, &[(NoticeKind::NoNews, 4)]);
+    see(&mut p, a, 4);
+    p.exactly(3);
+}
+
+/// While a person is at a Desktop, a question goes to the phone only when they did not see it
+/// there in time, and once: no other push names it before. The end of other work goes at once, as
+/// always.
+#[test]
+fn a_question_waits_for_the_person_at_the_desktop() {
+    let mut p = telling(ANDROID);
+    let (a, b, c) = (
+        p.open("a", "claude").0,
+        p.open("b", "claude").0,
+        p.open("c", "claude").0,
+    );
+    let mut viewer = desktop(&p);
+    attend(&mut viewer, &[c], 60_000);
+    // Seen in time.
+    tell(&mut p, a, &[(NoticeKind::Question, 1)]);
+    see(&mut p, a, 1);
+    p.exactly(0);
+    // The one in front of them, and one that they did not look at.
+    tell(&mut p, c, &[(NoticeKind::Needed, 2)]);
+    p.exactly(0);
+    see(&mut p, c, 2);
+    let before = Instant::now();
+    tell(&mut p, b, &[(NoticeKind::Question, 3)]);
+    tell(&mut p, a, &[(NoticeKind::Finished, 4)]);
+    p.gw.wait_requests(1, T);
+    assert!(before.elapsed() < HOLD, "{:?}", before.elapsed());
+    p.gw.wait_requests(2, T);
+    assert!(before.elapsed() >= HOLD, "{:?}", before.elapsed());
+    p.exactly(2);
+    // Once it was told it leads.
+    tell(&mut p, a, &[(NoticeKind::Finished, 5)]);
+    p.exactly(3);
+    let want: Vec<Said> = vec![
+        (PushStatus::Finished, Some(4), 0, vec![], false),
+        (PushStatus::NeedsYou, Some(3), 1, vec![], false),
+        (PushStatus::NeedsYou, Some(3), 1, vec![], false),
+    ];
+    assert_eq!(said(&p), want);
+}
+
+/// A question that still waited when the Host ended is told after it is back, once.
+#[test]
+fn a_question_that_waited_is_told_after_a_restart() {
+    let mut p = telling(ANDROID);
+    let (a, b) = (p.open("a", "claude").0, p.open("b", "claude").0);
+    tell(&mut p, b, &[(NoticeKind::Needed, 1)]);
+    p.exactly(1);
+    let mut viewer = desktop(&p);
+    attend(&mut viewer, &[b], 60_000);
+    tell(&mut p, a, &[(NoticeKind::Needed, 2)]);
+    p.restarts();
+    assert_eq!(p.requests().len(), 1, "it waits");
+    p.exactly(2);
+    assert_eq!(
+        said(&p)[1],
+        (PushStatus::NeedsYou, Some(2), 1, vec![], false)
+    );
+    // Both were told now.
+    p.restarts();
+    p.exactly(2);
+}
+
+/// A push that the gateway wants again leads with the question that came meanwhile. That one is told
+/// then, and not once more by itself.
+#[test]
+fn a_question_that_another_push_told_is_not_told_again() {
+    let mut p = telling(ANDROID);
+    let (a, b) = (p.open("a", "claude").0, p.open("b", "claude").0);
+    p.gw.respond(Reply::refusal(503, "reconcile_pending"));
+    tell(&mut p, a, &[(NoticeKind::Finished, 1)]);
+    p.gw.wait_requests(1, T);
+    tell(&mut p, b, &[(NoticeKind::Question, 2)]);
+    p.exactly(2);
+    assert_eq!(
+        said(&p)[1],
+        (PushStatus::NeedsYou, Some(2), 1, vec![], false)
+    );
+}
+
+/// Each switch of the phone decides about its kinds, also about what leads and what is counted.
+#[test]
+fn a_notice_goes_by_the_switches_of_the_phone() {
+    let mut p = telling(ANDROID);
+    let a = p.open("a", "claude").0;
+    p.phone
+        .peer
+        .client_with(&p.s.daemon, ANDROID)
+        .request(&ClientMsg::PushRegister {
+            blob: p.phone.blob.clone(),
+            seal_key: p.phone.seal_key().to_b64(),
+            triggers: PushTriggers {
+                needs_you: false,
+                finished: true,
+                asks_access: false,
+            },
+        })
+        .unwrap();
+    let asks = [(NoticeKind::Needed, 1), (NoticeKind::Access, 2)];
+    tell(&mut p, a, &asks);
+    p.exactly(0);
+    tell(&mut p, a, &[asks[0], asks[1], (NoticeKind::Stopped, 3)]);
+    p.exactly(1);
+    assert_eq!(said(&p), [(PushStatus::Stopped, Some(3), 0, vec![], false)]);
 }

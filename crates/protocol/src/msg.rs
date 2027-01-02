@@ -176,6 +176,13 @@ pub enum ClientMsg {
         /// A subagent reports, not the session's own turn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         aside: bool,
+        /// What the agent's own record says of the turn. Older hook clients do not say it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient"
+        )]
+        turn: Option<TurnFacts>,
     },
     /// A program in Terminal `terminal` (process `run`) asks to open `url` (capability
     /// `term.open-url`). Sent by the Daemon's `BROWSER` helper (`ottirid open-url`)
@@ -188,6 +195,17 @@ pub enum ClientMsg {
         terminal: Uuid,
         run: u64,
         url: String,
+    },
+    /// The user saw notice `notice` of `terminal` (capability `notice`, [`crate::notice`]): no
+    /// device shows a notification of it any more. `done`: what the agent needed is dealt with.
+    /// Answered with `ok` also for a notice that is gone, so a device can send it again and late.
+    /// From a Desktop and a Mobile.
+    #[serde(rename = "notice.seen")]
+    NoticeSeen {
+        terminal: Uuid,
+        notice: Uuid,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     /// This Host's Ring identity: its public keys and name, and its membership if it has
     /// one. Creates the keys on first use; the private keys never leave the Host. Desktop
@@ -1014,6 +1032,56 @@ pub struct BackgroundTask {
     pub command: Option<String>,
 }
 
+/// The most messages of each list in [`TurnFacts`]: the newest are kept.
+pub const TURN_MESSAGES_MAX: usize = 20;
+
+/// The most bytes of text in each list of [`TurnFacts`]: the newest messages are kept.
+pub const TURN_TEXT_MAX_BYTES: usize = 128 * 1024;
+
+/// What an agent's own record says of one of its turns (`term.event`). It goes from the hook
+/// client to the Host of the same computer and no further: the Host compares the texts with the
+/// fingerprints of the messages that it delivered and keeps none of them. Every field is absent
+/// when the agent does not say it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnFacts {
+    /// The agent's own id of the turn (Claude Code's `prompt_id`, Codex's `turn-id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// With "working": the message that the agent was handed. It can still wait for the next
+    /// turn, so this is no proof that the turn reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// With "working": no message began the turn, but work that the agent had left running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
+    /// With "finished": the messages that the turn has read, in order. Codex names those of the
+    /// turns before as well. Absent: unknown, which is not the same as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<Vec<String>>,
+    /// With "finished": messages that the agent has and that this turn did not read. The next
+    /// turn does, and no hook tells of its start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+    /// With "finished": how the turn ended, when it was not by an answer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub broke: Option<TurnBroke>,
+}
+
+/// How a turn ended that did not end by an answer.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum TurnBroke {
+    /// By an error of the agent or its provider.
+    Failed,
+    /// By the user.
+    Aborted,
+}
+
 /// The most characters of [`Background::label`].
 pub const BACKGROUND_LABEL_MAX_CHARS: usize = 40;
 
@@ -1133,6 +1201,7 @@ const CLIENT_TYPES: &[&str] = &[
     "session.unsubscribe",
     "term.answer",
     "term.stop",
+    "notice.seen",
     "term.commands",
     "term.submit",
     "term.submit-status",
@@ -1273,8 +1342,24 @@ pub struct TerminalInfo {
         deserialize_with = "lenient"
     )]
     pub permission_prompt: Option<PermissionPrompt>,
-    /// Its project manager is told about this status, and the user is not (ADR-0020). Only from
-    /// Daemons with [`crate::cap::MANAGER`].
+    /// What the user is told about this session, oldest first (capability `notice`): a
+    /// notification stands for each that is not `seen`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::notice::lenient_list"
+    )]
+    pub notices: Vec<crate::notice::Notice>,
+    /// What the user asked this session for is still open elsewhere (capability `notice`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub waits_for: Option<crate::notice::WaitsFor>,
+    /// The user is not told about this status: its project manager is (ADR-0020), or what they
+    /// asked for goes on (ADR-0021). Only from Daemons with [`crate::cap::MANAGER`]. A device that
+    /// knows `notices` goes by them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// The program does not read its input: some was refused, and more is refused until what
@@ -1955,6 +2040,8 @@ mod tests {
     fn terminals_roundtrip_startup_parameters() {
         let list = ServerMsg::Terminals {
             list: vec![TerminalInfo {
+                notices: Vec::new(),
+                waits_for: None,
                 rights: None,
                 completion_attention: None,
                 terminal: Uuid::new_v4(),
@@ -2104,6 +2191,8 @@ mod tests {
     fn terminals_roundtrip_skip_permissions() {
         let list = ServerMsg::Terminals {
             list: vec![TerminalInfo {
+                notices: Vec::new(),
+                waits_for: None,
                 rights: None,
                 completion_attention: None,
                 terminal: Uuid::new_v4(),
@@ -2142,6 +2231,8 @@ mod tests {
         let id = Uuid::new_v4();
         let list = ServerMsg::Terminals {
             list: vec![TerminalInfo {
+                notices: Vec::new(),
+                waits_for: None,
                 rights: None,
                 completion_attention: None,
                 terminal: id,
@@ -2256,6 +2347,8 @@ mod tests {
 
     fn info_with(status: Option<AgentStatus>) -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             completion_attention: None,
             terminal: Uuid::new_v4(),
@@ -2296,6 +2389,7 @@ mod tests {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         };
         let b = body(encode_msg(&msg, Some(1)).unwrap());
         assert_eq!(
@@ -2321,6 +2415,7 @@ mod tests {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             }
         );
     }
@@ -2340,6 +2435,7 @@ mod tests {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         };
         let b = body(encode_msg(&msg, Some(4)).unwrap());
         assert_eq!(
@@ -2362,6 +2458,7 @@ mod tests {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         };
         let b = body(encode_msg(&none, None).unwrap());
         assert!(!String::from_utf8_lossy(&b).contains("sessionId"));
@@ -2524,6 +2621,7 @@ mod tests {
             session_cwd: Some("/w".into()),
             background: Vec::new(),
             aside: false,
+            turn: None,
         };
         let b = body(encode_msg(&msg, Some(5)).unwrap());
         assert_eq!(
@@ -3619,6 +3717,7 @@ mod agent_control_tests {
             op: AgentOp::Send {
                 target: TerminalArg::new("a41d0000"),
                 text: "Run the tests".into(),
+                letter: None,
             },
         };
         let frame = encode_msg(&msg, Some(1)).unwrap();
@@ -3888,6 +3987,7 @@ mod peer_tests {
             op: AgentOp::Send {
                 target: TerminalArg::new("a41d0000"),
                 text: "Run the tests".into(),
+                letter: None,
             },
         };
         round_trip(

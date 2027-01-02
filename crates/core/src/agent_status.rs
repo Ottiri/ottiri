@@ -19,9 +19,10 @@
 use crate::chat::SESSION_ID_MAX;
 use crate::launch::agent_binary;
 use crate::sessions::valid_session_id;
+use crate::turn;
 use ottiri_platform::local;
 use ottiri_protocol::frame::{read_frame, Frame, MAX_FRAME_LEN};
-use ottiri_protocol::msg::{encode_msg, BackgroundTask, ClientMsg, Hello};
+use ottiri_protocol::msg::{encode_msg, BackgroundTask, ClientMsg, Hello, TurnFacts};
 use ottiri_protocol::{LaunchSpec, PROTOCOL};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -72,7 +73,7 @@ pub fn hook_agent(spec: &LaunchSpec) -> Option<HookAgent> {
 /// `Notification` needs you, `Stop` or `StopFailure` finished, `SessionEnd` ended). Codex has no hooks
 /// without writing `~/.codex`, so its `notify` reports finished, OSC 9 approval
 /// notifications in its output mean needs you, and input fills in working. Pi uses only
-/// lifecycle reports (initial idle is not a completion). Ended is final.
+/// lifecycle reports (initial idle is not a completion) and those of its extensions' dialogs. Ended is final.
 ///
 /// What no hook reports comes from the screen, and only when it is unmistakable: the folder
 /// trust question at the start ([`Tracker::on_question`]), and a turn that the "No" of a
@@ -94,9 +95,17 @@ pub struct Tracker {
     codex: Option<CodexState>,
     /// Codex said that it is done, and its `notify` did not report the turn yet.
     done: bool,
+    /// What its last output said that it became, one after the other.
+    moves: Vec<Move>,
     /// The turn ended, and the agent goes on by itself after what it left running
     /// ([`crate::background`]): still working, with no turn to interrupt.
     waits: bool,
+    /// Claude Code's id of the turn it reported last, and of the one that ended last.
+    turn: Option<String>,
+    over: Option<String>,
+    /// What Pi was before an extension's dialog, and whether the last report only ended that.
+    before: Option<AgentStatus>,
+    only_asked: bool,
 }
 
 impl Tracker {
@@ -109,7 +118,12 @@ impl Tracker {
             asking: None,
             codex: None,
             done: false,
+            moves: Vec::new(),
             waits: false,
+            turn: None,
+            over: None,
+            before: None,
+            only_asked: false,
         }
     }
 
@@ -122,11 +136,25 @@ impl Tracker {
     }
 
     fn set(&mut self, s: AgentStatus) -> bool {
-        if self.status == Some(AgentStatus::Ended) || self.status == Some(s) {
+        let another = s == AgentStatus::Finished && self.turn.is_some() && self.turn != self.over;
+        if self.status == Some(AgentStatus::Ended) || (self.status == Some(s) && !another) {
             return false;
+        }
+        if s == AgentStatus::Finished {
+            self.over = self.turn.clone();
         }
         self.status = Some(s);
         true
+    }
+
+    /// The next report is about turn `id`. Claude Code reads a message that came in the last
+    /// moment of a turn in a turn of its own, and no hook tells of its start: the end of a turn
+    /// that did not end yet is an end, also when the one before was the last thing it reported.
+    /// Codex's turns begin and end in its own words ([`CodexState`]), so its ids decide nothing.
+    pub fn in_turn(&mut self, id: Option<&str>) {
+        if self.agent == Some(HookAgent::Claude) {
+            self.turn = id.map(str::to_string).or(self.turn.take());
+        }
     }
 
     /// A hook's report. Refused for Terminals whose agent reports none.
@@ -135,8 +163,17 @@ impl Tracker {
             return Err("not an agent terminal".into());
         }
         if self.agent == Some(HookAgent::Pi) {
-            if s == AgentStatus::NeedsYou {
-                return Err("Pi does not report permission prompts".into());
+            // A dialog of an extension, also in a Pi that does nothing: then it does nothing again
+            // after it, and no turn is over.
+            self.only_asked = false;
+            if s == AgentStatus::NeedsYou && self.status != Some(s) {
+                self.before = self.status;
+            }
+            let asked = self.status == Some(AgentStatus::NeedsYou) && s == AgentStatus::Finished;
+            if asked && self.before != Some(AgentStatus::Working) {
+                self.status = self.before;
+                self.only_asked = true;
+                return Ok(true);
             }
             // Startup idle is not a completed turn (and must not create unread status).
             if self.status.is_none() && s == AgentStatus::Finished {
@@ -160,6 +197,11 @@ impl Tracker {
         let changed = self.on_event(status)?;
         self.waits = waits;
         Ok(changed)
+    }
+
+    /// Whether the last report only said that a dialog in an idle Pi is gone.
+    pub fn only_asked(&self) -> bool {
+        self.only_asked
     }
 
     /// Whether the agent only waits for work in the background.
@@ -246,6 +288,12 @@ impl Tracker {
         self.done && self.status == Some(AgentStatus::Working)
     }
 
+    /// What the last [`Tracker::on_output`] changed, one after the other. A turn can begin and break in
+    /// one of them.
+    pub fn moves(&self) -> &[Move] {
+        &self.moves
+    }
+
     /// That report did not come.
     pub fn on_done_unreported(&mut self) -> bool {
         self.done_unreported() && self.set(AgentStatus::Finished)
@@ -306,20 +354,21 @@ impl Tracker {
     }
 
     /// Output the Terminal printed. Only Codex's is scanned, for OSC 9 notifications and its own
-    /// state. `Idle` ends a turn that was interrupted or refused; the end of any other turn is
-    /// `Done`, which its `notify` reports with the session, if it does
+    /// state. `Idle` ends a turn that was interrupted or refused, and `Error` one that broke; the end
+    /// of any other turn is `Done`, which its `notify` reports with the session, if it does
     /// ([`Tracker::done_unreported`]).
     pub fn on_output(&mut self, data: &[u8]) -> bool {
         if self.agent != Some(HookAgent::Codex) {
             return false;
         }
         let before = self.status;
+        self.moves.clear();
         for said in self.osc.feed(data) {
-            self.done = said == Osc::Codex(CodexState::Done);
+            let was_done = std::mem::replace(&mut self.done, said == Osc::Codex(CodexState::Done));
             match said {
                 Osc::Notification => {
                     self.codex = self.codex.map(|_| CodexState::Blocked);
-                    self.set(AgentStatus::NeedsYou);
+                    self.moves_to(AgentStatus::NeedsYou, None);
                 }
                 Osc::Codex(state) => {
                     self.codex = Some(state);
@@ -329,18 +378,30 @@ impl Tracker {
                     );
                     match state {
                         _ if self.asking.is_some() => {}
-                        CodexState::Working => {
-                            self.set(AgentStatus::Working);
+                        CodexState::Working => self.moves_to(AgentStatus::Working, None),
+                        CodexState::Idle | CodexState::Error if running => {
+                            let cut = match state {
+                                CodexState::Error => Some(Cut::Broke),
+                                _ => (!was_done).then_some(Cut::Idle),
+                            };
+                            self.moves_to(AgentStatus::Finished, cut);
                         }
-                        CodexState::Idle if running => {
-                            self.set(AgentStatus::Finished);
-                        }
-                        CodexState::Idle | CodexState::Blocked | CodexState::Done => {}
+                        CodexState::Idle
+                        | CodexState::Error
+                        | CodexState::Blocked
+                        | CodexState::Done => {}
                     }
                 }
             }
         }
-        self.status != before
+        // A turn that ended is news, also when it began in the same moment.
+        self.status != before || self.moves.iter().any(|it| it.0 == AgentStatus::Finished)
+    }
+
+    fn moves_to(&mut self, status: AgentStatus, cut: Option<Cut>) {
+        if self.set(status) {
+            self.moves.push((status, cut));
+        }
     }
 
     /// The run's process ended.
@@ -389,7 +450,20 @@ enum CodexState {
     /// It asks something (`state=blocked:app=codex:kind=permission`).
     Blocked,
     Done,
+    /// The turn broke, such as by an error of the model. `notify` does not report it.
+    Error,
 }
+
+/// How a turn of Codex ended that is not done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// It does nothing any more: interrupted or refused, when the user did something like that.
+    Idle,
+    Broke,
+}
+
+/// A status, and how the turn ended when that was not as usual.
+pub type Move = (AgentStatus, Option<Cut>);
 
 /// What the scanner finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,6 +539,7 @@ impl OscScanner {
                 b"working" => CodexState::Working,
                 b"blocked" => CodexState::Blocked,
                 b"done" => CodexState::Done,
+                b"error" => CodexState::Error,
                 _ => return None,
             };
             return (parts.next() == Some(b"app=codex")).then_some(Osc::Codex(state));
@@ -667,6 +742,8 @@ struct EventArgs {
     incarnation: Option<String>,
     /// Claude Code's `SessionStart`: only a valid hook input on stdin is sent, link-only.
     link_only: bool,
+    /// Read what the turn did from stdin, as a [`TurnFacts`] (Pi's extension).
+    turn: bool,
 }
 
 fn parse_event_args(args: &[OsString]) -> Result<EventArgs, String> {
@@ -675,6 +752,7 @@ fn parse_event_args(args: &[OsString]) -> Result<EventArgs, String> {
     let mut stdin = false;
     let (mut session, mut reason, mut seq, mut incarnation) = (None, None, None, None);
     let mut link_only = false;
+    let mut turn = false;
     let mut pos: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -711,6 +789,8 @@ fn parse_event_args(args: &[OsString]) -> Result<EventArgs, String> {
             stdin = true;
         } else if s == "--link-only" {
             link_only = true;
+        } else if s == "--turn" {
+            turn = true;
         } else if s == "-v" || s == "--verbose" {
             verbose = true;
         } else {
@@ -741,6 +821,7 @@ fn parse_event_args(args: &[OsString]) -> Result<EventArgs, String> {
         seq,
         incarnation,
         link_only,
+        turn,
     })
 }
 
@@ -958,6 +1039,7 @@ struct PlannedEvent {
     cwd: Option<String>,
     background: Vec<BackgroundTask>,
     aside: bool,
+    turn: Option<TurnFacts>,
 }
 
 /// Pi's reasons for entering a session (`session_start`'s `reason`).
@@ -1021,6 +1103,7 @@ fn plan_event(
         cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: a.payload.as_deref().and_then(turn::of_codex),
     }))
 }
 
@@ -1041,6 +1124,7 @@ fn send_planned(e: &PlannedEvent) -> Result<(), String> {
         session_cwd: e.cwd.clone(),
         background: e.background.clone(),
         aside: e.aside,
+        turn: e.turn.clone(),
     };
     send_request(&e.socket, ev, CLIENT_TIMEOUT).map(drop)
 }
@@ -1099,13 +1183,15 @@ fn exchange(
 }
 
 /// The hook client: `event <terminal|-> <status> [payload] [--socket PATH] [--stdin]
+/// [--turn]
 /// [--session ID [--reason R] [--seq N]] [-v]`.
 ///
 /// `-` reads `<terminal>.<run>` from [`TERMINAL_ID_ENV`]; the socket comes from `--socket`,
 /// [`EVENT_SOCKET_ENV`]. A Codex payload that is not a turn end sends
 /// nothing. `--session` names the session the agent is in (Pi), with the reason it entered
 /// it and a sequence number. `--stdin` reads a Claude Code hook input (bounded); a
-/// `SessionStart` input is sent link-only. Gives up within seconds, and by default exits 0: a failing
+/// `SessionStart` input is sent link-only. `--turn` reads what the turn did instead, as Pi's
+/// extension tells it. Gives up within seconds, and by default exits 0: a failing
 /// Claude Code `Stop` hook (exit 2) would keep the turn from ending. `-v` prints why
 /// nothing was recorded. `--strict` instead exits 1 on any reporting failure.
 pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
@@ -1113,7 +1199,11 @@ pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> 
     let r = parse_event_args(args).and_then(|a| match plan_event(&a, env)? {
         Some(mut e) => {
             // Read only once there is something to send it with.
-            let input = a.stdin.then(read_hook_input).flatten();
+            let input = (a.stdin || a.turn).then(read_hook_input).flatten();
+            if a.turn {
+                e.turn = input.as_deref().and_then(turn::of_pi);
+                return send_planned(&e);
+            }
             if e.status == AgentStatus::Ended && input.as_deref().is_some_and(hook_input_continues)
             {
                 return Ok(());
@@ -1128,6 +1218,8 @@ pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> 
                 Some(None) => return Ok(()),
                 // `--link-only` fails closed: no valid `SessionStart` input, nothing sent.
                 None if a.link_only => return Ok(()),
+                // Codex's facts came with its payload.
+                None if !a.stdin => {}
                 None => {
                     e.session = e
                         .session
@@ -1137,6 +1229,9 @@ pub fn event_main(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> 
                         e.background = hook_input_background(input);
                     }
                     e.aside = hook_input_aside(input);
+                    if !e.aside {
+                        e.turn = turn::of_claude(input);
+                    }
                 }
             }
             send_planned(&e)
@@ -1206,7 +1301,6 @@ mod tests {
         }
         assert!(!t.on_output(b"Working... \x1b]9;Approval requested\x07"));
         assert_eq!(t.status(), None);
-        assert!(t.on_event(NeedsYou).is_err());
         assert_eq!(t.on_event(Working), Ok(true));
         for input in [b"\x1b".as_slice(), b"\x03", b"\r"] {
             assert!(!t.on_input(input));
@@ -1473,6 +1567,7 @@ mod tests {
     #[test]
     fn codex_says_its_state_itself() {
         let says = |state: &str| format!("\x1b]7501;state={state}:app=codex\x1b\\").into_bytes();
+        let cut = |t: &Tracker| t.moves().last().and_then(|it| it.1);
         let ready = || {
             let mut t = codex();
             assert!(!t.on_output(&says("idle")));
@@ -1503,6 +1598,7 @@ mod tests {
         assert_eq!(t.status(), Some(Finished));
         let mut t = asking();
         assert!(t.on_output(&[says("working"), says("idle")].concat()));
+        assert_eq!(cut(&t), Some(Cut::Idle));
         assert!(!t.on_input(b"3"));
         assert_eq!(t.status(), Some(Finished));
         // "Yes": the turn goes on until `notify` ends it, and the next question asks again.
@@ -1533,6 +1629,26 @@ mod tests {
         assert!(!t.done_unreported());
         t.on_output(&[says("working"), says("done"), says("working")].concat());
         assert!(!t.on_done_unreported());
+        // A turn that broke has no report either.
+        let mut t = ready();
+        t.on_output(&says("working"));
+        assert!(t.on_output(&says("error")));
+        assert_eq!((t.status(), cut(&t)), (Some(Finished), Some(Cut::Broke)));
+        assert!(!t.on_output(&says("idle")) && cut(&t).is_none());
+        // One that begins and breaks in the same moment is a turn all the same, whatever comes next.
+        for (end, how) in [("error", Cut::Broke), ("idle", Cut::Idle)] {
+            let broke = [(Working, None), (Finished, Some(how))];
+            let mut both = [says("working"), says(end)].concat();
+            assert!(t.on_output(&both));
+            assert_eq!(t.moves(), broke);
+            both.extend(says("working"));
+            assert!(t.on_output(&both));
+            assert_eq!(t.moves(), [&broke[..], &[(Working, None)]].concat());
+            assert!(t.on_output(&says("idle")));
+        }
+        // Idle before the report of a turn that is done cuts nothing off.
+        t.on_output(&[says("working"), says("done")].concat());
+        assert!(t.on_output(&says("idle")) && cut(&t).is_none());
         // An Esc at a question is told once, by Codex.
         let mut t = asking();
         assert!(!t.on_input(b"\x1b"));
@@ -1835,6 +1951,7 @@ mod tests {
                 cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
         };
         let want = ev("/s.sock", 7, Finished, None);
@@ -2183,6 +2300,7 @@ mod tests {
             seq: None,
             incarnation: None,
             link_only: false,
+            turn: false,
         };
         assert_eq!(p(&["-", "finished", "--socket", "/s.sock", "-v"]), want);
         assert_eq!(p(&["-", "--socket=/s.sock", "finished", "--verbose"]), want);

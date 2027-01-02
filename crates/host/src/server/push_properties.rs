@@ -143,21 +143,119 @@ fn a_phone_is_told_what_its_app_registered_for_and_can_read() {
             window: Duration::from_secs(10),
             timeout: Duration::from_secs(10),
             retry: Duration::from_secs(10),
+            hold: Duration::from_secs(10),
             hooks: PushHooks::default(),
         };
         let mut push = Push::new(dir.path().join("ring"), cfg());
         push.on_head(1, &ring);
         for ([needs_you, finished, asks_access], reads, restarts) in registers {
             let asked = PushTriggers { needs_you, finished, asks_access };
-            push.register(Some(&me), "opb1.k.AAAA", &seal, asked, reads, false).unwrap();
+            push.register(Some(&me), "opb1.k.AAAA", &seal, asked, Reads { asks_access: reads, ..Default::default() }).unwrap();
             if restarts {
                 push = Push::new(dir.path().join("ring"), cfg());
                 push.on_head(1, &ring);
             }
             let told = lock(&push.inner).file.mobiles[&me.sign_key].triggers;
-            prop_assert_eq!(wants(&told, &What::Status(AgentStatus::NeedsYou)), needs_you);
-            prop_assert_eq!(wants(&told, &What::Status(AgentStatus::Finished)), finished);
-            prop_assert_eq!(wants(&told, &What::Access(vec![])), asks_access && reads);
+            prop_assert_eq!(wants(&told, &What::Notice(Uuid::nil(), NoticeKind::Question)), needs_you);
+            prop_assert_eq!(wants(&told, &What::Notice(Uuid::nil(), NoticeKind::Finished)), finished);
+            prop_assert_eq!(wants(&told, &What::Notice(Uuid::nil(), NoticeKind::Access)), asks_access && reads);
+        }
+    });
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Told {
+    Asks(u8),
+    Seen(u8),
+    /// A person is at a Desktop, or not any more.
+    Person(bool),
+    /// Everything that waits goes to the phone.
+    Sent,
+    Restart,
+}
+
+/// Bug: a question that waited for a person at the Desktop was lost when the Host started again. One
+/// that came while a person was there waits exactly once until it is sent, whatever else happens.
+#[test]
+fn an_open_question_waits_once_until_it_is_sent() {
+    let keys = DeviceKeys::from_seeds(&[10; 32], &[11; 32]);
+    let me = Member::new("m", Role::Mobile, keys.sign_key(), keys.noise_key(), 2);
+    let seeds = |s: u8| DeviceKeys::from_seeds(&[s; 32], &[s + 1; 32]);
+    let first = testing::computer("wss://r.example", 1, &seeds(1), &seeds(101));
+    let second = testing::enroll(&first, &seeds(1), 2, &[("m", Role::Mobile, &keys)]);
+    let ring = RosterChain::from_chain(vec![first, second]).unwrap();
+    let seal = DeviceKeys::from_seeds(&[200; 32], &[201; 32])
+        .noise_key()
+        .to_b64();
+    let id = |n: u8| Uuid::from_u128(u128::from(n) + 1);
+    let step = prop_oneof![
+        3 => (0u8..4).prop_map(Told::Asks),
+        1 => (0u8..4).prop_map(Told::Seen),
+        1 => any::<bool>().prop_map(Told::Person),
+        1 => Just(Told::Sent),
+        2 => Just(Told::Restart),
+    ];
+    proptest!(ProptestConfig::with_cases(64), |(steps in prop::collection::vec(step, 1..20))| {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            let cfg = PushConfig {
+                window: Duration::from_secs(10),
+                timeout: Duration::from_secs(10),
+                retry: Duration::from_secs(10),
+                hold: Duration::from_secs(10),
+                hooks: PushHooks::default(),
+            };
+            let push = Push::new(dir.path().join("ring"), cfg);
+            push.on_head(1, &ring);
+            push
+        };
+        let notice = |n: u8| -> Notice {
+            serde_json::from_value(serde_json::json!({"id": id(n), "kind": "question", "at": 1})).unwrap()
+        };
+        let mut push = start();
+        let all = PushTriggers { needs_you: true, finished: true, asks_access: true };
+        push.register(Some(&me), "opb1.k.AAAA", &seal, all, Reads::default()).unwrap();
+        // The open questions, one in each session, and whether it waits. Is a person there?
+        let (mut open, mut person) = (std::collections::BTreeMap::new(), false);
+        for step in steps {
+            match step {
+                Told::Asks(n) => {
+                    open.entry(n).or_insert(person);
+                    push.notices(id(n), 1, &[notice(n)]);
+                    let asked = lock(&push.inner).queue.pop_front();
+                    asked.into_iter().for_each(|ev| push.inner.offer(ev, false));
+                }
+                Told::Seen(n) => {
+                    if open.remove(&n).is_some() {
+                        push.notices(id(n), 1, &[]);
+                        let mut st = lock(&push.inner);
+                        st.queue.clear();
+                        st.held.retain(|(_, ev)| ev.terminal != id(n));
+                    }
+                }
+                Told::Person(there) => {
+                    person = there;
+                    let ttl = if there { 30_000 } else { 0 };
+                    push.attend(1, crate::server::role::Role::Desktop, id(100), &[id(9)], ttl);
+                }
+                Told::Sent => {
+                    lock(&push.inner).held.clear();
+                    open.values_mut().for_each(|waits| *waits = false);
+                }
+                Told::Restart => {
+                    push.inner.save().unwrap();
+                    push = start();
+                    person = false;
+                    for n in open.keys() {
+                        push.restored(id(*n), 1, &[notice(*n)]);
+                    }
+                }
+            }
+            let st = lock(&push.inner);
+            for (n, waits) in &open {
+                let held = st.held.iter().filter(|(_, ev)| ev.terminal == id(*n)).count();
+                prop_assert_eq!(held, usize::from(*waits));
+            }
         }
     });
 }

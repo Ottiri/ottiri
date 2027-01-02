@@ -167,7 +167,7 @@ it('nothing a person would have done goes out while it is closed', async () => {
         reached.length = 0;
         const free = !closed || FREE.includes(name);
         const result = Promise.resolve(c[name]());
-        if (free || name === 'markRead') await result;
+        if (free || name === 'markRead' || name === 'noticeSeen') await result;
         else await expect(result).rejects.toEqual(new RingError({ kind: 'stale', reason: 'locked' }));
         expect(reached).toEqual(free ? [name] : []);
         reached.length = 0;

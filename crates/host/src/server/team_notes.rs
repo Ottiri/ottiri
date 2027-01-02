@@ -3,6 +3,7 @@
 //! agent that runs already, so this types a line for it, as soon as its input is free.
 
 use super::inbox::Letter;
+use super::letters::From;
 use super::registry::Daemon;
 use super::terminal::{self, Terminal};
 use ottiri_protocol::agent_control::NOTE;
@@ -56,7 +57,7 @@ pub(crate) fn tell(d: Weak<Daemon>, id: Uuid, run: u64) {
             true => End::Done,
             false => {
                 let still = |d: &Arc<Daemon>| d.projects.role(&t) == role;
-                deliver(d, &t, line(role.as_ref()), &still)
+                deliver(d, From::Nobody, &t, line(role.as_ref()), &still)
             }
         };
         let knows = if matches!(end, End::Done | End::Never) {
@@ -112,15 +113,33 @@ pub(crate) enum End {
     Failed,
 }
 
-/// Waits as long as the agent works.
+/// Waits as long as the agent works. `from`: whose work the line is about.
 /// `still`: whether the line still says what is so.
 pub(crate) fn deliver(
     d: Arc<Daemon>,
+    from: From,
     t: &Arc<Terminal>,
     text: String,
     still: &dyn Fn(&Arc<Daemon>) -> bool,
 ) -> End {
-    let (reply, spec) = (Uuid::new_v4(), t.spec());
+    let reply = Uuid::new_v4();
+    let letters = d.letters.clone();
+    letters.reserve(&d, reply, from, t.id, d.attribution.print(&text));
+    let end = give(d, t, reply, text, still);
+    if end != End::Done {
+        letters.returned(reply);
+    }
+    end
+}
+
+fn give(
+    d: Arc<Daemon>,
+    t: &Arc<Terminal>,
+    reply: Uuid,
+    text: String,
+    still: &dyn Fn(&Arc<Daemon>) -> bool,
+) -> End {
+    let spec = t.spec();
     if ottiri_core::chat::inbox_agent(&spec).is_some() {
         let taken = d
             .inbox

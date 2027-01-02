@@ -1,5 +1,7 @@
 // Per-launch Pi 1.4+ lifecycle and session reporting, the Ottiri tools and the messages
-// from Ottiri. No prompt, input, output or provider data is read: only session and entry ids and the session file's header. Every report
+// from Ottiri. No output or provider data is read: only session and entry ids, the session file's
+// header, and the messages that a turn has read. Those go to the Host on this computer, which
+// compares them with the ones it delivered and keeps none. Every report
 // names the session Pi is in, why Pi entered it, a random id of this Pi process and a
 // number that only grows within it (kept on globalThis, so a /reload, which loads this
 // module again, continues them). After a move in the session tree it appends one empty
@@ -178,6 +180,25 @@ export default function (pi) {
     s.wait = undefined;
   }
 
+  // What the turn did (`TurnFacts`): with "working" the message that began it, with "finished"
+  // those that it read and how it broke off, if it did. Only the newest: the Host takes no more.
+  const MESSAGES = 20;
+  function textOf(message) {
+    const parts = typeof message.content === "string" ? [message.content]
+      : (message.content ?? []).filter(part => part?.type === "text").map(part => part.text);
+    return parts.join("\n");
+  }
+  function began(s, message) {
+    s.read = [];
+    s.failed = false;
+    s.turn = typeof message === "string" ? { message } : undefined;
+  }
+  function ended(s, aborted) {
+    const broke = aborted ? "aborted" : s.failed ? "failed" : undefined;
+    s.turn = s.read && { read: s.read, ...(broke ? { broke } : {}) };
+    s.read = undefined;
+  }
+
   function attempt(s, status) {
     // An uncertain opposite-status send invalidates old acknowledgement knowledge.
     if (s.ack !== status) s.ack = undefined;
@@ -199,9 +220,12 @@ export default function (pi) {
         const report = s.sid
           ? ["--session", s.sid, "--incarnation", shared.incarnation, "--seq", String(s.seq), ...(s.reason ? ["--reason", s.reason] : [])]
           : [];
-        child = spawn(exe, ["event", "--strict", ...report, "-", status], {
-          shell: false, env, stdio: "ignore", windowsHide: true,
+        const turn = s.turn;
+        child = spawn(exe, ["event", "--strict", ...(turn ? ["--turn"] : []), ...report, "-", status], {
+          shell: false, env, stdio: [turn ? "pipe" : "ignore", "ignore", "ignore"], windowsHide: true,
         });
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(JSON.stringify(turn));
         child.once("error", () => finish(false));
         child.once("exit", code => finish(code === 0));
         timer = setTimeout(() => finish(false, true), 2500);
@@ -211,8 +235,11 @@ export default function (pi) {
     });
   }
 
-  async function pump(s) {
-    if (s.closed || s.running) return;
+  function pump(s) {
+    if (!s.running) s.sending = sends(s);
+  }
+  async function sends(s) {
+    if (s.closed) return;
     s.running = true;
     try {
       while (!s.closed && s.pending) {
@@ -230,7 +257,7 @@ export default function (pi) {
               s.retry = undefined;
               if (s.closed || revision !== s.revision) return;
               s.pending = true;
-              void pump(s);
+              pump(s);
             }, 250);
           } else {
             try { s.ctx.ui.notify("ottiri: Pi status reporting unavailable", "warning"); } catch { /* stale/no UI */ }
@@ -256,7 +283,7 @@ export default function (pi) {
     if (s.ack === status) return Promise.resolve();
     s.pending = true;
     const firstAttempt = new Promise(resolve => { s.wait = resolve; });
-    void pump(s);
+    pump(s);
     return firstAttempt;
   }
 
@@ -266,10 +293,29 @@ export default function (pi) {
       s.idle = undefined;
       if (s.closed || s.desired !== "working") return;
       try {
-        if (s.ctx.isIdle()) { void desire(s, "finished"); return; }
+        if (s.ctx.isIdle()) { s.busy = false; ended(s, false); void desire(s, "finished"); return; }
         active(s);
       } catch { stop(s); }
     }, 250);
+  }
+
+  // An extension's dialog waits for the user, or not any more. Pi does not wait for these handlers,
+  // so what was said before goes first. It is no turn, and says nothing of one.
+  async function shows(s) {
+    while (s.running) await s.sending;
+    const status = s.asks ? "needs-you" : s.busy ? "working" : "finished";
+    if (s.closed || s.desired === status) return;
+    s.turn = undefined;
+    const sent = desire(s, status);
+    if (status === "working") active(s);
+    await sent;
+  }
+  for (const [event, asks] of [["ui_prompt_start", true], ["ui_prompt_end", false]]) {
+    pi.on(event, async () => {
+      if (!session || session.closed) return;
+      session.asks = asks;
+      await shows(session);
+    });
   }
 
   pi.on("session_start", async (event, ctx) => {
@@ -284,8 +330,9 @@ export default function (pi) {
     } catch { s.sid = undefined; }
     try {
       const status = ctx.isIdle() ? "finished" : "working";
+      s.busy = status === "working";
       const sent = desire(s, status);
-      if (status === "working") active(s);
+      if (s.busy) active(s);
       listen(s);
       await sent;
     } catch { stop(s); }
@@ -303,9 +350,12 @@ export default function (pi) {
       }
       const s = session;
       if (!s || s.closed) return;
+      if (!s.read) began(s, event === "before_agent_start" ? said?.prompt : undefined);
+      s.busy = true;
       const sent = desire(s, "working");
       active(s);
       await sent;
+      if (s.asks) await shows(s);
     });
   }
   // Into a run that goes on, Pi queues it after this; without one, before_agent_start follows.
@@ -316,18 +366,26 @@ export default function (pi) {
   });
   pi.on("message_start", said => {
     const message = said?.message;
-    if (message?.role !== "user" || !handed.length) return;
-    const parts = typeof message.content === "string" ? [message.content]
-      : (message.content ?? []).filter(part => part?.type === "text").map(part => part.text);
-    has(parts.join("\n"));
+    if (message?.role !== "user") return;
+    const text = textOf(message);
+    // Now its model reads it.
+    if (session && text) session.read = [...(session.read ?? []), text].slice(-MESSAGES);
+    if (handed.length) has(text);
+  });
+  pi.on("agent_end", said => {
+    const last = (said?.messages ?? []).filter(message => message?.role === "assistant").pop();
+    if (session) session.failed = last?.stopReason === "error";
   });
   // agent_end can be followed by retries, compaction or queued continuations.
-  pi.on("agent_settled", async () => {
+  pi.on("agent_settled", async said => {
     const s = session;
     if (!s || s.closed) return;
     clearTimeout(s.idle);
     s.idle = undefined;
+    s.busy = false;
+    ended(s, said?.aborted === true);
     await desire(s, "finished");
+    if (s.asks) await shows(s);
   });
   // The header of session file `file` as Pi reads it: blank and malformed lines skipped,
   // the first parsed entry. Reads at most 64 KiB.

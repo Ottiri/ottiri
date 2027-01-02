@@ -371,6 +371,7 @@ impl Env {
                     session_cwd: None,
                     background: Vec::new(),
                     aside: false,
+                    turn: None,
                 })
                 .unwrap();
         }

@@ -20,6 +20,7 @@ pub mod files;
 pub mod git;
 pub mod last_line;
 pub mod launch;
+pub mod letters;
 pub mod local_ipc;
 pub mod log_file;
 pub mod memories;
@@ -40,6 +41,7 @@ pub mod terminal;
 pub mod text_projection;
 pub mod time;
 pub mod transfer;
+mod turn;
 
 #[cfg(test)]
 pub(crate) mod testutil;

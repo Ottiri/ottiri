@@ -134,6 +134,7 @@ impl App {
         let look = self.look.borrow();
         self.ui.set_default_agent(look.agent.as_str().into());
         self.ui.set_notifies(look.notify);
+        self.ui.set_agent_words(look.agent_words);
         let shells = ottiri_platform::process::shells();
         let chosen = shells
             .iter()
@@ -488,6 +489,11 @@ impl App {
 
     pub(super) fn flip_notifies(&self) {
         self.keep_look(|look| look.notify = !look.notify);
+    }
+
+    pub(super) fn flip_agent_words(&self) {
+        self.keep_look(|look| look.agent_words = !look.agent_words);
+        self.refresh();
     }
 
     /// What to do on a computer that cannot be updated from here.

@@ -12,7 +12,7 @@ use std::sync::mpsc;
 
 const T5: Duration = Duration::from_secs(5);
 
-const FEATURES: [&str; 9] = [
+const FEATURES: [&str; 10] = [
     FEATURE_RIGHTS,
     FEATURE_RING_CONTROL,
     FEATURE_RIGHTS_READ,
@@ -20,6 +20,7 @@ const FEATURES: [&str; 9] = [
     FEATURE_ANSWER,
     FEATURE_STOP,
     FEATURE_COMMANDS,
+    FEATURE_NOTICE,
     FEATURE_REPLY,
     FEATURE_CONVERSATION,
 ];
@@ -76,6 +77,10 @@ fn ask(
             p.term_commands(t, tell(tx));
             (Some(FEATURE_COMMANDS), false)
         }
+        8 => {
+            p.notice_seen(t, t, false, tell(tx));
+            (Some(FEATURE_NOTICE), false)
+        }
         _ => {
             p.term_close(t, tell(tx));
             (None, true)
@@ -92,8 +97,8 @@ proptest! {
     #[test]
     fn a_new_owner_gets_only_what_it_knows_and_a_lost_one_leaves_changes_open(
         owners in prop::collection::vec((
-            prop::collection::hash_set(prop::sample::select(&FEATURES[..]), 0..9),
-            prop::collection::vec(0usize..9, 0..6),
+            prop::collection::hash_set(prop::sample::select(&FEATURES[..]), 0..10),
+            prop::collection::vec(0usize..10, 0..6),
             prop::option::of(any::<bool>()),
         ), 1..4)
     ) {
@@ -114,7 +119,7 @@ proptest! {
             }
             *client.out.lock().unwrap() = Some(Outbox::new(Arc::new(Assembly::default())));
             for before in &old {
-                let (.., answer) = ask(before, 8);
+                let (.., answer) = ask(before, 9);
                 prop_assert_eq!(answer.recv_timeout(T5).unwrap(), crate::HostErrorCode::Offline);
             }
             let proxy = client.proxy(&host).unwrap();

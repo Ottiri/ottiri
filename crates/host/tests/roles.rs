@@ -384,6 +384,7 @@ fn mobile_refuses_term_event_desktop_reports() {
         session_cwd: None,
         background: Vec::new(),
         aside: false,
+        turn: None,
     };
     // Hooks report from the Host itself; a phone never does.
     refused(e.mob.request(&ev(0)));

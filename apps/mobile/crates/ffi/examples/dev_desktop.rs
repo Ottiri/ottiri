@@ -23,8 +23,8 @@
 //! (`opb1.dev.<n>`) when it names a device token; `/v1/push` records the push and prints it.
 //! With `--adb <serial>` (only
 //! an emulator: `emulator-<port>` or `127.0.0.1:<port>`) each push is delivered to the app's debug
-//! receiver (`am broadcast`), as FCM would. With `--apns-dir <dir>` instead (the iOS
-//! simulator) each push is written to `<dir>/push-<k>.apns`, the body the Push Gateway sends
+//! receiver (`am broadcast`), as FCM would. With `--apns-dir <dir>` (the iOS simulator; with
+//! `--adb` too, each phone gets its own pushes) each push is written to `<dir>/push-<k>.apns`, the body the Push Gateway sends
 //! to APNs (`push/core/apns.ts`), for `xcrun simctl push <udid> <file>`. `PR <k>` delivers
 //! recorded push `k` again (a replay).
 //!
@@ -97,6 +97,11 @@
 //!   `j` of the same Host; `link "words"` is a pick-one request with that hint; `answer` asks
 //!   to answer Permission Prompts too; the rest is the reason. The answer is printed
 //!   (`[host n] ottiri_request: {…}`).
+//! - `N <h> <i> <json>` (`--notices`): what Terminal `i` tells the user from now on, as
+//!   `{"notices": [{"kind": "needed", "text": "…"}], "waitsFor": {"name": "…"}}` (NOTICES.md).
+//!   `id` and `at` are added. `NS <h> <i> <k> [done]`: the user saw its notice `k` at the Desktop.
+//! - `E <h> <i> <secs>`: a person is at the Desktop and looks at Terminal `i` for so long (at most 120;
+//!   0: they left). A question of another session then waits before it is pushed.
 //! - `M [h] <i> <j> <text>`: Terminal `i`'s agent sends `text` to Terminal `j`
 //!   (the tool `ottiri_send`): it needs a Link to `j` (or Control). The Daemon types it with its
 //!   sender line; the phone shows who sent it.
@@ -190,7 +195,9 @@ impl Workerd {
         let mut cmd = std::process::Command::new(&bin);
         cmd.current_dir(&root)
             .arg("serve")
-            .arg("workerd/config.capnp")
+            .arg("--experimental")
+            // The Relay as shipped, and it also reaches the fake gateway on this computer.
+            .arg("workerd/config.test.capnp")
             .arg(format!("--socket-addr=http=127.0.0.1:{port}"))
             .arg(format!(
                 "--directory-path=disk={}",
@@ -1015,12 +1022,16 @@ struct Host {
     no_stream: bool,
     /// `--hide-cap`.
     hide: Vec<String>,
+    /// The ids of what each Terminal tells the user (`N`).
+    told: std::collections::HashMap<uuid::Uuid, Vec<uuid::Uuid>>,
     /// `P`: the protocol range offered, if not the default.
     protocol: Option<ProtocolRange>,
     /// `K`: capabilities hidden on top of `hide`.
     hidden: Vec<String>,
     /// `Y`: the next `term.submit`'s answer is held.
     hold_submit: Arc<AtomicBool>,
+    /// The connection of the person at the Desktop (`E`).
+    person: Option<Desk>,
     /// Set while the Daemon stops: a held answer is let go.
     stopping: Arc<AtomicBool>,
 }
@@ -1038,9 +1049,11 @@ impl Host {
             terms: vec![],
             no_stream,
             hide,
+            told: Default::default(),
             protocol: None,
             hidden: vec![],
             hold_submit: Arc::new(AtomicBool::new(false)),
+            person: None,
             stopping: Arc::new(AtomicBool::new(false)),
         };
         h.seed();
@@ -1060,6 +1073,7 @@ impl Host {
         // The fake agent's console echoes nothing of a paste, so the Daemon's reply settle check
         // ("no-echo-yet") would never pass: off, as the Daemon's own probes switch it.
         c.submit_settle = false;
+        c.test_notices = std::env::args().any(|a| a == "--notices");
         if self.no_stream {
             c.hide_capabilities = vec!["session.stream".into()];
         }
@@ -1676,6 +1690,7 @@ impl Host {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         });
         t.status = Some(status);
         println!(
@@ -1684,6 +1699,55 @@ impl Host {
             i + 1,
             t.id
         );
+    }
+
+    /// `N` and `NS`: Terminal `i` tells the user `json`, or the user saw its notice `k`.
+    fn notices(&mut self, i: usize, rest: &str, seen: bool) -> Result<(), String> {
+        let id = self.terms.get(i).ok_or("no such Terminal")?.id;
+        let mut desk = self.desk().ok_or("the Host is stopped")?;
+        if seen {
+            let (k, done) = rest.split_once(' ').unwrap_or((rest, ""));
+            let told = self.told.get(&id);
+            let at = k.parse::<usize>().ok().and_then(|k| k.checked_sub(1));
+            let notice = at.and_then(|k| told?.get(k).copied());
+            desk.request(&ClientMsg::NoticeSeen {
+                terminal: id,
+                notice: notice.ok_or("no such notice")?,
+                done: done == "done",
+            })?;
+            return Ok(());
+        }
+        let mut params: serde_json::Value =
+            serde_json::from_str(rest).map_err(|e| e.to_string())?;
+        let now = std::time::SystemTime::now();
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let mut ids = vec![];
+        let list = params.get_mut("notices").and_then(|it| it.as_array_mut());
+        for notice in list.into_iter().flatten() {
+            ids.push(uuid::Uuid::new_v4());
+            notice["id"] = json!(ids.last());
+            notice["at"] = json!(now.as_millis() as u64);
+        }
+        params["terminal"] = json!(id);
+        let method = "test_notices".into();
+        desk.request(&ClientMsg::Call { method, params })?;
+        self.told.insert(id, ids);
+        Ok(())
+    }
+
+    /// `E`: a person looks at Terminal `i` at the Desktop for `secs`.
+    fn person(&mut self, i: usize, secs: u64) -> Result<(), String> {
+        let id = self.terms.get(i).ok_or("no such Terminal")?.id;
+        // The Host forgets them with the connection.
+        self.person = None;
+        let mut desk = self.desk().ok_or("the Host is stopped")?;
+        desk.request(&ClientMsg::TermAttended {
+            terminals: vec![id],
+            ttl_ms: secs * 1000,
+            attendant: uuid::Uuid::new_v4(),
+        })?;
+        self.person = (secs > 0).then_some(desk);
+        Ok(())
     }
 
     /// `P` and `K`: stop, wait past the second presence `since` resolves to, start.
@@ -1761,7 +1825,8 @@ fn now_iso() -> String {
 /// What the fake gateway recorded, and where it delivers.
 struct PushGateway {
     pushes: std::sync::Mutex<Vec<serde_json::Value>>,
-    blobs: std::sync::atomic::AtomicU64,
+    /// The platform of each registration: push blob `opb1.dev.<n>` is the n-th.
+    phones: std::sync::Mutex<Vec<String>>,
     adb: Option<String>,
     apns_dir: Option<PathBuf>,
 }
@@ -1774,18 +1839,28 @@ impl PushGateway {
             println!("[push] no --adb or --apns-dir: not delivered");
             return;
         }
-        let Some(sealed) = self
-            .pushes
-            .lock()
-            .unwrap()
-            .get(k.wrapping_sub(1))
-            .and_then(|p| p["sealedPayload"].as_str().map(str::to_string))
+        let push = self.pushes.lock().unwrap().get(k.wrapping_sub(1)).cloned();
+        let Some((push, sealed)) =
+            push.and_then(|p| Some((p.clone(), p["sealedPayload"].as_str()?.to_string())))
         else {
             println!("[push] no push #{k}");
             return;
         };
-        let Some(serial) = &self.adb else {
-            let dir = self.apns_dir.as_ref().expect("--apns-dir");
+        let ios = push["blob"]
+            .as_str()
+            .and_then(|b| b.strip_prefix("opb1.dev.")?.parse::<usize>().ok())
+            .and_then(|n| self.phones.lock().unwrap().get(n.wrapping_sub(1)).cloned())
+            .is_some_and(|p| p == "ios");
+        // With both given, each phone gets its own pushes.
+        let adb = self
+            .adb
+            .as_ref()
+            .filter(|_| !ios || self.apns_dir.is_none());
+        let Some(serial) = adb else {
+            let Some(dir) = &self.apns_dir else {
+                println!("[push] push #{k}: no --apns-dir: not delivered");
+                return;
+            };
             let file = dir.join(format!("push-{k}.apns"));
             let body = serde_json::json!({
                 "Simulator Target Bundle": "com.ottiri.app",
@@ -1855,12 +1930,16 @@ impl PushGateway {
             // ADR-0010: the signed registration. This fake checks nothing: it reads the
             // request and answers as a gateway that grants every phone Push.
             "/v2/register" => {
-                let n = self.blobs.fetch_add(1, Ordering::Relaxed) + 1;
                 let req: serde_json::Value = v["request"]
                     .as_str()
                     .and_then(|r| ottiri_protocol::ring::b64::decode(r).ok())
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
+                let n = {
+                    let mut phones = self.phones.lock().unwrap();
+                    phones.push(req["platform"].as_str().unwrap_or("?").to_string());
+                    phones.len()
+                };
                 let token = req["deviceToken"].as_str();
                 let proof = req["proof"]["type"].as_str().unwrap_or("?");
                 println!(
@@ -1946,7 +2025,7 @@ fn start_push_gateway(
     }
     let gw = Arc::new(PushGateway {
         pushes: Default::default(),
-        blobs: Default::default(),
+        phones: Default::default(),
         adb,
         apns_dir,
     });
@@ -2156,6 +2235,7 @@ fn watch_answer(n: usize, srv: Weak<ServerHandle>, id: uuid::Uuid, cwd: PathBuf,
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         });
         println!("[host {n}] {id} Working: {r:?}");
     });
@@ -2329,7 +2409,7 @@ fn main() {
     }
     offer(&ring, &offer_file);
     println!(
-        "[harness] commands: o|oc [h], c [h], k [h] [i], w|n|f [h|all] [i], l|u <text>, t <tool> <arg>, r [!] <text>, L <n>, B, v|vc [h], y [h] <claude|codex|unknown|long>, R [h], Y [h], z <cols> <rows>, x [key], d [h], s [h], S [h] <n> [project], H [h] <project>, P <h> [min max], K <h> [cap,cap|-], PR <k>, p, W (words to --words-fifo), WX, X, XR, q"
+        "[harness] commands: o|oc [h], c [h], k [h] [i], w|n|f [h|all] [i], l|u <text>, t <tool> <arg>, r [!] <text>, L <n>, B, v|vc [h], y [h] <claude|codex|unknown|long>, R [h], Y [h], z <cols> <rows>, x [key], d [h], s [h], S [h] <n> [project], H [h] <project>, P <h> [min max], K <h> [cap,cap|-], N|NS <h> <i> …, PR <k>, p, W (words to --words-fifo), WX, X, XR, q"
     );
     let mut joiners: Vec<Joiner> = vec![];
     // The Terminal that reported last (Host index, Terminal index), for `l` and `u`.
@@ -2572,6 +2652,29 @@ fn main() {
                     };
                 }
                 h.restart();
+            }
+            "N" | "NS" | "E" => {
+                let mut parts = rest.splitn(3, ' ');
+                let host = parts.next().and_then(|h| host_arg(Some(h), n_hosts));
+                let i = parts
+                    .next()
+                    .and_then(|i| i.parse::<usize>().ok()?.checked_sub(1));
+                let (Some(hi), Some(i), Some(rest)) = (host, i, parts.next()) else {
+                    println!(
+                        "[harness] N <h> <i> <json> | NS <h> <i> <k> [done] | E <h> <i> <secs>"
+                    );
+                    continue;
+                };
+                let done = if cmd == "E" {
+                    let secs = rest.parse().map_err(|_| "how many seconds?".to_string());
+                    secs.and_then(|secs| hosts[hi].person(i, secs))
+                } else {
+                    hosts[hi].notices(i, rest, cmd == "NS")
+                };
+                match done {
+                    Ok(()) => println!("[host {}] {cmd} ok", hi + 1),
+                    Err(e) => println!("[host {}] {cmd}: {e}", hi + 1),
+                }
             }
             "Q" | "M" => {
                 let id_of = |hi: usize, j: usize| {

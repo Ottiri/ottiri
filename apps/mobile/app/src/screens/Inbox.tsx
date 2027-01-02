@@ -24,11 +24,12 @@ export default function Inbox() {
   const textSize = useTextSizeKey();
   const now = useNow();
   const { refreshControl } = usePull();
-  const { snapshot } = useRing();
+  const { client, snapshot } = useRing();
   const { project, query } = useOverview();
   const { open, canReviewAccess } = useOpenSession();
   const [filter, setFilter] = useState<InboxFilter>('all');
-  const all = useMemo(() => inboxRows(snapshot), [snapshot]);
+  const agentWords = client.pushState().agentWords !== false;
+  const all = useMemo(() => inboxRows(snapshot, agentWords), [snapshot, agentWords]);
   const rows = useMemo(() => shownRows(all, { project, query }), [all, project, query]);
   const sections = useMemo(() => inboxSections(rows, filter), [rows, filter]);
   const o = strings.overview;

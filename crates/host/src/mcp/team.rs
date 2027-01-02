@@ -32,7 +32,12 @@ publishing, deleting or spending money, still does, whoever asks.";
 /// What a project manager can do that others cannot (ADR-0020).
 pub(crate) const MANAGER: &str = "In your project you can start agents with ottiri_open, also on \
 the user's other computers, and close those with ottiri_close. Ottiri tells you, and not the user, \
-when one of them finishes, needs an answer or ends. That works while ottiri_whoami says `team`: true.";
+when one of them finishes, needs an answer or ends. That works while ottiri_whoami says `team`: true. \
+The user is not notified of your comments on your team. They hear once when everything they asked you for \
+is over. When they can then do, try or decide something, leave one sentence for it with ottiri_notify \
+(`done`) before your last turn ends: without it they only read that the work is finished. A short \
+answer in a conversation needs none. Use `needed` when something is ready to try before that, or when \
+only the user can go on.";
 
 pub(super) fn introduction(send: &SendFn, socket: &Path, claim: Option<&CallerClaim>) -> String {
     let me = send(socket, claim, &AgentOp::Whoami, WAIT).ok();

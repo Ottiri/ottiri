@@ -256,6 +256,10 @@ pub(crate) struct St {
     /// The Inbox's read marks (`reads.json`).
     pub(crate) reads: Reads,
     pub(crate) completion_reads: crate::store::CompletionReads,
+    /// What was seen here of the Hosts' notices ([`crate::notices`]).
+    pub(crate) notices: crate::notices::Kept,
+    /// The Hosts that get some of it again soon.
+    pub(crate) notices_again: std::collections::HashSet<SignKey>,
     /// The lists of Projects and roles and what each Host still has to get ([`crate::projects`]).
     pub(crate) carrier: ottiri_protocol::projects::Carrier,
     /// The offered Startup Parameters per agent (`prefs.json`, [`crate::offered`]).
@@ -433,6 +437,7 @@ impl Core {
         let joining = store.load_join()?;
         let reads = store.load_reads();
         let completion_reads = store.load_completion_reads();
+        let notices = store.load_notices();
         let offered = store.load_prefs().startup_parameters;
         let carrier =
             ottiri_protocol::projects::Carrier::new(store.load_projects(), store.load_roles());
@@ -469,6 +474,8 @@ impl Core {
                     hosts: HashMap::new(),
                     reads,
                     completion_reads,
+                    notices,
+                    notices_again: Default::default(),
                     carrier,
                     offered,
                     pairing: false,
@@ -718,11 +725,18 @@ impl Core {
                         list_revision: 0,
                         rights_revision: 0,
                         push: PushHostState::Off,
+                        push_thread: String::new(),
                     },
                 };
+                v.push_thread = ottiri_protocol::ring::push::collapse_id(&m.sign_key);
                 for t in &mut v.terminals {
+                    st.notices.over(m.sign_key, t);
                     let key = (m.sign_key, t.id.clone());
                     t.unread = match v.features {
+                        Some(f) if f.notices => t
+                            .notices
+                            .iter()
+                            .any(|n| !n.seen && matches!(&*n.kind, "finished" | "stopped")),
                         Some(f) if f.completion_attention => {
                             completion_unread(t, st.completion_reads.get(&key))
                         }
@@ -845,10 +859,11 @@ impl Core {
                 if st.chain.is_none() {
                     return;
                 }
-                (st.reads.clone(), st.completion_reads.clone())
+                let seen = (st.reads.clone(), st.completion_reads.clone());
+                (seen.0, seen.1, st.notices.clone())
             };
             // A failed write keeps them in memory; the next change writes them again.
-            let _ = core.store.save_reads(&reads.0, &reads.1);
+            let _ = core.store.save_reads(&reads.0, &reads.1, &reads.2);
         }));
     }
 
@@ -1521,6 +1536,7 @@ impl Core {
             // Every push setting goes with the Ring: the triggers are all on again.
             core.st().push = crate::push::PushSt {
                 triggers: (true, true, true),
+                agent_words: true,
                 ..Default::default()
             };
             core.store.wipe()?;
@@ -1537,6 +1553,7 @@ impl Core {
                 st.hosts.clear();
                 st.reads.clear();
                 st.completion_reads.clear();
+                st.notices = Default::default();
                 st.carrier = Default::default();
                 st.offered.clear();
                 st.ent_cache = EntitlementCache::default();
@@ -1699,7 +1716,9 @@ impl Core {
             let before = st.reads.len() + st.completion_reads.len();
             st.reads.retain(|(h, _), _| daemons.contains(h));
             st.completion_reads.retain(|(h, _), _| daemons.contains(h));
-            if st.reads.len() + st.completion_reads.len() != before {
+            if st.notices.only(|h| daemons.contains(h))
+                || st.reads.len() + st.completion_reads.len() != before
+            {
                 drop(st);
                 self.save_reads();
             }
@@ -2443,6 +2462,8 @@ mod completion_attention_tests {
     #[test]
     fn an_unnamed_completion_never_uses_the_time() {
         let info = ottiri_protocol::msg::TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             terminal: uuid::Uuid::nil(),
             spec: Default::default(),

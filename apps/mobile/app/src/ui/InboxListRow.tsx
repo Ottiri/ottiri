@@ -22,7 +22,7 @@ export function InboxListRow({ row, now, canReviewAccess, onOpen }: {
   const t = row.terminal;
   const i = strings.inbox;
   const title = terminalName(t);
-  const line = lastLineText(t);
+  const line = row.words ?? lastLineText(t);
   const request = requestLine(row);
   const preview = line !== title && line !== request ? line : '';
   const age = inboxRowAge(row, now);
@@ -49,7 +49,7 @@ export function InboxListRow({ row, now, canReviewAccess, onOpen }: {
             <Text testID={`row-title-${t.id}`} style={styles.title} numberOfLines={2} ellipsizeMode="tail">{title}</Text>
           </SessionTitle>
           {request ? <Text testID={`row-request-${t.id}`} style={styles.request} numberOfLines={4}>{request}</Text> : null}
-          {preview ? <Text testID={`row-line-${t.id}`} style={styles.preview} numberOfLines={1}>{preview}</Text> : null}
+          {preview ? <Text testID={`row-line-${t.id}`} style={[styles.preview, row.words ? styles.words : null]} numberOfLines={row.words ? 3 : 1}>{preview}</Text> : null}
           <Text style={styles.meta} numberOfLines={2}>
             {projectLabel(t)}{' · '}
             <Text testID={`row-host-${t.id}`} style={styles.meta}>{row.hostName}</Text>{' · '}
@@ -85,6 +85,7 @@ const stylesFor = (palette: Palette) => StyleSheet.create({
   request: { fontFamily: MONO, fontSize: 12, lineHeight: 17, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 5, overflow: 'hidden',
     backgroundColor: palette.code, color: palette.text },
   preview: { fontSize: 12, lineHeight: 17, color: palette.said },
+  words: { fontSize: 13, lineHeight: 18, color: palette.text },
   meta: { fontSize: 12, lineHeight: 17, color: palette.text2 },
   agent: { fontSize: 12, color: palette.progress },
   review: { minHeight: minimumTarget(), flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8,

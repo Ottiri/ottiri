@@ -15,6 +15,7 @@ export function laneOf(row: InboxRow): Lane {
   switch (row.group) {
     case 'needs-you':
     case 'asks-access':
+    case 'stopped':
       return 'attention';
     case 'working':
       return 'progress';
@@ -41,16 +42,18 @@ export function rowState(row: InboxRow): RowState {
   const s = strings.overview.state;
   const t = row.terminal;
   if (row.stale) return { label: s.offline, tone: 'attention', icon: 'offline' };
+  if (row.group === 'stopped') return { label: s.stopped, tone: 'attention', icon: 'terminal' };
   if (t.exitCode !== undefined && t.exitCode !== null) {
     return { label: strings.inbox.exited(t.exitCode), tone: 'quiet', icon: 'terminal' };
   }
   switch (row.group) {
     case 'needs-you':
+      if (!t.prompt && t.agentStatus !== 'needs-you') return { label: s.needsYou, tone: 'attention', icon: 'question' };
       return { label: s.needsInput, ...(t.prompt ? { action: strings.overview.answerPrompt } : {}), tone: 'attention', icon: 'question' };
     case 'asks-access':
       return { label: s.asksAccess, action: strings.inbox.reviewRequest, tone: 'attention', icon: 'question' };
     case 'working':
-      return { label: withBackground(t, s.running), tone: 'progress', icon: 'progress' };
+      return { label: t.agentStatus === 'finished' && t.waitsFor ? t.waitsFor : withBackground(t, s.running), tone: 'progress', icon: 'progress' };
     case 'unread':
       return { label: withBackground(t, s.finished), tone: 'ready', icon: 'done' };
     case 'read':
@@ -100,7 +103,7 @@ export function matches(row: { terminal: Terminal; hostName: string }, shown: Sh
 }
 
 export function shownRows(rows: InboxRow[], shown: Shown): InboxRow[] {
-  return rows.filter((r) => matches(r, shown, `${lastLineText(r.terminal)} ${priorityRequestText(r) ?? ''}`));
+  return rows.filter((r) => matches(r, shown, `${lastLineText(r.terminal)} ${r.words ?? ''} ${priorityRequestText(r) ?? ''}`));
 }
 
 /** The Projects with a session, in the order they are shown; the sessions without one last. */

@@ -193,6 +193,7 @@ fn what(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
         ClientMsg::TermStop { .. } => "term.stop",
+        ClientMsg::NoticeSeen { .. } => "notice.seen",
         ClientMsg::TermCommands { .. } => "term.commands",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
@@ -1103,6 +1104,8 @@ mod tests {
 
     fn info(t: Uuid) -> TerminalInfo {
         TerminalInfo {
+            notices: Vec::new(),
+            waits_for: None,
             rights: None,
             completion_attention: None,
             terminal: t,

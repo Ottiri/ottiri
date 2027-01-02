@@ -424,4 +424,25 @@ proptest! {
         }
         prop_assert_eq!(t.status().is_some(), turns > 0);
     }
+
+    /// A dialog of a Pi extension needs the user, and after it Pi is what it was before.
+    #[test]
+    fn a_dialog_of_pi_changes_nothing_else(turns in 0usize..3, works in any::<bool>()) {
+        let mut t = tracker("pi");
+        for _ in 0..turns {
+            t.on_event(AgentStatus::Working).unwrap();
+            t.on_event(AgentStatus::Finished).unwrap();
+        }
+        if works {
+            t.on_event(AgentStatus::Working).unwrap();
+        }
+        let before = t.status();
+        prop_assert_eq!(t.on_event(AgentStatus::NeedsYou), Ok(true));
+        prop_assert_eq!(t.on_event(AgentStatus::NeedsYou), Ok(false));
+        prop_assert_eq!(t.status(), Some(AgentStatus::NeedsYou));
+        let goes_on = if works { AgentStatus::Working } else { AgentStatus::Finished };
+        prop_assert_eq!(t.on_event(goes_on), Ok(true));
+        prop_assert_eq!(t.status(), before);
+        prop_assert_eq!(t.only_asked(), !works);
+    }
 }

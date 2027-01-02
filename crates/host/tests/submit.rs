@@ -380,6 +380,7 @@ impl Env {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             })
             .unwrap();
     }
@@ -863,15 +864,10 @@ impl Term {
 /// end inside one of the agent's synchronized-output frames (`ESC [?2026h` not yet closed):
 /// the Daemon fed half a frame and read the screen in between.
 fn check_reads(reads: &Mutex<Vec<usize>>, raw: &Path) -> bool {
-    let got = std::mem::take(&mut *reads.lock().unwrap());
+    let got = all_read(reads, &[raw]);
     let bytes = fs::read(raw).unwrap();
     let len = bytes.len();
     assert!(got.iter().all(|n| *n <= 16 * 1024), "{got:?}");
-    assert!(
-        got.iter().sum::<usize>() >= len + 2,
-        "{}: {got:?}",
-        raw.display()
-    );
     // Where each read ended, in `raw`'s bytes.
     let ends: Vec<usize> = got
         .iter()
@@ -888,6 +884,25 @@ fn check_reads(reads: &Mutex<Vec<usize>>, raw: &Path) -> bool {
     (1..len.div_ceil(16 * 1024))
         .map(|k| k * 16 * 1024)
         .any(|at| ends.contains(&at) && open(at))
+}
+
+/// The reads of the Daemon once it has all that [`Term::show_reads`] wrote of `raws`, which is no
+/// more than that. The agent is done writing before the Daemon is done reading, and a picture in the
+/// middle of a recording can be ready for a reply too.
+fn all_read(reads: &Mutex<Vec<usize>>, raws: &[&Path]) -> Vec<usize> {
+    let around = "\x1bc\x1b[?2004h".len();
+    let sizes = raws.iter().map(|raw| fs::metadata(raw).unwrap().len());
+    let want: usize = sizes.map(|len| len as usize + around).sum();
+    let deadline = Instant::now() + T;
+    loop {
+        let sum: usize = reads.lock().unwrap().iter().sum();
+        if sum >= want {
+            assert_eq!(sum, want, "{raws:?}");
+            return std::mem::take(&mut *reads.lock().unwrap());
+        }
+        assert!(Instant::now() < deadline, "{sum} of {want}: {raws:?}");
+        std::thread::sleep(ms(5));
+    }
 }
 
 /// One reply typed mid-turn into the recorded screens: pasted into the composer, Enter once
@@ -923,14 +938,20 @@ fn mid_turn_real_screens_type_at_once() {
         for (size, cols, rows) in [("100x30", 100, 30), ("60x40", 60, 40), ("50x40", 50, 40)] {
             let t = e.open_sized(agent, cols, rows);
             e.status(&t, AgentStatus::Working);
+            // What its start wrote is read before this is seen, and does not count.
+            e.desk.attach(t.id);
+            t.run("printf started");
+            e.desk.output_until(t.id, "started");
+            reads.lock().unwrap().clear();
             let mut want = Vec::new();
             let mut split = 0;
             for raw in midturn_empty(agent, size) {
-                reads.lock().unwrap().clear();
                 t.show_reads(&raw);
-                e.wait_ready(&t, Ok(()));
                 split += usize::from(check_reads(&reads, &raw));
+                e.wait_ready(&t, Ok(()));
                 reply_mid_turn(&e, &mut m, &t, size, "steer one", &mut want);
+                let after = ["pasted", "queued"].map(|state| midturn(agent, state, size));
+                all_read(&reads, &after.each_ref().map(|raw| raw.as_path()));
             }
             assert!(split > 0, "{agent} {size}: no read ended inside a frame");
             t.expect_input(&want);
@@ -1780,6 +1801,7 @@ fn report_async(e: &Env, c: &mut Client, t: &Term, s: AgentStatus) -> u64 {
             session_cwd: None,
             background: Vec::new(),
             aside: false,
+            turn: None,
         },
         Some(id),
     );

@@ -113,6 +113,10 @@ impl HostAccess {
     pub fn term_stop(&self, terminal: Uuid, status_at_ms: u64, w: Waiter) {
         delegate!(self, term_stop, terminal, status_at_ms, w)
     }
+    /// The user saw a notice ([`HostHandle::notice_seen`]).
+    pub fn notice_seen(&self, terminal: Uuid, notice: Uuid, done: bool, w: Waiter) {
+        delegate!(self, notice_seen, terminal, notice, done, w)
+    }
     /// What the agent offers to call ([`HostHandle::term_commands`]).
     pub fn term_commands(&self, terminal: Uuid, w: Waiter) {
         delegate!(self, term_commands, terminal, w)

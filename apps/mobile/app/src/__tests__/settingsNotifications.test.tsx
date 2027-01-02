@@ -29,6 +29,7 @@ function nativePush(over: Partial<OttiriPushModule> = {}): OttiriPushModule {
     deleteToken: jest.fn(async () => undefined),
     takeTokenChanged: () => false,
     takeTap: () => null,
+    keepNotices: jest.fn(),
     clearDelivered: jest.fn(),
     openSettings: jest.fn(),
     addListener: jest.fn(() => ({ remove() {} })) as never,
@@ -122,6 +123,18 @@ describe('Settings → Notifications', () => {
     await flush();
     expect(fake.calls).toContain('setPushTriggers:false:false:false');
     expect(screen.getByTestId('push-asks-access').props.value).toBe(false);
+  });
+
+  it('the words of agents have their own switch, on by default', async () => {
+    const { fake } = render();
+    await flush();
+    expect(screen.getByTestId('push-agent-words').props.value).toBe(true);
+    await act(async () => {
+      fireEvent(screen.getByTestId('push-agent-words'), 'valueChange', false);
+    });
+    await flush();
+    expect(fake.calls).toContain('setAgentWords:false');
+    expect(screen.getByTestId('push-agent-words').props.value).toBe(false);
   });
 
   it('permission never asked: Allow asks the OS', async () => {

@@ -1266,6 +1266,13 @@ fn a_desktop_connection_from_inside_a_terminal_cannot_make_person_only_changes()
             .unwrap_err();
         assert_eq!(code(&err), "person_only", "{change:?}: {err}");
     }
+    // Nor does it say for the user that they saw something, or that it is done.
+    let seen = ClientMsg::NoticeSeen {
+        terminal: b,
+        notice: Uuid::new_v4(),
+        done: true,
+    };
+    assert_eq!(code(&inside.request(&seen).unwrap_err()), "person_only");
     let r = e.listed(a, |_| true);
     assert!(!r.control);
     assert!(r.links.iter().all(|l| !l.answer_prompts), "{r:?}");

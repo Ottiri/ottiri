@@ -70,7 +70,7 @@ proptest! {
             let waiting = t.pending_link().map(|p| p.sid);
             on_event(&b.d, &ob, None, id(0), t.run + u64::from(old), status, SessionReport {
                 session: Some(sid.clone()), reason: None, incarnation: None, seq: None,
-                link_only, cwd: None, background: vec![], aside: false,
+                link_only, cwd: None, background: vec![], aside: false, turn: None,
             });
             if link_only || old {
                 prop_assert_eq!(t.agent_status(), before);

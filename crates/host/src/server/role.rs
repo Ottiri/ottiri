@@ -87,6 +87,7 @@ pub(crate) fn msg_name(msg: &ClientMsg) -> &'static str {
         ClientMsg::SessionUnsubscribe { .. } => "session.unsubscribe",
         ClientMsg::TermAnswer { .. } => "term.answer",
         ClientMsg::TermStop { .. } => "term.stop",
+        ClientMsg::NoticeSeen { .. } => "notice.seen",
         ClientMsg::TermCommands { .. } => "term.commands",
         ClientMsg::TermSubmit { .. } => "term.submit",
         ClientMsg::TermSubmitStatus { .. } => "term.submit-status",
@@ -346,6 +347,8 @@ pub(crate) fn check(role: Role, ctx: &HostCtx, msg: &ClientMsg) -> Result<(), St
         // turns, replies to their chats, asks after its replies and takes them back.
         ClientMsg::TermAnswer { .. }
         | ClientMsg::TermStop { .. }
+        // What the user saw on the phone.
+        | ClientMsg::NoticeSeen { .. }
         // The skills of the Terminals it sees, by name: the folder is the Terminal's own.
         | ClientMsg::TermCommands { .. }
         | ClientMsg::TermSubmit { .. }
@@ -727,6 +730,7 @@ pub(crate) mod tests {
                 session_cwd: None,
                 background: Vec::new(),
                 aside: false,
+                turn: None,
             },
             ClientMsg::TermOpenUrl {
                 terminal: t,
@@ -819,6 +823,11 @@ pub(crate) mod tests {
                 outcome: ottiri_protocol::ring_admin::RingAdminOutcome::Removed { version: 1 },
             },
             ClientMsg::DesktopRingAdminCheck { op: Uuid::nil() },
+            ClientMsg::NoticeSeen {
+                terminal: t,
+                notice: t,
+                done: true,
+            },
         ]
     }
 
@@ -868,6 +877,7 @@ pub(crate) mod tests {
                 ClientMsg::TermStop { .. } => 36,
                 ClientMsg::TermCommands { .. } => 37,
                 ClientMsg::TermEndPersistent { .. } => 38,
+                ClientMsg::NoticeSeen { .. } => 39,
             };
             assert!(seen.insert(kind), "two samples of {}", msg_name(&m));
             let wire = serde_json::to_vec(&m).unwrap();
@@ -879,7 +889,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(&m).unwrap();
             assert_eq!(wire["t"], msg_name(&m), "{wire}");
         }
-        assert_eq!(seen.len(), 39, "a variant has no sample");
+        assert_eq!(seen.len(), 40, "a variant has no sample");
     }
 
     #[test]
@@ -1368,6 +1378,8 @@ pub(crate) mod tests {
             };
         Arc::new(Daemon {
             started: Default::default(),
+            notices: Default::default(),
+            letters: Default::default(),
             projects: crate::server::projects::Store::open(dir.join("projects.json")).unwrap(),
             agent_ops: Default::default(),
             peers: Default::default(),
@@ -1414,6 +1426,7 @@ pub(crate) mod tests {
                     window: std::time::Duration::from_secs(10),
                     timeout: std::time::Duration::from_secs(20),
                     retry: std::time::Duration::from_secs(2),
+                    hold: std::time::Duration::from_secs(2),
                     hooks: Default::default(),
                 },
             )),

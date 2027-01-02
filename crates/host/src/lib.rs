@@ -77,6 +77,8 @@ pub fn serve(opts: &cli::Opts) -> i32 {
     if std::env::var_os("OTTIRID_TEST_SUBMIT_SETTLE").is_some_and(|v| v == "off") {
         cfg.submit_settle = false;
     }
+    // Test only: notices that no rule made.
+    cfg.test_notices = std::env::var_os("OTTIRID_TEST_NOTICES").is_some_and(|v| v == "1");
     server::run_serve(cfg, stop)
 }
 

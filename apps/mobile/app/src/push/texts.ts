@@ -17,6 +17,7 @@ export function pushTexts(name: string = appName()): PushTexts {
     body: p.body,
     bodyWithTitle: p.bodyWithTitle,
     moreNeedYou: p.moreNeedYou,
+    more: p.more,
     publicTitle: p.publicTitle(name),
     publicBody: p.publicBody,
     dropped: p.dropped,

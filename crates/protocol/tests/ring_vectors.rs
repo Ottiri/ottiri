@@ -6,6 +6,7 @@
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use curve25519_dalek::scalar::{clamp_integer, Scalar};
 use ed25519_dalek::Verifier as _;
+use ottiri_protocol::notice::{Notice, NoticeKind};
 use ottiri_protocol::ring::entitlement::{
     decode_entitlement, entitlement_kid, sign_entitlement, verify_entitlement, EntitlementError,
     GatewayKeys, Tier,
@@ -1167,6 +1168,23 @@ fn seal_key() -> NoiseKey {
     push::seal_key_of(&SEAL_SECRET).unwrap()
 }
 
+fn notice(kind: NoticeKind, at: u64) -> Notice {
+    Notice {
+        id: uuid::Uuid::from_u128(5),
+        kind,
+        at,
+        seen: false,
+        text: Some("Please accept the licence in Xcode.".into()),
+        text_at: None,
+        belongs_to: None,
+        why: None,
+        who: None,
+        more: 0,
+        worked: 0,
+        took_ms: None,
+    }
+}
+
 fn push_payloads() -> Vec<(&'static str, PushPayload)> {
     let host = dev(2).sign_key();
     let t = uuid::Uuid::parse_str("6f9619ff-8b86-d011-b42d-00c04fc964ff").unwrap();
@@ -1184,6 +1202,10 @@ fn push_payloads() -> Vec<(&'static str, PushPayload)> {
                 at,
                 seq: 1_767_225_642_000,
                 needs_you: 1,
+                notice: None,
+                others: 0,
+                seen: Vec::new(),
+                silent: false,
             },
         ),
         (
@@ -1198,6 +1220,10 @@ fn push_payloads() -> Vec<(&'static str, PushPayload)> {
                 at: at + 1,
                 seq: 1_767_225_642_001,
                 needs_you: 0,
+                notice: None,
+                others: 0,
+                seen: Vec::new(),
+                silent: false,
             },
         ),
         (
@@ -1212,6 +1238,46 @@ fn push_payloads() -> Vec<(&'static str, PushPayload)> {
                 at: at + 2,
                 seq: 1_767_225_642_002,
                 needs_you: 3,
+                notice: None,
+                others: 0,
+                seen: Vec::new(),
+                silent: false,
+            },
+        ),
+        (
+            "needed_with_words",
+            PushPayload {
+                host,
+                terminal: t,
+                status: PushStatus::NeedsYou,
+                agent: PushAgent::Claude,
+                project: "/home/me/app".into(),
+                title: Some("Import".into()),
+                at: at + 3,
+                seq: 1_767_225_642_003,
+                needs_you: 1,
+                notice: Some(notice(NoticeKind::Needed, at + 3)),
+                others: 2,
+                seen: vec![t],
+                silent: false,
+            },
+        ),
+        (
+            "seen",
+            PushPayload {
+                host,
+                terminal: t,
+                status: PushStatus::Seen,
+                agent: PushAgent::Claude,
+                project: "/home/me/app".into(),
+                title: None,
+                at: at + 4,
+                seq: 1_767_225_642_004,
+                needs_you: 0,
+                notice: None,
+                others: 0,
+                seen: vec![t],
+                silent: false,
             },
         ),
     ]
