@@ -280,6 +280,74 @@ fn live_handoff_does_not_repeat_input_read_without_feedback() {
     handoff(Interruption::ReadWithoutFeedback);
 }
 
+/// A connection that stands still is away like one that was cut: what is typed then is kept for a
+/// moment and arrives once, and after that it is dropped and the person hears it.
+#[cfg(target_os = "linux")]
+#[test]
+fn live_typing_waits_while_the_connection_stands_still() {
+    use computers::{Computer, Workerd};
+    let relay = Workerd::start();
+    let computer = Computer::on(&relay.url(), |_| {});
+    computer.create();
+    let cwd = computer.home.project("still");
+    std::fs::write(cwd.join(".handoff"), "").unwrap();
+    let id = computer.desk().open_agent(&cwd, "agent");
+    let phone = Phone::new();
+    phone.pair(&computer.offer().0).expect("pairs");
+    phone.connect();
+    let list = phone.rec.wait("the list", |s| {
+        s.hosts.first().is_some_and(|h| {
+            h.session == HostSession::Ready
+                && !h.stale
+                && h.terminals
+                    .iter()
+                    .any(|t| t.id == id && t.exit_code.is_none())
+        })
+    });
+    let epoch = list.hosts[0].session_epoch;
+    let (view, live) = open(&phone, &host_key(&list), &id);
+    live.resize(40, 20);
+    view.wait("live", is_state(LiveState::Live));
+    let types = |word: &str| live.input(format!("{word}\n"), None, epoch);
+    let read = || -> Vec<String> {
+        let all = std::fs::read_to_string(cwd.join("receipts.log")).unwrap_or_default();
+        let word = |line: &str| line.split(' ').next_back().unwrap().to_string();
+        all.lines().map(word).collect()
+    };
+    let arrived = |words: &[&str]| wait_until("it is read", T, || read() == words);
+    assert!(types("one"));
+    arrived(&["one"]);
+
+    let n = view.count();
+    relay.paused(true);
+    assert!(types("unnoticed"));
+    let n = view.wait_from(n, "away", is_state(LiveState::Waiting));
+    assert!(types("kept"));
+    relay.paused(false);
+    view.wait_from(n, "back", is_state(LiveState::Live));
+    arrived(&["one", "unnoticed", "kept"]);
+
+    let n = view.count();
+    relay.paused(true);
+    assert!(types("unnoticed"));
+    let n = view.wait_from(n, "away again", is_state(LiveState::Waiting));
+    assert!(types("late"));
+    let lost = |e: &LiveEvent| {
+        matches!(
+            e,
+            LiveEvent::Typing {
+                state: TypingState::Lost { .. }
+            }
+        )
+    };
+    let n = view.wait_from(n, "the person hears it", lost);
+    assert!(!types("nobody waits for this"));
+    relay.paused(false);
+    view.wait_from(n, "back again", is_state(LiveState::Live));
+    assert!(types("after"));
+    arrived(&["one", "unnoticed", "kept", "unnoticed", "after"]);
+}
+
 #[cfg(target_os = "linux")]
 enum Interruption {
     Confirmed,

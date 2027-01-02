@@ -169,6 +169,15 @@ impl Workerd {
         }
     }
 
+    /// Whether it stands still: connections stay open, and nothing is answered.
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub fn paused(&self, on: bool) {
+        let signal = if on { libc::SIGSTOP } else { libc::SIGCONT };
+        let pid = self.child.id() as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+
     pub fn url(&self) -> String {
         format!("ws://127.0.0.1:{}", self.port)
     }

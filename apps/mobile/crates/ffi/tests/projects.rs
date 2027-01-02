@@ -159,8 +159,9 @@ fn one_repository_on_two_hosts_is_one_project_and_an_older_host_is_shown_by_fold
     for srv in [w.srv.as_ref().unwrap(), &second.srv] {
         wait_host_name(&mut Desk::new(srv), REPO, Some("Core"));
     }
-    let (_, t) = terminal(&phone.rec.last().unwrap(), &ids[1]).unwrap();
-    assert_eq!(t.project_name.as_deref(), Some("Core"));
+    phone.rec.wait("the new name of the second", |s| {
+        terminal(s, &ids[1]).is_some_and(|(_, t)| t.project_name.as_deref() == Some("Core"))
+    });
 }
 
 /// Also when the app was closed in between: what is not carried yet is kept.

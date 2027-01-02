@@ -24,6 +24,8 @@
 //!
 //! **Typing** goes through [`Typing`] (`ottiri_protocol::typing`): while the session is away it is
 //! kept for a few seconds, and sent after the next attach once the Daemon said what has arrived.
+//! A session on which nothing comes after a key is away too: the Daemon is asked, and with its
+//! answer the view attaches again.
 //!
 //! Lock order: this module's state, then the Core's state, then a channel's, then the event
 //! queue.
@@ -116,6 +118,14 @@ pub enum TypingLost {
 
 /// How long after an outage the app may still show the view from before it.
 const SETTLE_MS: u64 = 1_500;
+
+/// After a key with nothing behind it for this long the Daemon is asked; without an answer for
+/// that long the session counts as away. The Desktop waits as long (`hostlink::pulse`).
+const ASK_AFTER_MS: u64 = 1_000;
+const INTERRUPTED_MS: u64 = 2_000;
+const LISTEN_EVERY: Duration = Duration::from_millis(200);
+/// Nobody looked for this long: the phone stood still.
+const STOOD_STILL_MS: u64 = 1_000;
 /// Typing after which the Daemon is asked again what has arrived.
 const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -214,6 +224,12 @@ struct Slot {
     told: bool,
     /// A thread looks when the time is over.
     looks: bool,
+    /// The first key after which nothing has come from the session.
+    unheard: Option<u64>,
+    /// A thread waits for what comes after it.
+    listens: bool,
+    /// The session that says nothing, until it answers or ends.
+    silent: Option<Channel>,
 }
 
 impl Slot {
@@ -328,6 +344,9 @@ impl Lives {
             asking: None,
             told: false,
             looks: false,
+            unheard: None,
+            listens: false,
+            silent: None,
         });
         if let Some(slot) = st.slot.as_mut() {
             self.set_state(slot, LiveState::Waiting);
@@ -350,7 +369,13 @@ impl Lives {
     /// Ends `slot` at the Daemon and drops what is queued for it.
     fn release(&self, slot: Slot) {
         match slot.remote {
-            Remote::Idle => {}
+            Remote::Idle => {
+                if let Some(ch) = slot.silent {
+                    let _ = ch.send_control(&ClientMsg::TermDetach {
+                        terminal: slot.terminal,
+                    });
+                }
+            }
             Remote::Attaching { ch, ticket, .. } => {
                 // The attach goes first on the wire, so the Daemon attaches and detaches.
                 ticket.cancel();
@@ -475,7 +500,7 @@ impl Lives {
                     });
                     slot.typing.sent(on);
                     match sent {
-                        Ok(()) => {}
+                        Ok(()) => self.listen(slot),
                         // Its end is on the way here.
                         Err(NotSent::Closed | NotSent::WriteFailed) => {
                             slot.typing.came_back(piece.n, true);
@@ -538,6 +563,7 @@ impl Lives {
         });
         if asked.is_ok() {
             slot.asking = Some(on);
+            self.listen(slot);
         }
         None
     }
@@ -569,6 +595,110 @@ impl Lives {
                 self.go(slot, None);
             }
         }
+    }
+
+    /// A person typed: something has to come from the session now.
+    fn listen(&self, slot: &mut Slot) {
+        let Remote::Attached { ch } = &slot.remote else {
+            return;
+        };
+        if slot.unheard.is_none_or(|at| ch.heard() >= at) {
+            slot.unheard = Some(now_ms());
+        }
+        if slot.listens {
+            return;
+        }
+        let (weak, id) = (Arc::downgrade(&self.inner), slot.id);
+        let listens = std::thread::Builder::new()
+            .name("ottiri-ffi-listen".into())
+            .spawn(move || {
+                let (mut asked, mut last) = (None, now_ms());
+                loop {
+                    std::thread::sleep(LISTEN_EVERY);
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    let stood_still = now_ms().saturating_sub(last) > STOOD_STILL_MS;
+                    last = now_ms();
+                    if !(Lives { inner }).listens(id, &mut asked, stood_still) {
+                        return;
+                    }
+                }
+            });
+        slot.listens = listens.is_ok();
+    }
+
+    /// Whether to go on. `asked`: for which key the Daemon was asked. `stood_still`: this phone
+    /// did, not the connection.
+    fn listens(&self, id: u64, asked: &mut Option<u64>, stood_still: bool) -> bool {
+        let mut st = lk(&self.inner.st);
+        let Some(slot) = st.slot.as_mut().filter(|s| s.id == id) else {
+            return false;
+        };
+        let now = now_ms();
+        if stood_still {
+            slot.unheard = slot.unheard.map(|_| now);
+        }
+        let unheard = match &slot.remote {
+            Remote::Attached { ch } => slot.unheard.filter(|at| ch.heard() < *at),
+            _ => None,
+        };
+        let (Some(at), Some(ch)) = (unheard, slot.remote.channel().cloned()) else {
+            (slot.listens, slot.unheard) = (false, None);
+            return false;
+        };
+        let silent = now.saturating_sub(at);
+        if *asked != Some(at) {
+            if silent >= ASK_AFTER_MS && self.calls(id, &ch) {
+                *asked = Some(at);
+            }
+            return true;
+        }
+        if silent < ASK_AFTER_MS + INTERRUPTED_MS {
+            return true;
+        }
+        (slot.listens, slot.unheard, slot.asking) = (false, None, None);
+        slot.remote = Remote::Idle;
+        slot.silent = Some(ch);
+        slot.away = Some((now, None));
+        self.set_state(slot, LiveState::Waiting);
+        false
+    }
+
+    /// Asks for any answer. The view that waits for it attaches again.
+    fn calls(&self, id: u64, ch: &Channel) -> bool {
+        let (weak, token, again) = (Arc::downgrade(&self.inner), ch.token(), ch.clone());
+        let question = ClientMsg::TermSubmitStatus {
+            terminal: Uuid::nil(),
+            replies: Vec::new(),
+        };
+        let asked = ch.request_then(&question, REQUEST_TIMEOUT, move |reply| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let lives = Lives { inner };
+            let mut st = lk(&lives.inner.st);
+            let silent = |s: &&mut Slot| {
+                s.id == id && s.silent.as_ref().is_some_and(|ch| ch.token() == token)
+            };
+            let Some(slot) = st.slot.as_mut().filter(silent) else {
+                return;
+            };
+            match reply {
+                Ok(_) => {
+                    slot.silent = None;
+                    let (host, terminal) = (slot.host, slot.terminal);
+                    let t = lives.target(&host, &terminal);
+                    lives.start(&mut st, t);
+                }
+                Err(RequestError::Unanswered(Unanswered::TimedOut)) => {
+                    lives.calls(id, &again);
+                }
+                // The session ended; the next one attaches.
+                Err(_) => {}
+            }
+        });
+        asked.is_ok()
     }
 
     /// Looks again when what is kept is too old.
@@ -680,6 +810,7 @@ impl Lives {
         let id = slot.id;
         let token = ch.token();
         slot.session = Some(token);
+        slot.silent = None;
         let weak = Arc::downgrade(&self.inner);
         let sent = ch.request_then(
             &ClientMsg::TermAttach {
@@ -829,7 +960,7 @@ impl Lives {
         if slot.state == Some(LiveState::Live) {
             slot.away = Some((now_ms(), None));
         }
-        slot.asking = None;
+        (slot.asking, slot.silent) = (None, None);
         // Nothing of the ended session reaches the app any more: the next one replays.
         if slot.session == Some(token) {
             slot.session = None;

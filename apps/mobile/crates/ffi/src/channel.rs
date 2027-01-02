@@ -220,6 +220,7 @@ fn expired(p: &Pending) -> RequestError {
 }
 
 struct Inner {
+    heard: AtomicU64,
     token: u64,
     /// The Ring generation the session was opened under.
     gen: u64,
@@ -310,6 +311,7 @@ impl Channel {
             }),
             timer: Condvar::new(),
             writer: Condvar::new(),
+            heard: AtomicU64::new(0),
             kill: opts.kill,
             hold: opts.hold,
         });
@@ -331,6 +333,16 @@ impl Channel {
     /// Unique per session in this process.
     pub(crate) fn token(&self) -> u64 {
         self.inner.token
+    }
+
+    /// Something arrived on this session.
+    pub(crate) fn hears(&self, now: u64) {
+        self.inner.heard.store(now, Ordering::Relaxed);
+    }
+
+    /// When something last arrived (ms since the epoch).
+    pub(crate) fn heard(&self) -> u64 {
+        self.inner.heard.load(Ordering::Relaxed)
     }
 
     /// The Ring generation the session belongs to.

@@ -732,6 +732,7 @@ impl Ctx {
                 }
                 Err(e) => return End::Failed(e.to_string()),
             };
+            ch.hears(now_ms());
             let json = match frame {
                 Frame::Json(json) => json,
                 Frame::Output { terminal, data } => {
